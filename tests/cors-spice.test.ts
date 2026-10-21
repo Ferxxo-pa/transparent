@@ -35,3 +35,10 @@ test('card migration is append-only, locked down, and not a mint', () => {
   assert.doesNotMatch(sql, /spl_token|mint_authority|create table public\.transfers/i);
   assert.match(sql, /reason = 'card_claim'/);
 });
+
+test('mild pool is an explicit allowlist and blocks implied-risky prompts', () => {
+  const mild = questionIndices('mild').map((index) => QUESTIONS[index]!);
+  assert.equal(mild.includes('Have you ever woken up next to someone and had no idea how you got there?'), false);
+  assert.equal(mild.some((q) => /drunk|blacked out|toilet|peed|shit|ex\b|partner|date someone/i.test(q)), false);
+  assert.equal(isMildQuestion('A brand new unreviewed question?'), false);
+});

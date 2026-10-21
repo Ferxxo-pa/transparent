@@ -266,7 +266,7 @@ export const StorytellerPhase: React.FC<Props> = ({
         )}
 
         {/* Buy more time button — only for listeners (not hot seat, not host) */}
-        {!isHotSeat && !doneTelling && (
+        {buyInAmount > 0 && !isHotSeat && !doneTelling && (
           <motion.button
             whileTap={{ scale: 0.95 }}
             onClick={buyMoreTime}
@@ -463,7 +463,7 @@ export const StorytellerPhase: React.FC<Props> = ({
         </p>
 
         {/* Stake results */}
-        {stakeVotes && Object.keys(stakeVotes).length > 0 && (
+        {buyInAmount > 0 && stakeVotes && Object.keys(stakeVotes).length > 0 && (
           <div className="glass" style={{ padding: '12px 16px', borderRadius: 16, width: '100%' }}>
             <p className="mono" style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
               stake results

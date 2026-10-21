@@ -4,13 +4,13 @@ import { motion } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { WalletSetupGate } from '../components/WalletSetupGate';
 import { usePrivyWallet } from '../contexts/PrivyContext';
-import { Blobs, BackButton, WalletChip } from '../components';
+import { Blobs, BackButton } from '../components';
 
 export const JoinGamePage: React.FC = () => {
   const navigate = useNavigate();
   const { code: codeParam } = useParams<{ code?: string }>();
   const { joinGame, createTestGame, loading, error } = useGame();
-  const { displayName } = usePrivyWallet();
+  const { displayName, connected, login } = usePrivyWallet();
 
   // Parse pre-filled code from URL param into 6 individual digits
   const initialDigits = (() => {
@@ -75,6 +75,10 @@ export const JoinGamePage: React.FC = () => {
       navigate('/game');
       return;
     }
+    // Free rooms still need a wallet identity today (players are keyed by wallet
+    // address and the backend has no guest identity). Ask for sign-in up front
+    // instead of failing after the fact.
+    if (!connected) { login(); return; }
     const ok = await joinGame(codeString, nickname.trim() || undefined);
     if (ok) navigate('/waiting');
   };
@@ -91,36 +95,26 @@ export const JoinGamePage: React.FC = () => {
           {/* header */}
           <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
             <BackButton onClick={() => navigate('/')} />
-            <WalletChip />
           </div>
 
           {/* main card — centered vertically */}
           <div style={{ flex: 1, display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
           <motion.div
-            className="glass glass-strong"
-            style={{ width: '100%', padding: '30px 24px', borderRadius: 30, textAlign: 'center' }}
+            style={{ width: '100%', padding: '0 4px', textAlign: 'left' }}
             initial={{ opacity: 0, y: 24 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 280, damping: 26 }}
           >
-            {/* sticker */}
-            <div style={{ display: 'inline-flex', marginBottom: 14 }}>
-              <span className="sticker sticker-azure">code</span>
-            </div>
-
             {/* title */}
-            <h2 className="display" style={{ fontSize: 28, margin: 0, marginBottom: 8, lineHeight: 1 }}>
-              join <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--azure)' }}>room</span>
+            <h2 className="display" style={{ fontSize: 28, margin: '0 0 32px', lineHeight: '32px', color: '#fff' }}>
+              join
             </h2>
-            <p style={{ color: 'var(--ink-soft)', fontSize: 13, lineHeight: 1.45, margin: '0 0 22px' }}>
-              The stake is whatever the host set. Free play is the default. Payment, if any, happens after you join.
-            </p>
 
             {/* 6 digit inputs */}
             <div
               role="group"
               aria-label="Room code"
-              style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 28 }}
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 16 }}
               onPaste={handlePaste}
             >
               {digits.map((d, i) => (
@@ -135,19 +129,22 @@ export const JoinGamePage: React.FC = () => {
                     value={d}
                     onChange={e => handleDigitChange(i, e.target.value)}
                     onKeyDown={e => handleKeyDown(i, e)}
+                    onFocus={e => { e.currentTarget.style.borderBottomColor = 'var(--acid)'; }}
+                    onBlur={e => { e.currentTarget.style.borderBottomColor = 'rgba(255,255,255,0.12)'; }}
                     style={{
-                      width: 38,
-                      height: 56,
-                      borderRadius: 14,
-                      background: d ? 'rgba(77,168,255,0.15)' : 'rgba(255,255,255,0.04)',
-                      border: d ? '1.5px solid rgba(77,168,255,0.6)' : '1px solid rgba(255,255,255,0.12)',
-                      color: 'var(--ink)',
-                      fontSize: 26,
+                      width: 40,
+                      height: 52,
+                      borderRadius: 0,
+                      background: 'transparent',
+                      border: 'none',
+                      borderBottom: '2px solid rgba(255,255,255,0.12)',
+                      color: '#fff',
+                      fontSize: 32,
                       fontFamily: "'JetBrains Mono', monospace",
                       fontWeight: 700,
                       textAlign: 'center',
                       outline: 'none',
-                      caretColor: 'var(--azure)',
+                      caretColor: 'var(--acid)',
                       transition: 'all 0.2s',
                       WebkitAppearance: 'none',
                     }}
@@ -171,7 +168,7 @@ export const JoinGamePage: React.FC = () => {
                 type="text"
                 value={nickname}
                 onChange={e => setNickname(e.target.value)}
-                placeholder={displayName || '@degen'}
+                placeholder={displayName || 'your name'}
                 aria-label="Your handle"
                 maxLength={18}
               />
@@ -179,8 +176,15 @@ export const JoinGamePage: React.FC = () => {
           </motion.div>
           </div>
 
+          {/* sign-in note: inline and muted, never a red box */}
+          {!connected && (
+            <p style={{ width: '100%', marginTop: 16, fontSize: 13, lineHeight: '18px', color: 'rgba(255,255,255,0.55)' }}>
+              joining needs a quick email sign-in for now, even in free rooms. no wallet setup or money needed.
+            </p>
+          )}
+
           {/* error */}
-          {error && (
+          {error && connected && (
             <motion.div
               role="alert"
               initial={{ opacity: 0, scale: 0.96 }}
@@ -188,13 +192,9 @@ export const JoinGamePage: React.FC = () => {
               style={{
                 width: '100%',
                 marginTop: 16,
-                background: 'rgba(255,92,92,0.08)',
-                border: '1px solid rgba(255,92,92,0.25)',
-                borderRadius: 16,
-                padding: '12px 14px',
                 color: 'var(--coral)',
                 fontSize: 13,
-                textAlign: 'center',
+                textAlign: 'left',
               }}
             >
               {error.includes('TypeError') || error.includes('Failed to fetch')
@@ -212,7 +212,7 @@ export const JoinGamePage: React.FC = () => {
               whileTap={allFilled && !loading ? { scale: 0.96 } : {}}
               style={{ opacity: !allFilled || loading ? 0.4 : 1, cursor: !allFilled || loading ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
             >
-              {loading ? 'joining...' : 'Join room'}
+              {loading ? 'joining…' : connected ? 'join' : 'sign in to join'}
             </motion.button>
           </div>
         </div>

@@ -273,7 +273,7 @@ export const WaitingRoomPage: React.FC = () => {
             <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--acid)', display: 'inline-block' }} />
             {readyCount} ready
           </span>
-          <WalletChip />
+          {gameState.buyInAmount > 0 && <WalletChip />}
         </div>
       </div>
 
@@ -300,8 +300,8 @@ export const WaitingRoomPage: React.FC = () => {
           </p>
         </motion.div>
 
-        {/* ─── pot tracker ─── */}
-        <div className="glass-flat" style={{ marginTop: 12, padding: '14px 18px', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        {/* ─── pot tracker (staked rooms only) ─── */}
+        {gameState.buyInAmount > 0 && <div className="glass-flat" style={{ marginTop: 12, padding: '14px 18px', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
             <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: 4 }}>pot</p>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -319,7 +319,7 @@ export const WaitingRoomPage: React.FC = () => {
               <span className="money" style={{ fontSize: 24, color: 'var(--ink)' }}>{gameState.buyInAmount}</span>
             </div>
           </div>
-        </div>
+        </div>}
 
         {/* ─── player list (squad) ─── */}
         <div>

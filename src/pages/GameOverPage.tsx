@@ -5,6 +5,7 @@ import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
 import { Blobs, BackButton, SolMark, usdEstimate, WalletChip } from '../components';
+import { isStakedRoom } from '../lib/ui';
 import { useSolPrice } from '../hooks/useSolPrice';
 
 /* ── helpers ─────────────────────────────────────────────── */
@@ -62,9 +63,11 @@ export const GameOverPage: React.FC = () => {
   // Guard AFTER all hooks to avoid rules-of-hooks violation
   if (!gameState) return null;
 
-  // Exclude host from rankings — host is pot holder, not a player
+  const staked = isStakedRoom(gameState.buyInAmount);
+  // Staked: exclude host from rankings — host is pot holder, not a player.
+  // Free: everyone at the table played, so everyone is ranked.
   const ranked = gameState.players
-    .filter(p => p.id !== hostWallet)
+    .filter(p => !staked || p.id !== hostWallet)
     .map(p => {
       const s = scores[p.id];
       const t = s ? s.transparent + s.fake : 0;
@@ -153,64 +156,35 @@ export const GameOverPage: React.FC = () => {
         <div className="navbar" style={{ marginBottom: 16 }}>
           <BackButton onClick={() => { resetGame(); navigate('/'); }} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="chip chip-acid">final ✦</span>
-            <WalletChip />
+            {staked && <WalletChip />}
           </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', flex: 1 }}>
 
-          {/* ── winner card ── */}
+          {/* ── result title ── */}
           <motion.div
-            className="glass glass-strong"
-            style={{ padding: '32px 24px', borderRadius: 32, textAlign: 'center' }}
-            initial={{ opacity: 0, scale: 0.88, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
+            style={{ padding: '24px 4px 8px', textAlign: 'left' }}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
           >
-            <p className="mono" style={{ fontSize: 11, letterSpacing: '0.22em', color: 'var(--acid)', textTransform: 'uppercase', marginBottom: 8 }}>
-              winner
+            <p className="display" style={{ fontSize: 40, lineHeight: '44px', color: '#fff', marginBottom: 12 }}>
+              <span style={{ color: 'var(--acid)' }}>{(winnerPlayer?.name ?? 'nobody').toLowerCase()}</span>
+              {staked
+                ? <> takes {(isSplitPot ? Math.max(winnerNet + gameState.buyInAmount, 0) : gameState.currentPot).toFixed(2)} SOL.</>
+                : <> is the most transparent.</>}
             </p>
-
-            <motion.div
-              initial={{ scale: 0 }} animate={{ scale: 1 }}
-              transition={{ delay: 0.15, type: 'spring', stiffness: 400, damping: 18 }}
-              style={{ fontSize: 72, lineHeight: 1, marginBottom: 4, animation: 'glow 2s ease-in-out infinite' }}
-            >
-              {isSplitPot ? '🤝' : '🏆'}
-            </motion.div>
-
-            <motion.p
-              className="display"
-              initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
-              style={{ fontSize: 56, color: 'var(--acid)', lineHeight: 0.9, marginBottom: 8 }}
-            >
-              {isSplitPot ? 'split complete' : (winnerPlayer?.name ?? '').toLowerCase()}
-            </motion.p>
-
-            {gameState.buyInAmount > 0 && (
-              <motion.div
-                className="money"
-                initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: 0.35 }}
-                style={{ fontSize: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 12, marginBottom: 4 }}
-              >
-                <SolMark size={20} tone="ink" />
-                <span style={{ color: 'var(--acid)' }}>
-                  {winnerNet >= 0 ? '+' : ''}{winnerNet.toFixed(3)}
-                </span>
-                {usdWinner && <span className="mono" style={{ fontSize: 11, color: 'var(--ink-soft)' }}>({usdWinner})</span>}
-              </motion.div>
-            )}
-
-            <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)' }}>
-              {isSplitPot
-                ? `${gameState.currentPot.toFixed(2)} sol distributed by honesty score`
-                : FLAVOR[Math.abs((winnerPlayer?.name ?? '').charCodeAt(0)) % FLAVOR.length]}
+            <p style={{ fontSize: 16, lineHeight: '24px', color: 'rgba(255,255,255,0.55)' }}>
+              {staked
+                ? (isSplitPot ? `${gameState.currentPot.toFixed(2)} SOL split by honesty score.` : FLAVOR[Math.abs((winnerPlayer?.name ?? '').charCodeAt(0)) % FLAVOR.length])
+                : 'ranked by honesty score.'}
             </p>
+            {staked && usdWinner && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 4 }}>≈ {usdWinner}</p>}
           </motion.div>
 
           {/* ── leaderboard ── */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
             {ranked.map(({ p, s, honesty, payout }, i) => {
               const canSelect = isHost && !confirmed && !isSplitPot;
               const netGain = isSplitPot ? payout - gameState.buyInAmount : (p.id === activeWinner ? gameState.currentPot - gameState.buyInAmount : -gameState.buyInAmount);
@@ -219,39 +193,26 @@ export const GameOverPage: React.FC = () => {
               return (
                 <motion.div
                   key={p.id}
-                  className="glass-flat"
                   onClick={() => canSelect && setSelected(p.id)}
                   style={{
-                    display: 'flex', alignItems: 'center', gap: 10,
-                    padding: '8px 12px', borderRadius: 16,
+                    display: 'flex', alignItems: 'center', gap: 12,
+                    height: 48, padding: '0 4px', borderBottom: '1px solid rgba(255,255,255,0.08)',
                     cursor: canSelect ? 'pointer' : 'default',
-                    ...(isMe ? { background: 'rgba(255,59,139,0.10)', borderColor: 'rgba(255,59,139,0.4)' } : {}),
                   }}
                   initial={{ opacity: 0, x: -16 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: i * 0.06 }}
                   whileTap={canSelect ? { scale: 0.98 } : {}}
                 >
-                  {/* rank */}
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', width: 16, flexShrink: 0 }}>
-                    {String(i + 1).padStart(2, '0')}
-                  </span>
-
-                  {/* name + stats */}
-                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-                    <span style={{ fontWeight: 800, fontSize: 14 }}>{(p.name || 'anon').toLowerCase()}</span>
-                    <span className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', marginTop: 2 }}>
-                      {s ? `✓${s.transparent} ✗${s.fake} · ${Math.round(honesty * 100)}%` : 'no votes'}
-                    </span>
+                  <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', width: 20, flexShrink: 0 }}>{i + 1}</span>
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {isMe && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--acid)' }} />}
+                    <span style={{ fontWeight: 700, fontSize: 16, color: p.id === activeWinner ? 'var(--acid)' : '#fff' }}>{(p.name || 'anon').toLowerCase()}</span>
                   </div>
-
-                  {/* net P&L */}
-                  <span className="money" style={{
-                    fontSize: 14,
-                    color: netGain >= 0.001 ? 'var(--acid)' : 'var(--ink-faint)',
-                    whiteSpace: 'nowrap',
-                  }}>
-                    {netGain >= 0 ? '+' : ''}{netGain.toFixed(3)}
+                  <span className="mono" style={{ fontSize: 13, color: staked && netGain >= 0.001 ? 'var(--acid)' : 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap' }}>
+                    {staked
+                      ? `${netGain >= 0 ? '+' : ''}${netGain.toFixed(3)} SOL`
+                      : (s ? `${Math.round(honesty * 100)}%` : '—')}
                   </span>
                 </motion.div>
               );
@@ -259,7 +220,7 @@ export const GameOverPage: React.FC = () => {
           </div>
 
           {/* ── prediction results ── */}
-          {predictions.length > 0 && (
+          {staked && predictions.length > 0 && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }}>
               <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 8 }}>
                 predictions · {predPotSol} sol
@@ -303,7 +264,7 @@ export const GameOverPage: React.FC = () => {
 
         {/* ── CTAs ── */}
         <div style={{ width: '100%', paddingTop: 14, paddingBottom: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {isHost && !confirmed && (
+          {staked && isHost && !confirmed && (
             <motion.button
               className="btn btn-degen"
               onClick={distribute}
@@ -323,29 +284,24 @@ export const GameOverPage: React.FC = () => {
             </motion.button>
           )}
 
-          {(confirmed || !isHost) && (
+          {(!staked || confirmed || !isHost) && (
             <>
               <motion.button
-                className="btn btn-ghost"
+                className="btn btn-degen"
                 onClick={() => { resetGame(); navigate('/'); }}
                 initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                 whileTap={{ scale: 0.96 }}
+                style={{ height: 56, borderRadius: 28 }}
               >
                 run it back
               </motion.button>
+              <button
+                onClick={shareResult}
+                style={{ background: 'none', border: 'none', color: '#fff', fontSize: 16, padding: '16px 0', cursor: 'pointer', fontFamily: 'inherit' }}
+              >
+                share on x
+              </button>
             </>
-          )}
-
-          {(confirmed || !isHost) && (
-            <motion.button
-              className="btn btn-ghost"
-              onClick={shareResult}
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-              whileTap={{ scale: 0.96 }}
-              style={{ fontSize: 14 }}
-            >
-              share on x
-            </motion.button>
           )}
         </div>
 
