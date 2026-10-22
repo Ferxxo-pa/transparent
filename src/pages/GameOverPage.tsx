@@ -206,7 +206,7 @@ export const GameOverPage: React.FC = () => {
                 >
                   <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', width: 20, flexShrink: 0 }}>{i + 1}</span>
                   <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {isMe && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--acid)' }} />}
+                    {isMe && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--pink)' }} />}
                     <span style={{ fontWeight: 700, fontSize: 16, color: p.id === activeWinner ? 'var(--acid)' : '#fff' }}>{(p.name || 'anon').toLowerCase()}</span>
                   </div>
                   <span className="mono" style={{ fontSize: 13, color: staked && netGain >= 0.001 ? 'var(--acid)' : 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap' }}>

@@ -26,7 +26,7 @@ export const HomePage: React.FC = () => {
         <div style={{ width: '100%', marginTop: 'auto' }}>
           <h1 className="display" style={{ fontSize: 40, lineHeight: '44px', margin: 0, color: '#fff' }}>
             answer honestly.<br />
-            <span className="italic-serif" style={{ color: 'var(--acid)', fontWeight: 400 }}>
+            <span className="italic-serif" style={{ color: 'var(--pink)', fontWeight: 400 }}>
               or get called out.
             </span>
           </h1>

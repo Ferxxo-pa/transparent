@@ -5,13 +5,15 @@ import { usePrivyWallet } from '../contexts/PrivyContext';
 import { useSolPrice } from '../hooks/useSolPrice';
 import { useSearchParams } from 'react-router-dom';
 import { QuestionMode, PayoutMode, ClassicSubMode } from '../types/game';
-import { BackButton, SolMark, WalletChip, parseAmt, usdEstimate } from '../components';
+import { Blobs, BackButton, SolMark, WalletChip, parseAmt, usdEstimate } from '../components';
 import { isDevMode } from '../lib/ui';
 import { solStakesAllowed } from '../lib/config';
 import { hasAgeConfirmation } from '../components/AgeGate';
 import type { SpiceSetting } from '../lib/spice';
 
 /* ── Mode definitions ────────────────────────────────────── */
+
+const MODE_COLOR: Record<string, string> = { classic: 'var(--acid)', exposer: 'var(--pink)', storyteller: 'var(--tangerine)', 'free-for-all': 'var(--azure)' };
 
 const MODES: { id: QuestionMode; label: string; free: string; staked: string }[] = [
   { id: 'classic',      label: 'classic',      free: "answer the question. the room decides if it's real.", staked: 'answer or dodge. dodging costs you from the pot.' },
@@ -79,7 +81,8 @@ export const CreateGamePage: React.FC = () => {
   });
 
   return (
-    <div style={{ width: '100%', minHeight: '100dvh', position: 'relative', background: '#0A0A0A' }}>
+    <div style={{ width: '100%', minHeight: '100dvh', position: 'relative' }}>
+      <Blobs palette="create" />
       <div className="page page--form scroll-no-bar" style={{ position: 'relative', zIndex: 1, overflowY: 'auto', padding: '0 24px 140px' }}>
 
         {/* Header */}
@@ -89,7 +92,7 @@ export const CreateGamePage: React.FC = () => {
         </div>
 
         <h2 className="display" style={{ fontSize: 28, lineHeight: '32px', marginTop: 24, width: '100%', color: '#fff' }}>
-          set up a room
+          set the <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--pink)' }}>vibe.</span>
         </h2>
         {fromCard && (
           <p className="mono" style={{ fontSize: 13, color: 'var(--acid)', marginTop: 8 }}>
@@ -110,9 +113,9 @@ export const CreateGamePage: React.FC = () => {
                 onClick={() => setMode(m.id)}
                 style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '12px 0', background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', width: '100%' }}
               >
-                <span style={{ width: 8, height: 8, borderRadius: 4, marginTop: 7, flexShrink: 0, background: active ? 'var(--acid)' : 'rgba(255,255,255,0.15)' }} />
+                <span style={{ width: 8, height: 8, borderRadius: 4, marginTop: 7, flexShrink: 0, background: active ? MODE_COLOR[m.id] : 'rgba(255,255,255,0.15)' }} />
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-                  <span style={{ fontSize: 16, fontWeight: 700, color: active ? '#fff' : 'rgba(255,255,255,0.75)' }}>{m.label}</span>
+                  <span style={{ fontSize: 16, fontWeight: 700, color: active ? MODE_COLOR[m.id] : 'rgba(255,255,255,0.75)' }}>{m.label}</span>
                   <span style={{ fontSize: 14, color: 'rgba(255,255,255,0.55)' }}>{staked ? m.staked : m.free}</span>
                 </span>
               </button>

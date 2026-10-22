@@ -169,9 +169,9 @@ export const GamePlayPage: React.FC = () => {
         </div>
       )}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-        <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>{round} / {total}</span>
+        <span className="mono" style={{ fontSize: 13, color: '#FFD600' }}>{round} / {total}</span>
         {gameState.questionMode === 'free-for-all' && gameState.currentRoundMode && (
-          <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>{gameState.currentRoundMode}</span>
+          <span className="mono" style={{ fontSize: 13, color: 'var(--tangerine)' }}>{gameState.currentRoundMode}</span>
         )}
         {staked && <WalletChip />}
       </div>
@@ -181,7 +181,7 @@ export const GamePlayPage: React.FC = () => {
   // ── Subject card ────────────────────────────────────────────
   const SubjectCard = () => (
     <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '0 4px' }}>
-      <Avatar emoji="🔥" color="var(--acid)" size={40} />
+      <Avatar emoji="🔥" color="var(--pink)" size={40} />
       <div style={{ flex: 1 }}>
         <p className="display" style={{ fontSize: 20, lineHeight: 1.2, color: '#fff' }}>
           {(player?.name ?? 'unknown').toLowerCase()}{isHotSeat ? ' (you)' : ''}
@@ -196,14 +196,14 @@ export const GamePlayPage: React.FC = () => {
     // highlight a phrase in pink italic-serif
     const renderQuestion = (text: string) => {
       const words = text.split(' ');
-      if (words.length <= 4) return <span className="italic-serif" style={{ color: 'var(--acid)' }}>{text.toLowerCase()}</span>;
+      if (words.length <= 4) return <span className="italic-serif" style={{ color: 'var(--pink)' }}>{text.toLowerCase()}</span>;
       const mid = Math.floor(words.length / 2);
       const start = Math.max(mid - 1, 0);
       const end = Math.min(mid + 2, words.length);
       return (
         <>
           {words.slice(0, start).join(' ').toLowerCase()}{' '}
-          <span className="italic-serif" style={{ color: 'var(--acid)' }}>{words.slice(start, end).join(' ').toLowerCase()}</span>
+          <span className="italic-serif" style={{ color: 'var(--pink)' }}>{words.slice(start, end).join(' ').toLowerCase()}</span>
           {' '}{words.slice(end).join(' ').toLowerCase()}
         </>
       );
@@ -336,7 +336,7 @@ export const GamePlayPage: React.FC = () => {
                 height: 48, padding: '0 4px', borderBottom: '1px solid rgba(255,255,255,0.08)',
               }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {p.id === myWallet && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--acid)' }} />}
+                  {p.id === myWallet && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--pink)' }} />}
                   <span style={{ fontSize: 15, fontWeight: 600, color: '#fff' }}>{(p.name || `p${i+1}`).toLowerCase()}</span>
                 </div>
                 <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>
@@ -539,13 +539,13 @@ export const GamePlayPage: React.FC = () => {
             {/* Vote results */}
             <div style={{ display: 'flex', justifyContent: 'center', gap: 48, padding: '8px 0' }}>
               <div style={{ textAlign: 'center' }}>
-                <p className="money" style={{ fontSize: 40, color: 'var(--acid)' }}>
+                <p className="money" style={{ fontSize: 40, color: 'var(--azure)' }}>
                   {Object.values(gameState.votes).filter(v => v === 'transparent').length}
                 </p>
                 <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>transparent</p>
               </div>
               <div style={{ textAlign: 'center' }}>
-                <p className="money" style={{ fontSize: 40, color: 'rgba(255,255,255,0.55)' }}>
+                <p className="money" style={{ fontSize: 40, color: 'var(--tangerine)' }}>
                   {Object.values(gameState.votes).filter(v => v === 'fake').length}
                 </p>
                 <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>fake</p>

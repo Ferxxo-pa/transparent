@@ -107,7 +107,7 @@ export const JoinGamePage: React.FC = () => {
           >
             {/* title */}
             <h2 className="display" style={{ fontSize: 28, margin: '0 0 32px', lineHeight: '32px', color: '#fff' }}>
-              join
+              join <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--azure)' }}>a room</span>
             </h2>
 
             {/* 6 digit inputs */}
@@ -129,7 +129,7 @@ export const JoinGamePage: React.FC = () => {
                     value={d}
                     onChange={e => handleDigitChange(i, e.target.value)}
                     onKeyDown={e => handleKeyDown(i, e)}
-                    onFocus={e => { e.currentTarget.style.borderBottomColor = 'var(--acid)'; }}
+                    onFocus={e => { e.currentTarget.style.borderBottomColor = 'var(--azure)'; }}
                     onBlur={e => { e.currentTarget.style.borderBottomColor = 'rgba(255,255,255,0.12)'; }}
                     style={{
                       width: 40,
@@ -144,7 +144,7 @@ export const JoinGamePage: React.FC = () => {
                       fontWeight: 700,
                       textAlign: 'center',
                       outline: 'none',
-                      caretColor: 'var(--acid)',
+                      caretColor: 'var(--azure)',
                       transition: 'all 0.2s',
                       WebkitAppearance: 'none',
                     }}
