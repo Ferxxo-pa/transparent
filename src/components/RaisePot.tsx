@@ -9,10 +9,11 @@ import { SolMark } from './SolMark';
  * Any player can add SOL to pressure the hot seat player into answering.
  * Shows during the 'answering' phase.
  */
-export const RaisePot: React.FC = () => {
+export const RaisePot: React.FC<{ launched?: boolean; onClose?: () => void }> = ({ launched, onClose }) => {
   const { gameState, raisePot } = useGame();
   const { publicKey } = usePrivyWallet();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(!!launched);
+  const close = () => { setOpen(false); onClose?.(); };
   const [amount, setAmount] = useState('');
   const [sending, setSending] = useState(false);
   const [justRaised, setJustRaised] = useState(false);
@@ -44,8 +45,8 @@ export const RaisePot: React.FC = () => {
 
   return (
     <>
-      {/* floating raise button */}
-      <motion.button
+      {/* floating raise button — hidden when the pot row already launched the sheet */}
+      {!launched && <motion.button
         onClick={() => setOpen(true)}
         whileTap={{ scale: 0.92 }}
         className="glass-flat"
@@ -69,7 +70,7 @@ export const RaisePot: React.FC = () => {
         }}
       >
         {justRaised ? '✓ raised!' : 'raise +'}
-      </motion.button>
+      </motion.button>}
 
       {/* scrim + bottom sheet */}
       <AnimatePresence>
@@ -79,7 +80,7 @@ export const RaisePot: React.FC = () => {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             className="scrim"
-            onClick={() => setOpen(false)}
+            onClick={close}
             style={{
               position: 'fixed',
               inset: 0,

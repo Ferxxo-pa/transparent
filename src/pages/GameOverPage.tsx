@@ -6,6 +6,7 @@ import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
 import { Blobs, BackButton, SolMark, usdEstimate, WalletChip } from '../components';
 import { useSolPrice } from '../hooks/useSolPrice';
+import { DEMO_MODE } from '../lib/demoMode';
 
 /* ── helpers ─────────────────────────────────────────────── */
 const FLAVOR = [
@@ -48,23 +49,25 @@ export const GameOverPage: React.FC = () => {
   const isSplitPot = gameState?.payoutMode === 'split-pot';
   const totalRounds = gameState ? (gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length) : 0;
   const hostWallet = (gameState as any)?.hostWallet ?? '';
+  const hostIsSeated = !!gameState?.players.some(p => p.id === hostWallet);
 
-  // Calculate split-pot payouts (host excluded — they're the pot holder, not a player)
+  // Host is the pot holder and stays off the board — unless this demo seated them as a player.
   const splitPayouts = useMemo(() => {
     if (!isSplitPot || !gameState) return {};
     const playerScores: Record<string, any> = {};
     for (const [w, s] of Object.entries(scores)) {
-      if (w !== hostWallet) playerScores[w] = s;
+      if (w === hostWallet && !hostIsSeated) continue;
+      playerScores[w] = s;
     }
     return calculateSplitPayouts(playerScores, gameState.buyInAmount, totalRounds);
-  }, [isSplitPot, scores, gameState?.buyInAmount, totalRounds, hostWallet]);
+  }, [isSplitPot, scores, gameState?.buyInAmount, totalRounds, hostWallet, hostIsSeated]);
 
   // Guard AFTER all hooks to avoid rules-of-hooks violation
   if (!gameState) return null;
 
   // Exclude host from rankings — host is pot holder, not a player
   const ranked = gameState.players
-    .filter(p => p.id !== hostWallet)
+    .filter(p => hostIsSeated || p.id !== hostWallet)
     .map(p => {
       const s = scores[p.id];
       const t = s ? s.transparent + s.fake : 0;
@@ -144,11 +147,6 @@ export const GameOverPage: React.FC = () => {
 
   const usdWinner = usdEstimate(Math.abs(winnerNet), 'sol', solPrice);
 
-  /* which row is "me"? */
-  const myNet = isSplitPot
-    ? (splitPayouts[myWallet] ?? 0) - gameState.buyInAmount
-    : (activeWinner === myWallet ? gameState.currentPot - gameState.buyInAmount : -gameState.buyInAmount);
-
   return (
     <>
       <Blobs palette="win" />
@@ -217,7 +215,6 @@ export const GameOverPage: React.FC = () => {
           {/* ── leaderboard ── */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             {ranked.map(({ p, s, honesty, payout }, i) => {
-              const isWinner = isSplitPot ? (payout > 0) : p.id === activeWinner;
               const canSelect = isHost && !confirmed && !isSplitPot;
               const netGain = isSplitPot ? payout - gameState.buyInAmount : (p.id === activeWinner ? gameState.currentPot - gameState.buyInAmount : -gameState.buyInAmount);
               const isMe = p.id === myWallet;
@@ -309,7 +306,7 @@ export const GameOverPage: React.FC = () => {
 
         {/* ── CTAs ── */}
         <div style={{ width: '100%', paddingTop: 14, paddingBottom: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {isHost && !confirmed && (
+          {isHost && !confirmed && !(DEMO_MODE && gameState.buyInAmount <= 0) && (
             <motion.button
               className="btn btn-degen"
               onClick={distribute}
@@ -317,7 +314,9 @@ export const GameOverPage: React.FC = () => {
               initial={{ opacity: 0 }} animate={{ opacity: 1 }}
               whileTap={{ scale: 0.96 }}
             >
-              {distributing ? (distStatus || 'sending…') : (
+              {distributing ? (distStatus || 'sending…') : DEMO_MODE ? (
+                'lock in the scores'
+              ) : (
                 <>
                   claim <SolMark size={18} tone="dark" /> {gameState.currentPot.toFixed(2)}
                   {usdEstimate(gameState.currentPot, 'sol', solPrice) && (
@@ -329,7 +328,7 @@ export const GameOverPage: React.FC = () => {
             </motion.button>
           )}
 
-          {(confirmed || !isHost) && (
+          {(confirmed || !isHost || (DEMO_MODE && gameState.buyInAmount <= 0)) && (
             <>
               <motion.button
                 className="btn btn-ghost"
@@ -342,7 +341,7 @@ export const GameOverPage: React.FC = () => {
             </>
           )}
 
-          {(confirmed || !isHost) && (
+          {(confirmed || !isHost || (DEMO_MODE && gameState.buyInAmount <= 0)) && (
             <motion.button
               className="btn btn-ghost"
               onClick={shareResult}

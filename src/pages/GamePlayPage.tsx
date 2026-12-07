@@ -8,7 +8,6 @@ import { QuestionVotePhase } from '../components/QuestionVotePhase';
 import { HostQuestionPicker } from '../components/HostQuestionPicker';
 import { PlayerQuestionVote } from '../components/PlayerQuestionVote';
 import { RaisePot } from '../components/RaisePot';
-import { MagicBlockBadge } from '../components/MagicBlockBadge';
 import { QUESTIONS } from '../types/game';
 import { StorytellerPhase } from '../components/StorytellerPhase';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
@@ -22,6 +21,9 @@ export const GamePlayPage: React.FC = () => {
   const myWallet = isTestMode ? 'test-host' : (publicKey?.toBase58() ?? '');
   const isHost   = myWallet === (gameState as any)?.hostWallet;
   const isHotSeat = myWallet === gameState?.currentPlayerInHotSeat;
+  // Demo seats the host as a player. They should answer and vote, not only watch the host console.
+  const seated = !!gameState?.players.some(p => p.id === myWallet);
+  const hostConsole = isHost && !seated;
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [autoAdvanced, setAutoAdvanced] = useState<number | null>(null);
   const [showRaise, setShowRaise] = useState(false);
@@ -180,7 +182,9 @@ export const GamePlayPage: React.FC = () => {
         </p>
         <p className="display" style={{ fontSize: 20, lineHeight: 1, color: 'var(--ink)' }}>
           {(player?.name ?? 'unknown').toLowerCase()}
-          {isHotSeat && <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-faint)', marginLeft: 8 }}>(you)</span>}
+          {isHotSeat && (player?.name ?? '').toLowerCase() !== 'you' && (
+            <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-faint)', marginLeft: 8 }}>(you)</span>
+          )}
         </p>
       </div>
     </div>
@@ -306,7 +310,10 @@ export const GamePlayPage: React.FC = () => {
           <div className="progress-bar" style={{ width: `${(votesIn / Math.max(voterCount, 1)) * 100}%` }} />
         </div>
       </div>
-      <button className="btn-degen" onClick={advance} style={{ marginTop: 20, width: '100%' }}>
+      <button className="btn-degen" onClick={() => {
+        if (isClassicMode && phase === 'answering') forceAdvanceRound();
+        else advance();
+      }} style={{ marginTop: 20, width: '100%' }}>
         done answering ✓
       </button>
       {isClassicMode && (
@@ -319,7 +326,7 @@ export const GamePlayPage: React.FC = () => {
             fontFamily: 'inherit',
           }}
         >
-          skip question · {subMode === 'all-or-nothing' ? 'lose entire buy-in' : 'lose 15%'}
+          skip question · {gameState.buyInAmount <= 0 ? 'counts as a bluff' : subMode === 'all-or-nothing' ? 'lose entire buy-in' : 'lose 15%'}
         </button>
       )}
     </div>
@@ -539,10 +546,10 @@ export const GamePlayPage: React.FC = () => {
         <QuestionCard question={gameState.currentQuestion} />
 
         {/* Pot + Raise row */}
-        {!isHost && !isHotSeat && <PotRow />}
+        {!hostConsole && !isHotSeat && <PotRow />}
 
-        {/* === HOST VIEW === */}
-        {isHost ? (
+        {/* === HOST VIEW (screen-only host). A seated host plays instead. === */}
+        {hostConsole ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {/* Vote results (compact) */}
             <div style={{ display: 'flex', justifyContent: 'center', gap: 20, padding: '8px 0' }}>
@@ -614,7 +621,7 @@ export const GamePlayPage: React.FC = () => {
           <VoteButtons />
         )}
 
-        {!isHost && <Scores />}
+        {!hostConsole && <Scores />}
       </div>
 
       {/* End Game confirmation */}
@@ -656,9 +663,8 @@ export const GamePlayPage: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Raise the Pot — visible during answering/voting phases */}
-      {gameState.gamePhase === 'answering' && <RaisePot />}
-      <AnimatePresence>{showRaise && <RaisePot />}</AnimatePresence>
+      {/* Raise sheet, opened from the pot row. No second floating launcher. */}
+      <AnimatePresence>{showRaise && <RaisePot launched onClose={() => setShowRaise(false)} />}</AnimatePresence>
     </div>
   );
 };

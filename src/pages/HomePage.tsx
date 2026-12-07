@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Blobs, SolMark, WalletChip } from '../components';
+import { DEMO_MODE, DEMO_ROOM_CODE } from '../lib/demoMode';
 
 /* ── Game modes ──────────────────────────────────────────── */
 
@@ -240,7 +241,7 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
-        {/* ── Live players rail ──────────────────────────────── */}
+        {/* ── Practice table (local demo) or sample results ── */}
         <div
           className="glass-flat"
           style={{
@@ -250,98 +251,49 @@ export const HomePage: React.FC = () => {
             width: '100%',
           }}
         >
-          {/* Header */}
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: 10,
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: 'var(--acid)',
-                boxShadow: '0 0 8px var(--acid)',
-                animation: 'pulseDot 1.4s ease-in-out infinite',
-                flexShrink: 0,
-                display: 'inline-block',
-              }} />
-              <span
-                className="mono"
-                style={{
-                  fontSize: 9,
-                  letterSpacing: '0.18em',
-                  textTransform: 'uppercase',
-                  color: 'var(--ink)',
-                }}
-              >
-                live · players online
-              </span>
-            </div>
-            <span
-              className="mono"
-              style={{
-                fontSize: 9,
-                color: 'var(--ink-soft)',
-                letterSpacing: '0.08em',
-              }}
-            >
-              1,284
-            </span>
-          </div>
-
-          {/* Player rows */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {FAKE_PLAYERS.map((p) => (
-              <div
-                key={p.name}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                }}
-              >
-                <div style={{
-                  width: 22,
-                  height: 22,
-                  borderRadius: '50%',
-                  background: 'rgba(255,255,255,0.06)',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  display: 'grid',
-                  placeItems: 'center',
-                  fontSize: 12,
-                  flexShrink: 0,
-                }}>
-                  {p.emoji}
-                </div>
-                <span
-                  style={{
-                    flex: 1,
-                    fontSize: 12,
-                    fontWeight: 700,
-                    letterSpacing: '-0.01em',
-                  }}
-                >
-                  {p.name}
+          {DEMO_MODE ? (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <span className="mono" style={{ fontSize: 9, letterSpacing: '0.18em', textTransform: 'uppercase', color: 'var(--ink)' }}>
+                  practice table · free
                 </span>
-                <span
-                  className="mono"
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    color: p.positive ? '#5BE584' : '#FF5C5C',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                  }}
-                >
-                  <SolMark size={9} tone="ink" /> {p.amt}
+                <span className="mono" style={{ fontSize: 9, color: 'var(--acid)', letterSpacing: '0.08em' }}>
+                  {DEMO_ROOM_CODE}
                 </span>
               </div>
-            ))}
-          </div>
+              <p style={{ fontSize: 13, color: 'var(--ink-soft)', lineHeight: 1.45, margin: '0 0 12px' }}>
+                mira and leo are already seated. no wallet, no sol — this browser is the whole backend.
+              </p>
+              <button className="btn btn-degen" onClick={() => navigate(`/join/${DEMO_ROOM_CODE}`)} style={{ width: '100%' }}>
+                join friday table →
+              </button>
+            </>
+          ) : (
+            <>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                <span className="mono" style={{ fontSize: 9, letterSpacing: '0.18em', textTransform: 'uppercase', color: 'var(--ink)' }}>
+                  recent tables
+                </span>
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                {FAKE_PLAYERS.map((p) => (
+                  <div key={p.name} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <div style={{
+                      width: 22, height: 22, borderRadius: '50%',
+                      background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)',
+                      display: 'grid', placeItems: 'center', fontSize: 12, flexShrink: 0,
+                    }}>
+                      {p.emoji}
+                    </div>
+                    <span style={{ flex: 1, fontSize: 12, fontWeight: 700, letterSpacing: '-0.01em' }}>{p.name}</span>
+                    <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: p.positive ? '#5BE584' : '#FF5C5C', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                      <SolMark size={9} tone="ink" /> {p.amt}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
         </div>
 
         {/* ── CTAs ───────────────────────────────────────────── */}
@@ -365,6 +317,13 @@ export const HomePage: React.FC = () => {
             onClick={() => navigate('/create')}
           >
             create a game
+          </button>
+          <button
+            onClick={() => navigate('/how-to-play')}
+            className="mono"
+            style={{ background: 'none', border: 'none', color: 'var(--ink-faint)', fontSize: 11, cursor: 'pointer', letterSpacing: '0.08em', textTransform: 'uppercase' }}
+          >
+            how to play
           </button>
         </div>
 

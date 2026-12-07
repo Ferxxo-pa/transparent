@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { PublicKey, Connection } from '@solana/web3.js';
 import { SOLANA_RPC } from '../lib/config';
+import { DEMO_BALANCE_SOL, DEMO_MODE } from '../lib/demoMode';
 
 const connection = new Connection(SOLANA_RPC, 'confirmed');
 
@@ -14,6 +15,10 @@ export function useWalletBalance(publicKey: PublicKey | null): number | null {
   const keyStr = publicKey?.toBase58() ?? null;
 
   useEffect(() => {
+    if (DEMO_MODE) {
+      setBalance(keyStr ? DEMO_BALANCE_SOL : null);
+      return;
+    }
     if (!keyStr) {
       setBalance(null);
       return;

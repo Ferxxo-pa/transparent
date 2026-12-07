@@ -4,6 +4,7 @@ import { useWalletBalance } from '../hooks/useWalletBalance';
 import { useSolPrice, solToUsd } from '../hooks/useSolPrice';
 import { TokenMark } from './TokenMark';
 import { WalletDrawer } from './WalletDrawer';
+import { DEMO_MODE } from '../lib/demoMode';
 
 /**
  * Compact wallet chip — shows balance if connected, "connect" if not.
@@ -28,6 +29,9 @@ export const WalletChip: React.FC = () => {
         >
           <TokenMark token="sol" size={11} />
           <span>{balStr}</span>
+          {DEMO_MODE && (
+            <span className="mono" style={{ fontSize: 9, color: 'var(--ink-faint)' }}>demo</span>
+          )}
           {usdStr && (
             <span className="mono" style={{ fontSize: 9, color: 'var(--ink-faint)', marginLeft: 2 }}>
               {usdStr}

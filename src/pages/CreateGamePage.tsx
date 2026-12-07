@@ -5,6 +5,7 @@ import { usePrivyWallet } from '../contexts/PrivyContext';
 import { useSolPrice } from '../hooks/useSolPrice';
 import { QuestionMode, PayoutMode, ClassicSubMode } from '../types/game';
 import { Blobs, BackButton, SolMark, WalletChip, parseAmt, usdEstimate } from '../components';
+import { DEMO_MODE } from '../lib/demoMode';
 
 /* ── Mode definitions ────────────────────────────────────── */
 
@@ -30,9 +31,9 @@ export const CreateGamePage: React.FC = () => {
 
   const [mode, setMode]               = useState<QuestionMode>('classic');
   const [classicSub, setClassicSub]   = useState<ClassicSubMode>('all-or-nothing');
-  const [buyInRaw, setBuyInRaw]        = useState('0.1');
-  const [activePreset, setActivePreset] = useState('0.1');
-  const [rounds, setRounds]            = useState(5);
+  const [buyInRaw, setBuyInRaw]        = useState(DEMO_MODE ? '0' : '0.1');
+  const [activePreset, setActivePreset] = useState(DEMO_MODE ? '0' : '0.1');
+  const [rounds, setRounds]            = useState(DEMO_MODE ? 3 : 5);
   const [customRounds, setCustomRounds] = useState('');
 
   const buyInNum = parseAmt(buyInRaw);
@@ -191,9 +192,11 @@ export const CreateGamePage: React.FC = () => {
               marginTop: 6,
               fontWeight: 500,
             }}>
-              {classicSub === 'all-or-nothing'
-                ? 'skip a question → lose your entire buy-in to the pot'
-                : 'skip a question → lose 15% of your buy-in each time'}
+              {buyInNum <= 0
+                ? 'free table · skipping a question counts as a bluff'
+                : classicSub === 'all-or-nothing'
+                  ? 'skip a question → lose your entire buy-in to the pot'
+                  : 'skip a question → lose 15% of your buy-in each time'}
             </p>
           </div>
         )}
@@ -376,6 +379,11 @@ export const CreateGamePage: React.FC = () => {
 
         {/* ── CTA ─────────────────────────────────────────────── */}
         <div style={{ marginTop: 'auto', paddingTop: 16, paddingBottom: 24, width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {DEMO_MODE && (
+            <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textAlign: 'center', letterSpacing: '0.04em', lineHeight: 1.4 }}>
+              local demo · buy-in is play money · mira and leo take the other seats
+            </p>
+          )}
           <button
             className="btn btn-degen"
             onClick={handleCreate}

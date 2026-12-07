@@ -4,6 +4,7 @@ import { motion } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { WalletSetupGate } from '../components/WalletSetupGate';
 import { Blobs, BackButton, WalletChip } from '../components';
+import { DEMO_MODE, DEMO_ROOM_CODE } from '../lib/demoMode';
 
 export const JoinGamePage: React.FC = () => {
   const navigate = useNavigate();
@@ -213,7 +214,9 @@ export const JoinGamePage: React.FC = () => {
             </motion.button>
             <p style={{ fontSize: 13, color: 'var(--ink-soft)', marginTop: 12 }}>
               {!allFilled ? 'Enter all six digits to continue. ' : ''}
-              Stakes and rules vary by room. Joining opens the lobby; payment is a separate step.
+              {DEMO_MODE
+                ? `Practice table is ${DEMO_ROOM_CODE}. It's free — ready up and the round starts.`
+                : 'Stakes and rules vary by room. Joining opens the lobby; payment is a separate step.'}
             </p>
           </div>
           </motion.div>
