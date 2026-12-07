@@ -5,6 +5,7 @@ import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { Blobs, BackButton, Avatar, SolMark, Ticker, WalletChip, UsdTag } from '../components';
 import { DEMO_MODE } from '../lib/demoMode';
+import { LABELS } from '../lib/playCue';
 
 /* ─── helpers ─────────────────────────────────────────── */
 const AVATAR_EMOJIS = ['🐺', '🦊', '🐸', '🦄', '🐙', '🦅', '🐋', '🦁', '🐻', '🐲'];
@@ -154,7 +155,8 @@ export const WaitingRoomPage: React.FC = () => {
     <div style={{ width: '100%', minHeight: '100dvh', position: 'relative' }}>
       <Blobs palette="lobby" />
 
-    <div className="page page--game fade-in scroll-no-bar" style={{ position: 'relative', zIndex: 1, overflowY: 'auto' }}>
+    <div className="page page--game has-dock fade-in scroll-no-bar" style={{ position: 'relative', zIndex: 1 }}>
+      <div className="page-scroll scroll-no-bar">
 
       {/* ─── leave confirmation modal ─── */}
       <AnimatePresence>
@@ -291,13 +293,13 @@ export const WaitingRoomPage: React.FC = () => {
           whileTap={{ scale: 0.98 }}
         >
           <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.18em', textTransform: 'uppercase', marginBottom: 12 }}>
-            tap to copy
+            room code
           </p>
           <div className="display" style={{ fontSize: 'clamp(48px, 14vw, 76px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1, color: 'var(--ink)', marginBottom: 8 }}>
             {formattedCode}
           </div>
           <p className="mono" style={{ fontSize: 12, fontWeight: 600, color: copied ? 'var(--acid)' : 'var(--ink-faint)', transition: 'color 0.3s' }}>
-            {copied ? '✓ copied' : 'tap to copy code'}
+            {copied ? 'copied' : 'tap to copy and share'}
           </p>
         </motion.div>
 
@@ -325,7 +327,7 @@ export const WaitingRoomPage: React.FC = () => {
         {/* ─── player list (squad) ─── */}
         <div>
           <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: 8 }}>
-            squad
+            who's in · {gameState.players.length}
           </p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {gameState.players.map((p, i) => {
@@ -347,9 +349,9 @@ export const WaitingRoomPage: React.FC = () => {
                   </div>
                   <div>
                     {p.isReady ? (
-                      <span className="mono" style={{ fontSize: 10, fontWeight: 700, color: 'var(--acid)', letterSpacing: '0.06em' }}>● READY</span>
+                      <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--acid)' }}>ready</span>
                     ) : (
-                      <span className="mono" style={{ fontSize: 10, fontWeight: 600, color: 'var(--ink-faint)', letterSpacing: '0.06em' }}>○ WAIT</span>
+                      <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-faint)' }}>not yet</span>
                     )}
                   </div>
                 </motion.div>
@@ -367,23 +369,22 @@ export const WaitingRoomPage: React.FC = () => {
       )}
 
       {/* ─── CTA ─── */}
-      <div style={{ width: '100%', paddingTop: 16, paddingBottom: 8 }}>
+      </div>
+      <div className="action-dock">
         {isHost ? (
-          <>
-            <motion.button
-              className="btn btn-degen"
-              onClick={async () => { await startGame(); navigate('/game'); }}
-              disabled={loading || !allReady}
-              whileTap={!loading && allReady ? { scale: 0.96 } : {}}
-              style={{ opacity: loading || !allReady ? 0.4 : 1, textTransform: 'lowercase' }}
-            >
-              {loading
-                ? 'starting...'
-                : allReady
-                  ? 'send it 🚀'
-                  : `waiting on ${notReadyCount}...`}
-            </motion.button>
-          </>
+          <motion.button
+            className="btn btn-degen"
+            onClick={async () => { await startGame(); navigate('/game'); }}
+            disabled={loading || !allReady}
+            whileTap={!loading && allReady ? { scale: 0.96 } : {}}
+            style={{ opacity: loading || !allReady ? 0.45 : 1 }}
+          >
+            {loading
+              ? 'starting…'
+              : allReady
+                ? LABELS.startGame
+                : `waiting for ${notReadyCount} ${notReadyCount === 1 ? 'player' : 'players'}`}
+          </motion.button>
         ) : !meReady ? (
           <>
             <motion.button
@@ -391,42 +392,31 @@ export const WaitingRoomPage: React.FC = () => {
               onClick={handleReadyUp}
               disabled={readying}
               whileTap={{ scale: 0.96 }}
-              style={{ textTransform: 'lowercase' }}
             >
               {readying
-                ? gameState.buyInAmount > 0 ? 'paying & readying...' : 'readying up...'
+                ? 'one moment…'
                 : readyError
-                  ? 'retry'
+                  ? 'try again'
                   : gameState.buyInAmount > 0
                     ? (DEMO_MODE
-                      ? `ready up · ${gameState.buyInAmount} play sol`
-                      : `ready up & pay ${gameState.buyInAmount} sol`)
-                    : 'ready up ✓'}
+                      ? `${LABELS.imReady} · ${gameState.buyInAmount} play sol`
+                      : `${LABELS.imReady} · pay ${gameState.buyInAmount} sol`)
+                    : LABELS.imReady}
             </motion.button>
             {readyError && (
-              <p style={{ color: 'var(--coral)', fontSize: 13, textAlign: 'center', marginTop: 8 }}>
+              <p style={{ color: 'var(--coral)', fontSize: 13, textAlign: 'center' }}>
                 {readyError}
               </p>
             )}
           </>
         ) : (
-          <motion.div
-            className="glass-flat"
-            style={{ textAlign: 'center', padding: '18px 0', borderRadius: 100, border: '1px solid rgba(196,255,60,0.25)' }}
-            animate={{ opacity: [1, 0.7, 1] }}
-            transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-          >
-            <p className="mono" style={{ color: 'var(--acid)', fontSize: 13, fontWeight: 600 }}>✓ ready — waiting for host...</p>
-          </motion.div>
+          <div className="turn-cue" style={{ textAlign: 'center' }}>
+            <p className="display" style={{ fontSize: 18 }}>you're in</p>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, marginTop: 4 }}>waiting for the host to start.</p>
+          </div>
         )}
-
-        {/* leave lobby */}
-        <button
-          className="btn btn-ghost"
-          onClick={() => setShowLeaveConfirm(true)}
-          style={{ marginTop: 10, padding: '14px 0', fontSize: 14, textTransform: 'lowercase' }}
-        >
-          leave lobby
+        <button className="btn-quiet" onClick={() => setShowLeaveConfirm(true)} type="button">
+          leave
         </button>
       </div>
     </div>

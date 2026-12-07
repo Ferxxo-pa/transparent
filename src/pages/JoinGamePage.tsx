@@ -4,7 +4,7 @@ import { motion } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { WalletSetupGate } from '../components/WalletSetupGate';
 import { Blobs, BackButton, WalletChip } from '../components';
-import { DEMO_MODE, DEMO_ROOM_CODE } from '../lib/demoMode';
+import { LABELS } from '../lib/playCue';
 
 export const JoinGamePage: React.FC = () => {
   const navigate = useNavigate();
@@ -84,9 +84,10 @@ export const JoinGamePage: React.FC = () => {
         <Blobs palette="join" />
 
         <div
-          className="page page--form fade-in scroll-no-bar"
-          style={{ position: 'relative', zIndex: 1, overflowY: 'auto' }}
+          className="page page--form has-dock fade-in scroll-no-bar"
+          style={{ position: 'relative', zIndex: 1 }}
         >
+        <div className="page-scroll scroll-no-bar">
           {/* header */}
           <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
             <BackButton onClick={() => navigate('/')} />
@@ -108,9 +109,12 @@ export const JoinGamePage: React.FC = () => {
             </div>
 
             {/* title */}
-            <h2 className="display" style={{ fontSize: 28, margin: 0, marginBottom: 22, lineHeight: 1 }}>
-              drop the <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--azure)' }}>digits</span>
+            <h2 className="display" style={{ fontSize: 28, margin: 0, marginBottom: 8, lineHeight: 1 }}>
+              enter the <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--azure)' }}>code</span>
             </h2>
+            <p id="room-code-help" style={{ fontSize: 14, color: 'var(--ink-soft)', marginBottom: 18 }}>
+              ask the host for the 6-digit room code.
+            </p>
 
             {/* 6 digit inputs */}
             <div
@@ -157,14 +161,9 @@ export const JoinGamePage: React.FC = () => {
               ))}
             </div>
 
-            <p id="room-code-help" style={{ fontSize: 13, color: 'var(--ink-soft)' }}>
-              Enter or paste the six-digit code shared by your host.
-            </p>
-
-            {/* handle field */}
-            <div style={{ marginTop: 24, textAlign: 'left' }}>
+            <div style={{ marginTop: 8, textAlign: 'left' }}>
               <label htmlFor="join-handle" className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.14em', textTransform: 'uppercase', display: 'block', marginBottom: 6 }}>
-                your handle
+                your name
               </label>
               <input
                 className="input-bare"
@@ -172,7 +171,7 @@ export const JoinGamePage: React.FC = () => {
                 type="text"
                 value={nickname}
                 onChange={e => setNickname(e.target.value)}
-                placeholder="@degen"
+                placeholder="what should we call you?"
                 maxLength={18}
               />
             </div>
@@ -201,25 +200,24 @@ export const JoinGamePage: React.FC = () => {
             </motion.div>
           )}
 
-          {/* CTA */}
-          <div style={{ width: '100%', paddingTop: 20, paddingBottom: 24 }}>
+          </motion.div>
+          </div>
+        </div>
+          <div className="action-dock">
             <motion.button
               className="btn btn-degen"
               onClick={handleJoin}
               disabled={!allFilled || loading}
               whileTap={allFilled && !loading ? { scale: 0.96 } : {}}
-              style={{ opacity: !allFilled || loading ? 0.4 : 1, cursor: !allFilled || loading ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+              style={{ opacity: !allFilled || loading ? 0.45 : 1 }}
             >
-              {loading ? 'Joining room…' : 'Join room'}
+              {loading ? 'joining…' : LABELS.joinGame}
             </motion.button>
-            <p style={{ fontSize: 13, color: 'var(--ink-soft)', marginTop: 12 }}>
-              {!allFilled ? 'Enter all six digits to continue. ' : ''}
-              {DEMO_MODE
-                ? `Practice table is ${DEMO_ROOM_CODE}. It's free — ready up and the round starts.`
-                : 'Stakes and rules vary by room. Joining opens the lobby; payment is a separate step.'}
-            </p>
-          </div>
-          </motion.div>
+            {!allFilled && (
+              <p style={{ fontSize: 13, color: 'var(--ink-faint)', textAlign: 'center' }}>
+                enter all 6 digits to continue
+              </p>
+            )}
           </div>
         </div>
       </div>
