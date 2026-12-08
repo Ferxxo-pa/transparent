@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useState } from 'react';
+import React, { useEffect, useCallback, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
@@ -10,12 +10,15 @@ import { PlayerQuestionVote } from '../components/PlayerQuestionVote';
 import { RaisePot } from '../components/RaisePot';
 import { QUESTIONS } from '../types/game';
 import { LABELS, playCue } from '../lib/playCue';
+import { ANSWER_SECONDS, REVEAL_MS, secondsLeft } from '../lib/night';
+import { blip, prefersReducedMotion } from '../lib/feel';
+import { FeelToggle } from '../components/FeelToggle';
 import { StorytellerPhase } from '../components/StorytellerPhase';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, castVote, advanceHotTakePhase, forceAdvanceRound, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame } = useGame();
+  const { gameState, castVote, advanceHotTakePhase, forceAdvanceRound, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame, leaveGame, tableNote } = useGame();
   const { publicKey } = usePrivyWallet();
 
   const isTestMode = gameState?.roomCode === '000-000';
@@ -28,11 +31,20 @@ export const GamePlayPage: React.FC = () => {
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [autoAdvanced, setAutoAdvanced] = useState<number | null>(null);
   const [showRaise, setShowRaise] = useState(false);
+  const roundStamp = `${gameState?.currentRound ?? 0}:${gameState?.currentPlayerInHotSeat ?? ''}`;
+  const roundStart = useRef({ key: '', at: Date.now() });
+  if (roundStart.current.key !== roundStamp) roundStart.current = { key: roundStamp, at: Date.now() };
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [roundStamp]);
+  const timeLeft = secondsLeft(roundStart.current.at, now, ANSWER_SECONDS);
 
   useEffect(() => {
     if (gameState?.gameStatus === 'gameover') navigate('/gameover');
-    if (gameState?.gameStatus === 'cancelled') navigate('/', { replace: true });
-  }, [gameState?.gameStatus, navigate]);
+    if (gameState?.gameStatus === 'waiting' && gameState.gameId) navigate('/waiting');
+  }, [gameState?.gameStatus, gameState?.gameId, navigate]);
 
   // Poll every 3s as Realtime fallback
   useEffect(() => {
@@ -110,36 +122,53 @@ export const GamePlayPage: React.FC = () => {
     }
   }, [gameState?.gamePhase, gameState?.currentRound, gameState?.voteCount, gameState?.submittedQuestions?.length, testAutoVote, storytellerChoose, storytellerAdvance, advanceHotTakePhase, submitQuestion, voteForQuestion]);
 
-  // Auto-advance when host detects all votes are in
-  useEffect(() => {
-    if (!gameState || !isHost || gameState.gameStatus !== 'playing') return;
-    const currentRound = gameState.currentRound ?? 0;
-    if (autoAdvanced === currentRound) return;
+  const closeKey = (() => {
+    if (!gameState || !isHost || gameState.gameStatus !== 'playing') return '';
     const phase = gameState.gamePhase;
-    const hotSeatWallet = gameState.currentPlayerInHotSeat;
-    const eligible = gameState.players.filter(p => p.id !== hotSeatWallet).length;
-    const needed = Math.max(eligible, 1);
-    if (gameState.voteCount >= needed && needed > 0) {
-      const t = setTimeout(() => {
-        setAutoAdvanced(currentRound);
-        // Route to the correct advance function based on current phase
-        if (phase === 'storyteller-voting') {
-          storytellerAdvance(); // → storyteller-reveal
-        } else if (phase === 'voting-honesty') {
-          advanceHotTakePhase(); // → next exposer round
-        } else {
-          forceAdvanceRound(); // classic → next round
-        }
-      }, 2000);
-      return () => clearTimeout(t);
-    }
-  }, [gameState?.voteCount, gameState?.currentRound, gameState?.gamePhase, isHost, autoAdvanced, forceAdvanceRound, storytellerAdvance, advanceHotTakePhase]);
+    const voting = phase === 'answering' || phase === 'voting-honesty' || phase === 'storyteller-voting';
+    const needed = Math.max(gameState.players.filter(p => p.id !== gameState.currentPlayerInHotSeat).length, 1);
+    const locked = timeLeft === 0 || gameState.voteCount >= needed;
+    return voting && locked ? String(gameState.currentRound ?? 0) : '';
+  })();
+
+  const phaseRef = useRef(gameState?.gamePhase);
+  phaseRef.current = gameState?.gamePhase;
+
+  // Hold the round long enough to show the votes, then move on.
+  useEffect(() => {
+    if (!closeKey) return;
+    const currentRound = Number(closeKey);
+    if (autoAdvanced === currentRound) return;
+    const t = setTimeout(() => {
+      setAutoAdvanced(currentRound);
+      blip('reveal');
+      const phase = phaseRef.current;
+      if (phase === 'storyteller-voting') storytellerAdvance();
+      else if (phase === 'voting-honesty') advanceHotTakePhase();
+      else forceAdvanceRound();
+    }, REVEAL_MS);
+    return () => clearTimeout(t);
+  }, [closeKey, autoAdvanced, forceAdvanceRound, storytellerAdvance, advanceHotTakePhase]);
 
   const advance = useCallback(() => {
     if (isHost) advanceHotTakePhase();
   }, [advanceHotTakePhase, isHost]);
 
   if (!gameState) return null;
+
+  if (gameState.gameStatus === 'cancelled') {
+    return (
+      <div className="page page--game has-dock fade-in" style={{ position: 'relative', zIndex: 1 }}>
+        <div className="page-scroll" style={{ justifyContent: 'center', textAlign: 'center', gap: 12 }}>
+          <h2 className="display" style={{ fontSize: 28 }}>the host closed the room</h2>
+          <p style={{ color: 'var(--ink-soft)', fontSize: 15 }}>head home and start a new one.</p>
+        </div>
+        <div className="action-dock">
+          <button className="btn btn-degen" type="button" onClick={() => { resetGame(); navigate('/'); }}>back home</button>
+        </div>
+      </div>
+    );
+  }
 
   const player     = gameState.players.find(p => p.id === gameState.currentPlayerInHotSeat);
   const hasVoted   = !!gameState.votes[myWallet];
@@ -157,7 +186,7 @@ export const GamePlayPage: React.FC = () => {
   // ── Top bar ────────────────────────────────────────────────
   const TopBar = () => (
     <div style={{ width: '100%', paddingTop: 16, marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-      <BackButton onClick={() => { resetGame(); navigate('/'); }} />
+      <BackButton onClick={async () => { await leaveGame(); navigate('/'); }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span className="chip" style={{ fontSize: 11, background: 'rgba(255,214,0,0.12)', color: '#FFD600', borderColor: 'rgba(255,214,0,0.3)' }}>round {round} of {total}</span>
         {gameState.questionMode === 'free-for-all' && gameState.currentRoundMode && (
@@ -270,8 +299,8 @@ export const GamePlayPage: React.FC = () => {
       <div className="vote-wrap">
         <motion.button
           className={`vote-btn is-truth ${myVote === 'transparent' ? 'selected' : ''}`}
-          onClick={() => castVote('transparent')}
-          disabled={hasVoted}
+          onClick={() => { blip('vote'); castVote('transparent'); }}
+          disabled={hasVoted || timeLeft === 0}
           whileTap={{ scale: 0.93 }}
           animate={myVote === 'transparent' ? { animation: 'voteThump 0.3s ease' } : {}}
           style={myVote === 'transparent' ? { flex: 1.15 } : {}}
@@ -281,8 +310,8 @@ export const GamePlayPage: React.FC = () => {
         </motion.button>
         <motion.button
           className={`vote-btn is-bluff ${myVote === 'fake' ? 'selected' : ''}`}
-          onClick={() => castVote('fake')}
-          disabled={hasVoted}
+          onClick={() => { blip('vote'); castVote('fake'); }}
+          disabled={hasVoted || timeLeft === 0}
           whileTap={{ scale: 0.93 }}
           animate={myVote === 'fake' ? { animation: 'voteThump 0.3s ease' } : {}}
           style={myVote === 'fake' ? { flex: 1.15 } : {}}
@@ -512,6 +541,9 @@ export const GamePlayPage: React.FC = () => {
     );
   }
 
+  const votesLocked = timeLeft === 0;
+  const showReveal = votesIn >= voterCount || votesLocked;
+
   const cue = playCue({
     isHotSeat,
     hasVoted,
@@ -534,10 +566,17 @@ export const GamePlayPage: React.FC = () => {
       <TopBar />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
 
-        <div className="turn-cue">
-          <p className="display" style={{ fontSize: 22, lineHeight: 1.05 }}>{cue.title}</p>
-          <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>{cue.detail}</p>
+        <div className="turn-cue" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
+          <div>
+            <p className="display" style={{ fontSize: 22, lineHeight: 1.05 }}>{cue.title}</p>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>{cue.detail}</p>
+          </div>
+          <span className="mono" style={{ fontSize: 22, color: timeLeft <= 3 ? 'var(--coral)' : 'var(--acid)' }} aria-label={`${timeLeft} seconds left`}>
+            {timeLeft}
+          </span>
         </div>
+        {tableNote && <p className="rise-in" style={{ textAlign: 'center', color: 'var(--ink-soft)', fontSize: 14 }}>{tableNote}</p>}
+        <FeelToggle />
 
         <SubjectCard />
 
@@ -615,7 +654,21 @@ export const GamePlayPage: React.FC = () => {
       </div>
 
       <div className="action-dock">
-        {hostConsole ? (
+        {showReveal && !hostConsole ? (
+          <div className={prefersReducedMotion() ? 'glass glass-strong' : 'glass glass-strong rise-in'} style={{ padding: '14px 16px', borderRadius: 20 }}>
+            <p className="display" style={{ fontSize: 18, textAlign: 'center', marginBottom: 8 }}>
+              {votesLocked && votesIn < voterCount ? 'time’s up' : 'votes are in'}
+            </p>
+            {gameState.players.filter(p => p.id !== gameState.currentPlayerInHotSeat).map(p => (
+              <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, padding: '4px 0' }}>
+                <span>{(p.name || 'player').toLowerCase()}</span>
+                <span style={{ color: gameState.votes[p.id] === 'fake' ? 'var(--tangerine)' : 'var(--azure)', fontWeight: 700 }}>
+                  {gameState.votes[p.id] === 'fake' ? 'bluff' : gameState.votes[p.id] === 'transparent' ? 'truth' : 'no vote'}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : hostConsole ? (
           <button
             className="btn btn-degen"
             type="button"

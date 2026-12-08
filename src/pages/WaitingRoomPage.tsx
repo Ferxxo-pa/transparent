@@ -6,6 +6,9 @@ import { usePrivyWallet } from '../contexts/PrivyContext';
 import { Blobs, BackButton, Avatar, SolMark, Ticker, WalletChip, UsdTag } from '../components';
 import { DEMO_MODE } from '../lib/demoMode';
 import { LABELS } from '../lib/playCue';
+import { shareUrl } from '../lib/night';
+import { FeelToggle } from '../components/FeelToggle';
+import { RoomQr } from '../components/RoomQr';
 
 /* ─── helpers ─────────────────────────────────────────── */
 const AVATAR_EMOJIS = ['🐺', '🦊', '🐸', '🦄', '🐙', '🦅', '🐋', '🦁', '🐻', '🐲'];
@@ -34,13 +37,13 @@ function playerAvatar(index: number) {
 export const WaitingRoomPage: React.FC = () => {
   const navigate = useNavigate();
   const {
-    gameState, startGame, loading, error,
+    gameState, startGame, loading, error, tableNote,
     leaveGame, requestLeave, leaveRequests, approveLeave,
-    readyUp, refreshPlayers,
+    readyUp, refreshPlayers, resetGame,
   } = useGame();
   const { publicKey } = usePrivyWallet();
 
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [playerWantsLeave, setPlayerWantsLeave] = useState(false);
   const [deniedLeaves, setDeniedLeaves] = useState<string[]>([]);
@@ -69,15 +72,8 @@ export const WaitingRoomPage: React.FC = () => {
 
   useEffect(() => {
     if (gameState?.gameStatus === 'playing') navigate('/game');
-    if (gameState?.gameStatus === 'cancelled') {
-      setHostLeft(true);
-      const t = setTimeout(() => {
-        leaveGame();
-        navigate('/', { replace: true });
-      }, 3000);
-      return () => clearTimeout(t);
-    }
-  }, [gameState?.gameStatus, navigate, leaveGame]);
+    if (gameState?.gameStatus === 'cancelled') setHostLeft(true);
+  }, [gameState?.gameStatus, navigate]);
 
   // Auto-refresh players every 5s
   useEffect(() => {
@@ -94,8 +90,9 @@ export const WaitingRoomPage: React.FC = () => {
       <div className="page page--game fade-in" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
         <div style={{ textAlign: 'center', padding: 32 }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>&#x1f50c;</div>
-          <h2 className="display" style={{ fontSize: 22, marginBottom: 8 }}>host disconnected</h2>
-          <p style={{ fontSize: 14, color: 'var(--ink-faint)' }}>returning to home...</p>
+          <h2 className="display" style={{ fontSize: 22, marginBottom: 8 }}>the host closed the room</h2>
+          <p style={{ fontSize: 14, color: 'var(--ink-soft)', marginBottom: 18 }}>you can head home and start a new one.</p>
+          <button className="btn btn-degen" type="button" onClick={() => { resetGame(); navigate('/'); }}>back home</button>
         </div>
       </div>
     );
@@ -107,10 +104,28 @@ export const WaitingRoomPage: React.FC = () => {
   const readyCount = gameState.players.filter(p => p.isReady).length;
   const notReadyCount = gameState.players.length - readyCount;
 
-  const copy = () => {
-    navigator.clipboard.writeText(gameState.roomCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const inviteLink = shareUrl(window.location.origin, gameState.roomCode);
+
+  const copyText = async (text: string, kind: 'code' | 'link') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+      setTimeout(() => setCopied(null), 2000);
+    } catch {
+      setCopied(null);
+    }
+  };
+
+  const shareLink = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'join my game', url: inviteLink });
+        return;
+      } catch {
+        /* cancelled or unsupported — copy instead */
+      }
+    }
+    await copyText(inviteLink, 'link');
   };
 
   const handleReadyUp = async () => {
@@ -285,23 +300,33 @@ export const WaitingRoomPage: React.FC = () => {
         {/* ─── room code hero ─── */}
         <motion.div
           className="glass glass-strong"
-          style={{ width: '100%', padding: '30px 24px', borderRadius: 30, textAlign: 'center', cursor: 'pointer' }}
-          onClick={copy}
+          style={{ width: '100%', padding: '22px 18px 12px', borderRadius: 30, textAlign: 'center' }}
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ type: 'spring', stiffness: 280, damping: 26 }}
-          whileTap={{ scale: 0.98 }}
         >
           <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.18em', textTransform: 'uppercase', marginBottom: 12 }}>
             room code
           </p>
-          <div className="display" style={{ fontSize: 'clamp(48px, 14vw, 76px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1, color: 'var(--ink)', marginBottom: 8 }}>
+          <div className="display" style={{ fontSize: 'clamp(48px, 14vw, 76px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1, color: 'var(--ink)', marginBottom: 16 }}>
             {formattedCode}
           </div>
-          <p className="mono" style={{ fontSize: 12, fontWeight: 600, color: copied ? 'var(--acid)' : 'var(--ink-faint)', transition: 'color 0.3s' }}>
-            {copied ? 'copied' : 'tap to copy and share'}
-          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-ghost" type="button" onClick={() => copyText(gameState.roomCode, 'code')} style={{ padding: '12px 8px', fontSize: 14 }}>
+              {copied === 'code' ? 'copied' : 'copy code'}
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={shareLink} style={{ padding: '12px 8px', fontSize: 14 }}>
+              {copied === 'link' ? 'link copied' : 'share link'}
+            </button>
+          </div>
+          <div style={{ marginTop: 16 }}>
+            <RoomQr value={inviteLink} />
+          </div>
+          <FeelToggle />
         </motion.div>
+        {tableNote && (
+          <p className="rise-in" style={{ textAlign: 'center', color: 'var(--ink-soft)', fontSize: 14 }}>{tableNote}</p>
+        )}
 
         {/* ─── pot tracker ─── */}
         <div className="glass-flat" style={{ marginTop: 12, padding: '14px 18px', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>

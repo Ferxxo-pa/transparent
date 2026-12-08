@@ -74,8 +74,10 @@ export const JoinGamePage: React.FC = () => {
       navigate('/game');
       return;
     }
-    const ok = await joinGame(codeString, nickname.trim() || undefined);
-    if (ok) navigate('/waiting');
+    const where = await joinGame(codeString, nickname.trim() || undefined);
+    if (where === 'playing') navigate('/game');
+    else if (where === 'gameover') navigate('/gameover');
+    else if (where) navigate('/waiting');
   };
 
   return (

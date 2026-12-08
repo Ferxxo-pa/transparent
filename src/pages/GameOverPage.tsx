@@ -20,7 +20,7 @@ const FLAVOR = [
 
 export const GameOverPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, resetGame, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState } = useGame();
+  const { gameState, resetGame, rematch, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState } = useGame();
   const { publicKey } = usePrivyWallet();
   const solPrice = useSolPrice();
   const [selected, setSelected] = useState<string | null>(null);
@@ -329,7 +329,7 @@ export const GameOverPage: React.FC = () => {
             <>
               <motion.button
                 className="btn btn-degen"
-                onClick={() => { resetGame(); navigate('/'); }}
+                onClick={async () => { await rematch(); navigate('/waiting'); }}
                 whileTap={{ scale: 0.96 }}
               >
                 {LABELS.playAgain}

@@ -48,6 +48,7 @@ import {
 import { USE_ESCROW, USE_EDGE_GAME_AUTH } from '../lib/config';
 import { setGameAuthSigner, settleGameViaEdge } from '../lib/gameAuth';
 import { DEMO_BOTS, DEMO_HOST_BOT, DEMO_MODE, isDemoBot } from '../lib/demoMode';
+import { MESSAGES, joinDecision, rematchPatch } from '../lib/night';
 
 // ============================================================
 // Game Context — Real multiplayer via Supabase + Solana
@@ -57,13 +58,14 @@ interface GameContextType {
   gameState: GameState | null;
   loading: boolean;
   error: string | null;
+  tableNote: string | null;
   predictions: PredictionRow[];
   predictionPot: number; // total lamports in prediction pot
   createGame: (buyIn: number, roomName: string, questionMode?: QuestionMode, customQuestions?: string[], playerName?: string, payoutMode?: PayoutMode, numQuestions?: number, classicSubMode?: ClassicSubMode) => Promise<boolean>;
   skipQuestion: () => Promise<void>;
   bidOnQuestion: (questionId: string, amount: number) => Promise<void>;
   castStakeVote: (vote: 'transparent' | 'fake', stakeAmount: number) => Promise<void>;
-  joinGame: (roomCode: string, playerName?: string) => Promise<boolean>;
+  joinGame: (roomCode: string, playerName?: string) => Promise<false | 'waiting' | 'playing' | 'gameover'>;
   startGame: () => Promise<void>;
   castVote: (vote: 'transparent' | 'fake') => Promise<void>;
   submitQuestion: (text: string) => Promise<void>;
@@ -88,6 +90,7 @@ interface GameContextType {
   refreshPlayers: () => Promise<void>;
   pollGameState: () => Promise<void>;
   resetGame: () => void;
+  rematch: () => Promise<void>;
   simulateAutoPlay: () => void;
   setWalletAdapter: (adapter: WalletAdapter | null) => void;
   placePrediction: (predictedWallet: string, amountSol: number, bettorName: string) => Promise<boolean>;
@@ -158,6 +161,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [tableNote, setTableNote] = useState<string | null>(null);
   const [predictions, setPredictions] = useState<PredictionRow[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<string[]>([]);
 
@@ -333,10 +337,21 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       // Listen for host leaving (all players receive this)
       channel.on('broadcast', { event: 'host_leaving' }, () => {
+        setTableNote(MESSAGES.hostClosed);
         setGameState(prev => prev ? { ...prev, gameStatus: 'cancelled' as any } : null);
       });
 
       // Listen for leave approvals (player receives this)
+      channel.on('broadcast', { event: 'player_left' }, (payload: { payload?: { name?: string } }) => {
+        const name = payload?.payload?.name || 'someone';
+        setTableNote(MESSAGES.playerLeft(name));
+      });
+
+      channel.on('broadcast', { event: 'room_note' }, (payload: { payload?: { text?: string } }) => {
+        const text = payload?.payload?.text;
+        if (text) setTableNote(text);
+      });
+
       channel.on('broadcast', { event: 'leave_approved' }, (payload: any) => {
         const approvedWallet = payload?.payload?.wallet;
         const myWallet = walletRef.current?.publicKey?.toBase58();
@@ -509,31 +524,31 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setError(null);
 
       try {
-        // 1. Look up game by room code
         const game = await getGameByRoomCode(roomCode);
-        if (!game) {
-          setError('Game not found');
-          setLoading(false);
-          return false;
-        }
-
-        if (game.status !== 'waiting') {
-          setError('Game already started');
-          setLoading(false);
-          return false;
-        }
-
-        // 2. Add player to Supabase (buy-in happens when game starts)
         const walletAddr = wallet.publicKey.toBase58();
-        const joinerDisplayName = playerName?.trim() || `${walletAddr.slice(0, 4)}...${walletAddr.slice(-4)}`;
-        await addPlayerToDB({
-          game_id: game.id,
-          wallet_address: walletAddr,
-          display_name: joinerDisplayName,
-          has_paid: true,
+        const seatedRows = game ? await getPlayersForGame(game.id) : [];
+        const decision = joinDecision({
+          found: !!game,
+          status: game?.status ?? '',
+          seated: seatedRows.some((p) => p.wallet_address === walletAddr),
+          playerCount: seatedRows.length,
         });
+        if (decision.action === 'block' || !game) {
+          setError(decision.action === 'block' ? decision.message : MESSAGES.wrongCode);
+          setLoading(false);
+          return false;
+        }
 
-        // 4. Fetch players
+        if (decision.action === 'join') {
+          const joinerDisplayName = playerName?.trim() || `${walletAddr.slice(0, 4)}...${walletAddr.slice(-4)}`;
+          await addPlayerToDB({
+            game_id: game.id,
+            wallet_address: walletAddr,
+            display_name: joinerDisplayName,
+            has_paid: true,
+          });
+        }
+
         const players = await getPlayersForGame(game.id);
         const buyIn = game.buy_in_lamports / LAMPORTS_PER_SOL;
 
@@ -572,7 +587,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         // 6. Subscribe
         setupSubscription(game.id, game.host_wallet);
-        return true;
+        if (game.status === 'gameover') return 'gameover';
+        if (game.status === 'waiting') return 'waiting';
+        return 'playing';
       } catch (err: any) {
         console.error('Join game error:', err);
         setError(err.message || 'Failed to join game');
@@ -841,15 +858,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           return { ...prev, votes: newVotes, voteCount: Object.keys(newVotes).length };
         });
 
-        // Check if all votes are in (exclude the hot seat player from voting on themselves)
-        const hotSeatWallet = gameState.currentPlayerInHotSeat;
-        const eligibleVoters = gameState.players.filter((p) => p.id !== hotSeatWallet).length;
-        const allVotes = await getVotesForRound(gid, round);
-        const votesNeeded = eligibleVoters > 0 ? eligibleVoters : gameState.players.length;
-
-        if (allVotes.length >= votesNeeded) {
-          await persistRoundAdvance(gameStateRef.current ?? gameState);
-        }
+        // The round holds for a short reveal. The host screen advances it.
       } catch (err: any) {
         console.error('Vote error:', err);
         setError(err.message || 'Failed to cast vote');
@@ -1718,6 +1727,17 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, []);
 
+  // A refresh restores the saved seat, then pulls the latest round from storage.
+  useEffect(() => {
+    pollGameState();
+  }, [pollGameState]);
+
+  useEffect(() => {
+    if (!tableNote) return;
+    const t = setTimeout(() => setTableNote(null), 5000);
+    return () => clearTimeout(t);
+  }, [tableNote]);
+
   // ── Leave Game (remove player from DB + reset local) ────
 
   const readyUp = useCallback(async () => {
@@ -1806,7 +1826,24 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           }
         }
 
-        // Remove player from DB
+        const leaverName = gs?.players.find((p) => p.id === wallet.publicKey.toBase58())?.name ?? 'someone';
+        const remaining = (gs?.players.length ?? 1) - 1;
+        if (!isHost && channelRef.current) {
+          channelRef.current.send({
+            type: 'broadcast',
+            event: 'player_left',
+            payload: { name: leaverName },
+          });
+        }
+        if (!isHost && gs?.gameStatus === 'playing' && remaining < 2) {
+          channelRef.current?.send({
+            type: 'broadcast',
+            event: 'room_note',
+            payload: { text: MESSAGES.needTwo },
+          });
+          await updateGameStatus(gameId, rematchPatch());
+        }
+
         await supabase
           .from('players')
           .delete()
@@ -1995,6 +2032,36 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     });
   }, [gameState]);
 
+  const rematch = useCallback(async () => {
+    const gs = gameStateRef.current;
+    if (!gs) return;
+    const patch = rematchPatch();
+    if (gs.gameId) {
+      try {
+        await updateGameStatus(gs.gameId, patch);
+        await supabase.from('votes').delete().eq('game_id', gs.gameId);
+      } catch (err) {
+        console.warn('[rematch] failed to reset the room', err);
+      }
+    }
+    setTableNote(null);
+    setGameState((prev) => prev ? {
+      ...prev,
+      gameStatus: 'waiting',
+      gamePhase: undefined,
+      currentRound: 0,
+      currentPlayerInHotSeat: null,
+      currentQuestion: QUESTIONS[0],
+      votes: {},
+      voteCount: 0,
+      scores: {},
+      winner: null,
+      storytellerChoice: null,
+      usedQuestionIndices: [],
+      submittedQuestions: [],
+    } : prev);
+  }, []);
+
   const resetGame = useCallback(() => {
     if (channelRef.current) {
       unsubscribeFromGame(channelRef.current);
@@ -2161,23 +2228,6 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           try {
             await insertVote({ game_id: gid, round, voter_wallet: bot.id, vote });
           } catch { /* already voted this round */ }
-          const gs = gameStateRef.current;
-          if (!gs || gs.gameId !== gid || (gs.currentRound ?? 0) !== round) return;
-          const cast = await getVotesForRound(gid, round);
-          const now = gameStateRef.current;
-          if (!now || now.gameId !== gid || (now.currentRound ?? 0) !== round) return;
-          const eligible = now.players.filter((p) => p.id !== now.currentPlayerInHotSeat);
-          const human = walletRef.current?.publicKey?.toBase58();
-          const humanIsHotSeat = now.currentPlayerInHotSeat === human;
-          const humanStillNeeded = eligible.some((p) => p.id === human)
-            && !cast.some((v) => v.voter_wallet === human);
-          // Hot seat confirms out loud. Otherwise, once every voter has weighed in, move on.
-          if (!humanIsHotSeat && !humanStillNeeded && cast.length >= eligible.length && phase !== 'storyteller-voting') {
-            later(900, () => {
-              const current = gameStateRef.current;
-              if (current) persistRoundAdvance(current);
-            });
-          }
         });
       });
     }
@@ -2241,6 +2291,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         gameState,
         loading,
         error,
+        tableNote,
         predictions,
         predictionPot: predictions.reduce((s, p) => s + p.amount_lamports, 0),
         createGame,
@@ -2272,6 +2323,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         refreshPlayers,
         pollGameState,
         resetGame,
+        rematch,
         simulateAutoPlay,
         setWalletAdapter,
         placePrediction,
