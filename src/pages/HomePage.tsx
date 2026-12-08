@@ -1,6 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Blobs, SolMark, WalletChip } from '../components';
+import { DEMO_MODE } from '../lib/demoMode';
+import { useGame } from '../contexts/GameContext';
+import { LABELS } from '../lib/playCue';
 
 /* ── Game modes ──────────────────────────────────────────── */
 
@@ -82,6 +85,14 @@ const FAKE_PLAYERS = [
 
 export const HomePage: React.FC = () => {
   const navigate = useNavigate();
+  const { createGame, loading, error } = useGame();
+  const [triedPractice, setTriedPractice] = useState(false);
+
+  const startPractice = async () => {
+    setTriedPractice(true);
+    const ok = await createGame(0, 'Practice', 'classic', undefined, undefined, 'split-pot', 3, 'all-or-nothing');
+    if (ok) navigate('/waiting');
+  };
 
   /* Mode cycling */
   const [modeIdx, setModeIdx] = useState(0);
@@ -124,13 +135,10 @@ export const HomePage: React.FC = () => {
 
       {/* ── Scrollable content ──────────────────────────────── */}
       <div
-        className="page page--home scroll-no-bar"
-        style={{
-          position: 'relative',
-          zIndex: 1,
-          overflowY: 'auto',
-        }}
+        className="page page--home has-dock scroll-no-bar"
+        style={{ position: 'relative', zIndex: 1 }}
       >
+      <div className="page-scroll scroll-no-bar">
 
         {/* ── Top bar: logo LEFT, wallet RIGHT ────────────────── */}
         <div style={{
@@ -240,131 +248,61 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
-        {/* ── Live players rail ──────────────────────────────── */}
-        <div
-          className="glass-flat"
-          style={{
-            padding: '14px 16px',
-            borderRadius: 18,
-            marginTop: 16,
-            width: '100%',
-          }}
-        >
-          {/* Header */}
-          <div style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            marginBottom: 10,
-          }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <span style={{
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                background: 'var(--acid)',
-                boxShadow: '0 0 8px var(--acid)',
-                animation: 'pulseDot 1.4s ease-in-out infinite',
-                flexShrink: 0,
-                display: 'inline-block',
-              }} />
-              <span
-                className="mono"
-                style={{
-                  fontSize: 9,
-                  letterSpacing: '0.18em',
-                  textTransform: 'uppercase',
-                  color: 'var(--ink)',
-                }}
-              >
-                live · players online
-              </span>
+        {/* ── How it works ──────────────────────────────────── */}
+        <div className="how-steps">
+          {[
+            ['1', 'get a code'],
+            ['2', 'answer'],
+            ['3', 'vote'],
+          ].map(([n, label]) => (
+            <div key={n} className="glass-flat how-step">
+              <b>step {n}</b>
+              <p>{label}</p>
             </div>
-            <span
-              className="mono"
-              style={{
-                fontSize: 9,
-                color: 'var(--ink-soft)',
-                letterSpacing: '0.08em',
-              }}
-            >
-              1,284
-            </span>
-          </div>
-
-          {/* Player rows */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            {FAKE_PLAYERS.map((p) => (
-              <div
-                key={p.name}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                }}
-              >
-                <div style={{
-                  width: 22,
-                  height: 22,
-                  borderRadius: '50%',
-                  background: 'rgba(255,255,255,0.06)',
-                  border: '1px solid rgba(255,255,255,0.12)',
-                  display: 'grid',
-                  placeItems: 'center',
-                  fontSize: 12,
-                  flexShrink: 0,
-                }}>
-                  {p.emoji}
-                </div>
-                <span
-                  style={{
-                    flex: 1,
-                    fontSize: 12,
-                    fontWeight: 700,
-                    letterSpacing: '-0.01em',
-                  }}
-                >
-                  {p.name}
-                </span>
-                <span
-                  className="mono"
-                  style={{
-                    fontSize: 11,
-                    fontWeight: 700,
-                    color: p.positive ? '#5BE584' : '#FF5C5C',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                  }}
-                >
-                  <SolMark size={9} tone="ink" /> {p.amt}
-                </span>
-              </div>
-            ))}
-          </div>
+          ))}
         </div>
 
-        {/* ── CTAs ───────────────────────────────────────────── */}
-        <div style={{
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 10,
-          marginTop: 'auto',
-          paddingTop: 16,
-          paddingBottom: 24,
-          width: '100%',
-        }}>
-          <button
-            className="btn btn-degen"
-            onClick={() => navigate('/join')}
-          >
-            join a game →
+        {DEMO_MODE ? (
+          <button className="practice-card" onClick={startPractice} disabled={loading} type="button">
+            <strong>{loading ? 'starting…' : LABELS.practiceTitle}</strong>
+            <span>{LABELS.practiceDetail}</span>
           </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() => navigate('/create')}
-          >
-            create a game
+        ) : (
+          <div className="glass-flat" style={{ padding: '14px 16px', borderRadius: 18, marginTop: 16, width: '100%' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {FAKE_PLAYERS.map((p) => (
+                <div key={p.name} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <div style={{
+                    width: 22, height: 22, borderRadius: '50%',
+                    background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.12)',
+                    display: 'grid', placeItems: 'center', fontSize: 12, flexShrink: 0,
+                  }}>
+                    {p.emoji}
+                  </div>
+                  <span style={{ flex: 1, fontSize: 12, fontWeight: 700 }}>{p.name}</span>
+                  <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: p.positive ? '#5BE584' : '#FF5C5C', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <SolMark size={9} tone="ink" /> {p.amt}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        {triedPractice && error && (
+          <p style={{ color: 'var(--coral)', fontSize: 13, marginTop: 8 }}>{error}</p>
+        )}
+
+      </div>
+        {/* ── CTAs — primary first, stuck to the thumb ──────── */}
+        <div className="action-dock">
+          <button className="btn btn-degen" onClick={() => navigate('/join')} type="button">
+            {LABELS.joinGame}
+          </button>
+          <button className="btn btn-ghost" onClick={() => navigate('/create')} type="button">
+            {LABELS.createGame}
+          </button>
+          <button className="btn-quiet" onClick={() => navigate('/how-to-play')} type="button">
+            how to play
           </button>
         </div>
 

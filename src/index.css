@@ -775,6 +775,125 @@ div[data-privy-modal] button[type="submit"] {
   border: none !important;
 }
 
+/* ─── Playable layout ────────────────────────────────────── */
+/* One primary action, stuck where a thumb lands. The fade matches --bg. */
+.page.has-dock {
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.page-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.action-dock .vote-btn { padding: 16px 12px 14px; }
+
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.rise-in { animation: rise-in 0.35s ease; }
+@media (prefers-reduced-motion: reduce) {
+  .rise-in { animation: none; }
+}
+
+.action-dock {
+  position: relative;
+  flex-shrink: 0;
+  z-index: 6;
+  margin-top: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  padding-bottom: calc(8px + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(10,8,16,0) 0%, #0A0810 42%);
+}
+
+.btn-quiet {
+  width: 100%;
+  background: none;
+  border: none;
+  color: var(--ink-faint);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 6px 0 2px;
+  cursor: pointer;
+}
+.btn-quiet:hover { color: var(--ink-soft); }
+
+.practice-card {
+  width: 100%;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 18px;
+  text-align: left;
+  background: transparent;
+  border: 1px dashed rgba(255,255,255,0.22);
+  color: var(--ink);
+  cursor: pointer;
+  font-family: inherit;
+}
+.practice-card:hover { border-color: rgba(255,255,255,0.4); background: rgba(255,255,255,0.03); }
+.practice-card:disabled { opacity: 0.5; cursor: wait; }
+.practice-card strong {
+  display: block;
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+  margin-bottom: 4px;
+}
+.practice-card span {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+
+.how-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 16px;
+  width: 100%;
+}
+.how-step {
+  padding: 12px 10px 14px;
+  border-radius: 16px;
+  min-width: 0;
+}
+.how-step b {
+  display: block;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--acid);
+  margin-bottom: 6px;
+}
+.how-step p {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+
+.turn-cue {
+  width: 100%;
+  padding: 14px 16px;
+  border-radius: 18px;
+  background: rgba(196,255,60,0.08);
+  border: 1px solid rgba(196,255,60,0.28);
+}
+.turn-cue p + p { margin-top: 4px; }
+
 div[data-privy-dialog] button[data-privy-wallet],
 div[data-privy-modal] button[data-privy-wallet],
 div[data-privy-dialog] li button,

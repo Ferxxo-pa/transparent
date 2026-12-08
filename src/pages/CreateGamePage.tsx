@@ -5,6 +5,8 @@ import { usePrivyWallet } from '../contexts/PrivyContext';
 import { useSolPrice } from '../hooks/useSolPrice';
 import { QuestionMode, PayoutMode, ClassicSubMode } from '../types/game';
 import { Blobs, BackButton, SolMark, WalletChip, parseAmt, usdEstimate } from '../components';
+import { DEMO_MODE } from '../lib/demoMode';
+import { LABELS } from '../lib/playCue';
 
 /* ── Mode definitions ────────────────────────────────────── */
 
@@ -24,15 +26,15 @@ const ROUND_PRESETS = [3, 5, 7, 10];
 
 export const CreateGamePage: React.FC = () => {
   const navigate = useNavigate();
-  const { createGame, createTestGame, loading, error } = useGame();
+  const { createGame, loading, error } = useGame();
   const { connected, login } = usePrivyWallet();
   const solPrice = useSolPrice();
 
   const [mode, setMode]               = useState<QuestionMode>('classic');
   const [classicSub, setClassicSub]   = useState<ClassicSubMode>('all-or-nothing');
-  const [buyInRaw, setBuyInRaw]        = useState('0.1');
-  const [activePreset, setActivePreset] = useState('0.1');
-  const [rounds, setRounds]            = useState(5);
+  const [buyInRaw, setBuyInRaw]        = useState(DEMO_MODE ? '0' : '0.1');
+  const [activePreset, setActivePreset] = useState(DEMO_MODE ? '0' : '0.1');
+  const [rounds, setRounds]            = useState(DEMO_MODE ? 3 : 5);
   const [customRounds, setCustomRounds] = useState('');
 
   const buyInNum = parseAmt(buyInRaw);
@@ -67,13 +69,10 @@ export const CreateGamePage: React.FC = () => {
 
       {/* Content */}
       <div
-        className="page page--form scroll-no-bar"
-        style={{
-          position: 'relative',
-          zIndex: 1,
-          overflowY: 'auto',
-        }}
+        className="page page--form has-dock scroll-no-bar"
+        style={{ position: 'relative', zIndex: 1 }}
       >
+      <div className="page-scroll scroll-no-bar">
 
         {/* ── Header: back LEFT, wallet RIGHT ─────────────────── */}
         <div style={{
@@ -191,9 +190,11 @@ export const CreateGamePage: React.FC = () => {
               marginTop: 6,
               fontWeight: 500,
             }}>
-              {classicSub === 'all-or-nothing'
-                ? 'skip a question → lose your entire buy-in to the pot'
-                : 'skip a question → lose 15% of your buy-in each time'}
+              {buyInNum <= 0
+                ? 'free table · skipping a question counts as a bluff'
+                : classicSub === 'all-or-nothing'
+                  ? 'skip a question → lose your entire buy-in to the pot'
+                  : 'skip a question → lose 15% of your buy-in each time'}
             </p>
           </div>
         )}
@@ -375,33 +376,20 @@ export const CreateGamePage: React.FC = () => {
         )}
 
         {/* ── CTA ─────────────────────────────────────────────── */}
-        <div style={{ marginTop: 'auto', paddingTop: 16, paddingBottom: 24, width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
+      </div>
+        <div className="action-dock">
+          {DEMO_MODE && (
+            <p style={{ fontSize: 13, color: 'var(--ink-soft)', textAlign: 'center', lineHeight: 1.4 }}>
+              nothing is charged. two bots will join you.
+            </p>
+          )}
           <button
             className="btn btn-degen"
             onClick={handleCreate}
             disabled={loading}
-            style={{ width: '100%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+            type="button"
           >
-            {loading ? 'creating...' : !connected ? (
-              'connect wallet to create'
-            ) : (
-              <>
-                spin it up · <SolMark size={14} tone="dark" />
-                {' '}{buyInNum > 0 ? buyInRaw : 'FREE'}
-              </>
-            )}
-          </button>
-          <button
-            onClick={() => { createTestGame(mode, classicSub); navigate('/game'); }}
-            className="mono"
-            style={{
-              width: '100%', padding: '9px 0', borderRadius: 100, marginTop: 2,
-              background: 'none', border: '1px dashed rgba(255,255,255,0.12)',
-              color: 'var(--ink-faint)', fontSize: 9, fontWeight: 600, cursor: 'pointer',
-              letterSpacing: '0.1em', textTransform: 'uppercase',
-            }}
-          >
-            activate test · {MODES.find(m => m.id === mode)?.label ?? mode}
+            {loading ? 'creating…' : !connected ? 'connect to create' : LABELS.createGame}
           </button>
         </div>
 

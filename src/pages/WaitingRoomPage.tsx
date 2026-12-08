@@ -1,14 +1,16 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
-import { useSolPrice, solToUsd } from '../hooks/useSolPrice';
 import { Blobs, BackButton, Avatar, SolMark, Ticker, WalletChip, UsdTag } from '../components';
+import { DEMO_MODE } from '../lib/demoMode';
+import { LABELS } from '../lib/playCue';
+import { shareUrl } from '../lib/night';
+import { FeelToggle } from '../components/FeelToggle';
+import { RoomQr } from '../components/RoomQr';
 
 /* ─── helpers ─────────────────────────────────────────── */
-const LAMPORTS = 1_000_000_000;
-
 const AVATAR_EMOJIS = ['🐺', '🦊', '🐸', '🦄', '🐙', '🦅', '🐋', '🦁', '🐻', '🐲'];
 const AVATAR_COLORS = [
   'rgba(196,255,60,0.25)',
@@ -35,15 +37,13 @@ function playerAvatar(index: number) {
 export const WaitingRoomPage: React.FC = () => {
   const navigate = useNavigate();
   const {
-    gameState, startGame, loading, error,
-    predictions, predictionPot, placePrediction,
+    gameState, startGame, loading, error, tableNote,
     leaveGame, requestLeave, leaveRequests, approveLeave,
-    readyUp, refreshPlayers,
+    readyUp, refreshPlayers, resetGame,
   } = useGame();
-  const { publicKey, displayName } = usePrivyWallet();
-  const solPrice = useSolPrice();
+  const { publicKey } = usePrivyWallet();
 
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
   const [playerWantsLeave, setPlayerWantsLeave] = useState(false);
   const [deniedLeaves, setDeniedLeaves] = useState<string[]>([]);
@@ -72,15 +72,8 @@ export const WaitingRoomPage: React.FC = () => {
 
   useEffect(() => {
     if (gameState?.gameStatus === 'playing') navigate('/game');
-    if (gameState?.gameStatus === 'cancelled') {
-      setHostLeft(true);
-      const t = setTimeout(() => {
-        leaveGame();
-        navigate('/', { replace: true });
-      }, 3000);
-      return () => clearTimeout(t);
-    }
-  }, [gameState?.gameStatus, navigate, leaveGame]);
+    if (gameState?.gameStatus === 'cancelled') setHostLeft(true);
+  }, [gameState?.gameStatus, navigate]);
 
   // Auto-refresh players every 5s
   useEffect(() => {
@@ -88,15 +81,6 @@ export const WaitingRoomPage: React.FC = () => {
     const interval = setInterval(() => { refreshPlayers(); }, 5000);
     return () => clearInterval(interval);
   }, [gameState?.gameStatus, refreshPlayers]);
-
-  // Must be before early returns (rules of hooks)
-  const predTotals = useMemo(() => {
-    const totals: Record<string, number> = {};
-    predictions.forEach(p => {
-      totals[p.predicted_winner_wallet] = (totals[p.predicted_winner_wallet] ?? 0) + p.amount_lamports;
-    });
-    return totals;
-  }, [predictions]);
 
   if (!gameState) return null;
 
@@ -106,24 +90,42 @@ export const WaitingRoomPage: React.FC = () => {
       <div className="page page--game fade-in" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
         <div style={{ textAlign: 'center', padding: 32 }}>
           <div style={{ fontSize: 48, marginBottom: 16 }}>&#x1f50c;</div>
-          <h2 className="display" style={{ fontSize: 22, marginBottom: 8 }}>host disconnected</h2>
-          <p style={{ fontSize: 14, color: 'var(--ink-faint)' }}>returning to home...</p>
+          <h2 className="display" style={{ fontSize: 22, marginBottom: 8 }}>the host closed the room</h2>
+          <p style={{ fontSize: 14, color: 'var(--ink-soft)', marginBottom: 18 }}>you can head home and start a new one.</p>
+          <button className="btn btn-degen" type="button" onClick={() => { resetGame(); navigate('/'); }}>back home</button>
         </div>
       </div>
     );
   }
 
-  const pot = (gameState.players.length * gameState.buyInAmount).toFixed(3);
   const potNum = gameState.players.length * gameState.buyInAmount;
   const allReady = gameState.players.length >= 2 && gameState.players.every(p => p.isReady);
   const meReady = gameState.players.find(p => p.id === myWallet)?.isReady ?? false;
   const readyCount = gameState.players.filter(p => p.isReady).length;
   const notReadyCount = gameState.players.length - readyCount;
 
-  const copy = () => {
-    navigator.clipboard.writeText(gameState.roomCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const inviteLink = shareUrl(window.location.origin, gameState.roomCode);
+
+  const copyText = async (text: string, kind: 'code' | 'link') => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(kind);
+      setTimeout(() => setCopied(null), 2000);
+    } catch {
+      setCopied(null);
+    }
+  };
+
+  const shareLink = async () => {
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: 'join my game', url: inviteLink });
+        return;
+      } catch {
+        /* cancelled or unsupported — copy instead */
+      }
+    }
+    await copyText(inviteLink, 'link');
   };
 
   const handleReadyUp = async () => {
@@ -168,7 +170,8 @@ export const WaitingRoomPage: React.FC = () => {
     <div style={{ width: '100%', minHeight: '100dvh', position: 'relative' }}>
       <Blobs palette="lobby" />
 
-    <div className="page page--game fade-in scroll-no-bar" style={{ position: 'relative', zIndex: 1, overflowY: 'auto' }}>
+    <div className="page page--game has-dock fade-in scroll-no-bar" style={{ position: 'relative', zIndex: 1 }}>
+      <div className="page-scroll scroll-no-bar">
 
       {/* ─── leave confirmation modal ─── */}
       <AnimatePresence>
@@ -297,23 +300,33 @@ export const WaitingRoomPage: React.FC = () => {
         {/* ─── room code hero ─── */}
         <motion.div
           className="glass glass-strong"
-          style={{ width: '100%', padding: '30px 24px', borderRadius: 30, textAlign: 'center', cursor: 'pointer' }}
-          onClick={copy}
+          style={{ width: '100%', padding: '22px 18px 12px', borderRadius: 30, textAlign: 'center' }}
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ type: 'spring', stiffness: 280, damping: 26 }}
-          whileTap={{ scale: 0.98 }}
         >
           <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.18em', textTransform: 'uppercase', marginBottom: 12 }}>
-            tap to copy
+            room code
           </p>
-          <div className="display" style={{ fontSize: 'clamp(48px, 14vw, 76px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1, color: 'var(--ink)', marginBottom: 8 }}>
+          <div className="display" style={{ fontSize: 'clamp(48px, 14vw, 76px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1, color: 'var(--ink)', marginBottom: 16 }}>
             {formattedCode}
           </div>
-          <p className="mono" style={{ fontSize: 12, fontWeight: 600, color: copied ? 'var(--acid)' : 'var(--ink-faint)', transition: 'color 0.3s' }}>
-            {copied ? '✓ copied' : 'tap to copy code'}
-          </p>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="btn btn-ghost" type="button" onClick={() => copyText(gameState.roomCode, 'code')} style={{ padding: '12px 8px', fontSize: 14 }}>
+              {copied === 'code' ? 'copied' : 'copy code'}
+            </button>
+            <button className="btn btn-ghost" type="button" onClick={shareLink} style={{ padding: '12px 8px', fontSize: 14 }}>
+              {copied === 'link' ? 'link copied' : 'share link'}
+            </button>
+          </div>
+          <div style={{ marginTop: 16 }}>
+            <RoomQr value={inviteLink} />
+          </div>
+          <FeelToggle />
         </motion.div>
+        {tableNote && (
+          <p className="rise-in" style={{ textAlign: 'center', color: 'var(--ink-soft)', fontSize: 14 }}>{tableNote}</p>
+        )}
 
         {/* ─── pot tracker ─── */}
         <div className="glass-flat" style={{ marginTop: 12, padding: '14px 18px', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -339,7 +352,7 @@ export const WaitingRoomPage: React.FC = () => {
         {/* ─── player list (squad) ─── */}
         <div>
           <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: 8 }}>
-            squad
+            who's in · {gameState.players.length}
           </p>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {gameState.players.map((p, i) => {
@@ -361,9 +374,9 @@ export const WaitingRoomPage: React.FC = () => {
                   </div>
                   <div>
                     {p.isReady ? (
-                      <span className="mono" style={{ fontSize: 10, fontWeight: 700, color: 'var(--acid)', letterSpacing: '0.06em' }}>● READY</span>
+                      <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--acid)' }}>ready</span>
                     ) : (
-                      <span className="mono" style={{ fontSize: 10, fontWeight: 600, color: 'var(--ink-faint)', letterSpacing: '0.06em' }}>○ WAIT</span>
+                      <span className="mono" style={{ fontSize: 11, fontWeight: 600, color: 'var(--ink-faint)' }}>not yet</span>
                     )}
                   </div>
                 </motion.div>
@@ -381,23 +394,22 @@ export const WaitingRoomPage: React.FC = () => {
       )}
 
       {/* ─── CTA ─── */}
-      <div style={{ width: '100%', paddingTop: 16, paddingBottom: 8 }}>
+      </div>
+      <div className="action-dock">
         {isHost ? (
-          <>
-            <motion.button
-              className="btn btn-degen"
-              onClick={async () => { await startGame(); navigate('/game'); }}
-              disabled={loading || !allReady}
-              whileTap={!loading && allReady ? { scale: 0.96 } : {}}
-              style={{ opacity: loading || !allReady ? 0.4 : 1, textTransform: 'lowercase' }}
-            >
-              {loading
-                ? 'starting...'
-                : allReady
-                  ? 'send it 🚀'
-                  : `waiting on ${notReadyCount}...`}
-            </motion.button>
-          </>
+          <motion.button
+            className="btn btn-degen"
+            onClick={async () => { await startGame(); navigate('/game'); }}
+            disabled={loading || !allReady}
+            whileTap={!loading && allReady ? { scale: 0.96 } : {}}
+            style={{ opacity: loading || !allReady ? 0.45 : 1 }}
+          >
+            {loading
+              ? 'starting…'
+              : allReady
+                ? LABELS.startGame
+                : `waiting for ${notReadyCount} ${notReadyCount === 1 ? 'player' : 'players'}`}
+          </motion.button>
         ) : !meReady ? (
           <>
             <motion.button
@@ -405,40 +417,31 @@ export const WaitingRoomPage: React.FC = () => {
               onClick={handleReadyUp}
               disabled={readying}
               whileTap={{ scale: 0.96 }}
-              style={{ textTransform: 'lowercase' }}
             >
               {readying
-                ? gameState.buyInAmount > 0 ? 'paying & readying...' : 'readying up...'
+                ? 'one moment…'
                 : readyError
-                  ? 'retry'
+                  ? 'try again'
                   : gameState.buyInAmount > 0
-                    ? `ready up & pay ${gameState.buyInAmount} sol`
-                    : 'ready up ✓'}
+                    ? (DEMO_MODE
+                      ? `${LABELS.imReady} · ${gameState.buyInAmount} play sol`
+                      : `${LABELS.imReady} · pay ${gameState.buyInAmount} sol`)
+                    : LABELS.imReady}
             </motion.button>
             {readyError && (
-              <p style={{ color: 'var(--coral)', fontSize: 13, textAlign: 'center', marginTop: 8 }}>
+              <p style={{ color: 'var(--coral)', fontSize: 13, textAlign: 'center' }}>
                 {readyError}
               </p>
             )}
           </>
         ) : (
-          <motion.div
-            className="glass-flat"
-            style={{ textAlign: 'center', padding: '18px 0', borderRadius: 100, border: '1px solid rgba(196,255,60,0.25)' }}
-            animate={{ opacity: [1, 0.7, 1] }}
-            transition={{ duration: 2, repeat: Infinity, ease: 'easeInOut' }}
-          >
-            <p className="mono" style={{ color: 'var(--acid)', fontSize: 13, fontWeight: 600 }}>✓ ready — waiting for host...</p>
-          </motion.div>
+          <div className="turn-cue" style={{ textAlign: 'center' }}>
+            <p className="display" style={{ fontSize: 18 }}>you're in</p>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, marginTop: 4 }}>waiting for the host to start.</p>
+          </div>
         )}
-
-        {/* leave lobby */}
-        <button
-          className="btn btn-ghost"
-          onClick={() => setShowLeaveConfirm(true)}
-          style={{ marginTop: 10, padding: '14px 0', fontSize: 14, textTransform: 'lowercase' }}
-        >
-          leave lobby
+        <button className="btn-quiet" onClick={() => setShowLeaveConfirm(true)} type="button">
+          leave
         </button>
       </div>
     </div>

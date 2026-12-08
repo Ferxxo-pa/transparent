@@ -1,12 +1,20 @@
-import { createClient, RealtimeChannel } from '@supabase/supabase-js';
+import { createClient, RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_EDGE_GAME_AUTH } from './config';
 import { advancePhaseViaEdge, settleGameViaEdge } from './gameAuth';
+import { DEMO_MODE } from './demoMode';
+import { createLocalSupabase } from './localBackend';
 
 // ============================================================
 // Supabase Client + Real-Time Helpers
+//
+// With no VITE_SUPABASE_URL (the default after the hosted project was
+// deleted), DEMO_MODE serves the same calls from localStorage. Point the
+// env vars at a real project and set VITE_DEMO_MODE=off to use Postgres again.
 // ============================================================
 
-export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+export const supabase: SupabaseClient = DEMO_MODE
+  ? (createLocalSupabase() as unknown as SupabaseClient)
+  : createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 // ── Database Row Types ──────────────────────────────────────
 

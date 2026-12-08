@@ -10,9 +10,10 @@ import {
   useSignAndSendTransaction,
   useSignMessage as useSolanaSignMessage,
 } from '@privy-io/react-auth/solana';
-import { PublicKey, Transaction, Connection } from '@solana/web3.js';
+import { Keypair, PublicKey, Transaction, Connection } from '@solana/web3.js';
 import { createSolanaRpc, createSolanaRpcSubscriptions } from '@solana/kit';
 import { PRIVY_APP_ID, SOLANA_RPC, SOLANA_NETWORK } from '../lib/config';
+import { DEMO_MODE } from '../lib/demoMode';
 
 // ============================================================
 // Privy v3 Solana Integration
@@ -244,7 +245,56 @@ function WalletInner({ children }: { children: ReactNode }) {
   );
 }
 
+const DEMO_WALLET_KEY = 'transparent_demo_wallet';
+
+function loadDemoKeypair(): Keypair {
+  try {
+    const saved = localStorage.getItem(DEMO_WALLET_KEY);
+    if (saved) return Keypair.fromSecretKey(Uint8Array.from(JSON.parse(saved) as number[]));
+  } catch {
+    /* regenerate a play wallet */
+  }
+  const kp = Keypair.generate();
+  localStorage.setItem(DEMO_WALLET_KEY, JSON.stringify(Array.from(kp.secretKey)));
+  return kp;
+}
+
+/**
+ * Play wallet for the local demo. It never talks to Privy or Solana.
+ * The secret stays in localStorage and has no funds — it only identifies the seat.
+ */
+function DemoWalletInner({ children }: { children: ReactNode }) {
+  const [keypair] = useState(loadDemoKeypair);
+  const [displayName] = useState(() => localStorage.getItem('transparent_demo_name') || 'you');
+
+  const value: PrivyWallet = useMemo(() => ({
+    publicKey: keypair.publicKey,
+    address: keypair.publicKey.toBase58(),
+    sendTransaction: async () => {
+      throw new Error('Demo mode keeps stakes on this device. No transaction is sent.');
+    },
+    signMessage: async () => new Uint8Array(64),
+    connected: true,
+    walletReady: true,
+    walletType: 'embedded',
+    login: () => {},
+    logout: async () => {},
+    user: null,
+    displayName,
+    connection,
+  }), [keypair, displayName]);
+
+  return (
+    <PrivyWalletContext.Provider value={value}>
+      {children}
+    </PrivyWalletContext.Provider>
+  );
+}
+
 export const PrivyWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  if (DEMO_MODE || !PRIVY_APP_ID) {
+    return <DemoWalletInner>{children}</DemoWalletInner>;
+  }
   return (
     <_PrivyProvider
       appId={PRIVY_APP_ID}

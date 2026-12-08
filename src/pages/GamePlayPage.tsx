@@ -1,4 +1,4 @@
-import React, { useEffect, useCallback, useState } from 'react';
+import React, { useEffect, useCallback, useState, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
@@ -8,28 +8,43 @@ import { QuestionVotePhase } from '../components/QuestionVotePhase';
 import { HostQuestionPicker } from '../components/HostQuestionPicker';
 import { PlayerQuestionVote } from '../components/PlayerQuestionVote';
 import { RaisePot } from '../components/RaisePot';
-import { MagicBlockBadge } from '../components/MagicBlockBadge';
 import { QUESTIONS } from '../types/game';
+import { LABELS, playCue } from '../lib/playCue';
+import { ANSWER_SECONDS, REVEAL_MS, secondsLeft } from '../lib/night';
+import { blip, prefersReducedMotion } from '../lib/feel';
+import { FeelToggle } from '../components/FeelToggle';
 import { StorytellerPhase } from '../components/StorytellerPhase';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, castVote, advanceHotTakePhase, forceAdvanceRound, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame } = useGame();
+  const { gameState, castVote, advanceHotTakePhase, forceAdvanceRound, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame, leaveGame, tableNote } = useGame();
   const { publicKey } = usePrivyWallet();
 
   const isTestMode = gameState?.roomCode === '000-000';
   const myWallet = isTestMode ? 'test-host' : (publicKey?.toBase58() ?? '');
   const isHost   = myWallet === (gameState as any)?.hostWallet;
   const isHotSeat = myWallet === gameState?.currentPlayerInHotSeat;
+  // Demo seats the host as a player. They should answer and vote, not only watch the host console.
+  const seated = !!gameState?.players.some(p => p.id === myWallet);
+  const hostConsole = isHost && !seated;
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [autoAdvanced, setAutoAdvanced] = useState<number | null>(null);
   const [showRaise, setShowRaise] = useState(false);
+  const roundStamp = `${gameState?.currentRound ?? 0}:${gameState?.currentPlayerInHotSeat ?? ''}`;
+  const roundStart = useRef({ key: '', at: Date.now() });
+  if (roundStart.current.key !== roundStamp) roundStart.current = { key: roundStamp, at: Date.now() };
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [roundStamp]);
+  const timeLeft = secondsLeft(roundStart.current.at, now, ANSWER_SECONDS);
 
   useEffect(() => {
     if (gameState?.gameStatus === 'gameover') navigate('/gameover');
-    if (gameState?.gameStatus === 'cancelled') navigate('/', { replace: true });
-  }, [gameState?.gameStatus, navigate]);
+    if (gameState?.gameStatus === 'waiting' && gameState.gameId) navigate('/waiting');
+  }, [gameState?.gameStatus, gameState?.gameId, navigate]);
 
   // Poll every 3s as Realtime fallback
   useEffect(() => {
@@ -107,36 +122,53 @@ export const GamePlayPage: React.FC = () => {
     }
   }, [gameState?.gamePhase, gameState?.currentRound, gameState?.voteCount, gameState?.submittedQuestions?.length, testAutoVote, storytellerChoose, storytellerAdvance, advanceHotTakePhase, submitQuestion, voteForQuestion]);
 
-  // Auto-advance when host detects all votes are in
-  useEffect(() => {
-    if (!gameState || !isHost || gameState.gameStatus !== 'playing') return;
-    const currentRound = gameState.currentRound ?? 0;
-    if (autoAdvanced === currentRound) return;
+  const closeKey = (() => {
+    if (!gameState || !isHost || gameState.gameStatus !== 'playing') return '';
     const phase = gameState.gamePhase;
-    const hotSeatWallet = gameState.currentPlayerInHotSeat;
-    const eligible = gameState.players.filter(p => p.id !== hotSeatWallet).length;
-    const needed = Math.max(eligible, 1);
-    if (gameState.voteCount >= needed && needed > 0) {
-      const t = setTimeout(() => {
-        setAutoAdvanced(currentRound);
-        // Route to the correct advance function based on current phase
-        if (phase === 'storyteller-voting') {
-          storytellerAdvance(); // → storyteller-reveal
-        } else if (phase === 'voting-honesty') {
-          advanceHotTakePhase(); // → next exposer round
-        } else {
-          forceAdvanceRound(); // classic → next round
-        }
-      }, 2000);
-      return () => clearTimeout(t);
-    }
-  }, [gameState?.voteCount, gameState?.currentRound, gameState?.gamePhase, isHost, autoAdvanced, forceAdvanceRound, storytellerAdvance, advanceHotTakePhase]);
+    const voting = phase === 'answering' || phase === 'voting-honesty' || phase === 'storyteller-voting';
+    const needed = Math.max(gameState.players.filter(p => p.id !== gameState.currentPlayerInHotSeat).length, 1);
+    const locked = timeLeft === 0 || gameState.voteCount >= needed;
+    return voting && locked ? String(gameState.currentRound ?? 0) : '';
+  })();
+
+  const phaseRef = useRef(gameState?.gamePhase);
+  phaseRef.current = gameState?.gamePhase;
+
+  // Hold the round long enough to show the votes, then move on.
+  useEffect(() => {
+    if (!closeKey) return;
+    const currentRound = Number(closeKey);
+    if (autoAdvanced === currentRound) return;
+    const t = setTimeout(() => {
+      setAutoAdvanced(currentRound);
+      blip('reveal');
+      const phase = phaseRef.current;
+      if (phase === 'storyteller-voting') storytellerAdvance();
+      else if (phase === 'voting-honesty') advanceHotTakePhase();
+      else forceAdvanceRound();
+    }, REVEAL_MS);
+    return () => clearTimeout(t);
+  }, [closeKey, autoAdvanced, forceAdvanceRound, storytellerAdvance, advanceHotTakePhase]);
 
   const advance = useCallback(() => {
     if (isHost) advanceHotTakePhase();
   }, [advanceHotTakePhase, isHost]);
 
   if (!gameState) return null;
+
+  if (gameState.gameStatus === 'cancelled') {
+    return (
+      <div className="page page--game has-dock fade-in" style={{ position: 'relative', zIndex: 1 }}>
+        <div className="page-scroll" style={{ justifyContent: 'center', textAlign: 'center', gap: 12 }}>
+          <h2 className="display" style={{ fontSize: 28 }}>the host closed the room</h2>
+          <p style={{ color: 'var(--ink-soft)', fontSize: 15 }}>head home and start a new one.</p>
+        </div>
+        <div className="action-dock">
+          <button className="btn btn-degen" type="button" onClick={() => { resetGame(); navigate('/'); }}>back home</button>
+        </div>
+      </div>
+    );
+  }
 
   const player     = gameState.players.find(p => p.id === gameState.currentPlayerInHotSeat);
   const hasVoted   = !!gameState.votes[myWallet];
@@ -154,9 +186,9 @@ export const GamePlayPage: React.FC = () => {
   // ── Top bar ────────────────────────────────────────────────
   const TopBar = () => (
     <div style={{ width: '100%', paddingTop: 16, marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-      <BackButton onClick={() => { resetGame(); navigate('/'); }} />
+      <BackButton onClick={async () => { await leaveGame(); navigate('/'); }} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <span className="chip" style={{ fontSize: 11, background: 'rgba(255,214,0,0.12)', color: '#FFD600', borderColor: 'rgba(255,214,0,0.3)' }}>round {round} / {total}</span>
+        <span className="chip" style={{ fontSize: 11, background: 'rgba(255,214,0,0.12)', color: '#FFD600', borderColor: 'rgba(255,214,0,0.3)' }}>round {round} of {total}</span>
         {gameState.questionMode === 'free-for-all' && gameState.currentRoundMode && (
           <span className="chip" style={{ fontSize: 10, background: 'rgba(255,138,42,0.12)', color: 'var(--tangerine)', borderColor: 'rgba(255,138,42,0.3)' }}>
             {gameState.currentRoundMode}
@@ -180,7 +212,9 @@ export const GamePlayPage: React.FC = () => {
         </p>
         <p className="display" style={{ fontSize: 20, lineHeight: 1, color: 'var(--ink)' }}>
           {(player?.name ?? 'unknown').toLowerCase()}
-          {isHotSeat && <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-faint)', marginLeft: 8 }}>(you)</span>}
+          {isHotSeat && (player?.name ?? '').toLowerCase() !== 'you' && (
+            <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--ink-faint)', marginLeft: 8 }}>(you)</span>
+          )}
         </p>
       </div>
     </div>
@@ -250,42 +284,44 @@ export const GamePlayPage: React.FC = () => {
   );
 
   // ── Vote buttons ───────────────────────────────────────────
-  const VoteButtons = () => (
+  const VoteButtons = () => hasVoted ? (
+    <div className="turn-cue" style={{ textAlign: 'center' }}>
+      <p className="display" style={{ fontSize: 20 }}>{LABELS.waitingOthers}</p>
+      <p style={{ color: 'var(--ink-soft)', fontSize: 14, marginTop: 6 }}>
+        you voted {myVote === 'fake' ? 'bluff' : 'truth'}. {votesIn} of {voterCount} in.
+      </p>
+      <div className="progress" style={{ marginTop: 14 }}>
+        <div className="progress-bar" style={{ width: `${(votesIn / Math.max(voterCount, 1)) * 100}%` }} />
+      </div>
+    </div>
+  ) : (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
       <div className="vote-wrap">
         <motion.button
           className={`vote-btn is-truth ${myVote === 'transparent' ? 'selected' : ''}`}
-          onClick={() => castVote('transparent')}
-          disabled={hasVoted}
+          onClick={() => { blip('vote'); castVote('transparent'); }}
+          disabled={hasVoted || timeLeft === 0}
           whileTap={{ scale: 0.93 }}
           animate={myVote === 'transparent' ? { animation: 'voteThump 0.3s ease' } : {}}
           style={myVote === 'transparent' ? { flex: 1.15 } : {}}
         >
           <span style={{ fontSize: 28 }}>😇</span>
-          <span style={{ fontSize: 14, fontWeight: 800, textTransform: 'lowercase' }}>truth</span>
+          <span style={{ fontSize: 15, fontWeight: 800 }}>{LABELS.truth}</span>
         </motion.button>
         <motion.button
           className={`vote-btn is-bluff ${myVote === 'fake' ? 'selected' : ''}`}
-          onClick={() => castVote('fake')}
-          disabled={hasVoted}
+          onClick={() => { blip('vote'); castVote('fake'); }}
+          disabled={hasVoted || timeLeft === 0}
           whileTap={{ scale: 0.93 }}
           animate={myVote === 'fake' ? { animation: 'voteThump 0.3s ease' } : {}}
           style={myVote === 'fake' ? { flex: 1.15 } : {}}
         >
           <span style={{ fontSize: 28 }}>🤥</span>
-          <span style={{ fontSize: 14, fontWeight: 800, textTransform: 'lowercase' }}>bluff</span>
+          <span style={{ fontSize: 15, fontWeight: 800 }}>{LABELS.bluff}</span>
         </motion.button>
       </div>
 
       {/* Vote progress */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span className="mono" style={{ fontSize: 11, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--ink-faint)' }}>
-          {votesIn}/{voterCount} voted
-        </span>
-      </div>
-      <div className="progress" style={{ boxShadow: `0 0 12px var(--acid-glow)` }}>
-        <div className="progress-bar" style={{ width: `${(votesIn / Math.max(voterCount, 1)) * 100}%` }} />
-      </div>
     </div>
   );
 
@@ -294,34 +330,13 @@ export const GamePlayPage: React.FC = () => {
   const subMode = gameState.classicSubMode ?? 'all-or-nothing';
 
   const HotSeatWaiting = () => (
-    <div className="glass glass-strong" style={{ textAlign: 'center', padding: '28px 22px', borderRadius: 28, width: '100%' }}>
-      <p className="display" style={{ fontSize: 18, marginBottom: 8, color: 'var(--ink-soft)' }}>
-        answer out loud. the table is voting.
+    <div className="glass glass-strong" style={{ textAlign: 'center', padding: '22px 18px', borderRadius: 28, width: '100%' }}>
+      <p style={{ fontSize: 15, color: 'var(--ink-soft)', lineHeight: 1.4 }}>
+        {votesIn} of {voterCount} have voted
       </p>
-      <div style={{ marginTop: 14 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
-          <span className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textTransform: 'uppercase' }}>{votesIn}/{voterCount} voted</span>
-        </div>
-        <div className="progress" style={{ boxShadow: `0 0 12px var(--acid-glow)` }}>
-          <div className="progress-bar" style={{ width: `${(votesIn / Math.max(voterCount, 1)) * 100}%` }} />
-        </div>
+      <div className="progress" style={{ marginTop: 12, boxShadow: '0 0 12px var(--acid-glow)' }}>
+        <div className="progress-bar" style={{ width: `${(votesIn / Math.max(voterCount, 1)) * 100}%` }} />
       </div>
-      <button className="btn-degen" onClick={advance} style={{ marginTop: 20, width: '100%' }}>
-        done answering ✓
-      </button>
-      {isClassicMode && (
-        <button
-          onClick={skipQuestion}
-          style={{
-            marginTop: 10, width: '100%', padding: '12px 0', borderRadius: 16,
-            background: 'rgba(255,92,92,0.10)', border: '1px solid rgba(255,92,92,0.28)',
-            color: '#FF5C5C', fontSize: 13, fontWeight: 700, cursor: 'pointer',
-            fontFamily: 'inherit',
-          }}
-        >
-          skip question · {subMode === 'all-or-nothing' ? 'lose entire buy-in' : 'lose 15%'}
-        </button>
-      )}
     </div>
   );
 
@@ -514,7 +529,7 @@ export const GamePlayPage: React.FC = () => {
           <SubjectCard />
           <QuestionCard question={gameState.currentQuestion || 'no question selected'} />
           {isHotSeat ? (
-            <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
+            <button className="btn btn-degen" onClick={advance} style={{ width: '100%' }}>{LABELS.imDone}</button>
           ) : (
             <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11, textTransform: 'lowercase' }}>
               listen to {(player?.name || '').toLowerCase()}'s answer…
@@ -526,23 +541,53 @@ export const GamePlayPage: React.FC = () => {
     );
   }
 
+  const votesLocked = timeLeft === 0;
+  const showReveal = votesIn >= voterCount || votesLocked;
+
+  const cue = playCue({
+    isHotSeat,
+    hasVoted,
+    myVote: myVote ?? null,
+    playerName: player?.name ?? 'they',
+    votesIn,
+    voterCount,
+  });
+
+  const finishAnswer = () => {
+    if (isClassicMode && phase === 'answering') forceAdvanceRound();
+    else advance();
+  };
+
   // ── Classic / Custom / Voting-honesty ─────────────────────
   return (
-    <div className="page page--game fade-in">
+    <div className="page page--game has-dock fade-in">
       <Blobs palette={blobPalette} />
+      <div className="page-scroll scroll-no-bar">
       <TopBar />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
+
+        <div className="turn-cue" style={{ display: 'flex', justifyContent: 'space-between', gap: 12, alignItems: 'center' }}>
+          <div>
+            <p className="display" style={{ fontSize: 22, lineHeight: 1.05 }}>{cue.title}</p>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>{cue.detail}</p>
+          </div>
+          <span className="mono" style={{ fontSize: 22, color: timeLeft <= 3 ? 'var(--coral)' : 'var(--acid)' }} aria-label={`${timeLeft} seconds left`}>
+            {timeLeft}
+          </span>
+        </div>
+        {tableNote && <p className="rise-in" style={{ textAlign: 'center', color: 'var(--ink-soft)', fontSize: 14 }}>{tableNote}</p>}
+        <FeelToggle />
 
         <SubjectCard />
 
         {/* Question */}
         <QuestionCard question={gameState.currentQuestion} />
 
-        {/* Pot + Raise row */}
-        {!isHost && !isHotSeat && <PotRow />}
+        {/* Pot only matters when someone actually paid in */}
+        {gameState.buyInAmount > 0 && !hostConsole && !isHotSeat && <PotRow />}
 
-        {/* === HOST VIEW === */}
-        {isHost ? (
+        {/* === HOST VIEW (screen-only host). A seated host plays instead. === */}
+        {hostConsole ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {/* Vote results (compact) */}
             <div style={{ display: 'flex', justifyContent: 'center', gap: 20, padding: '8px 0' }}>
@@ -570,15 +615,9 @@ export const GamePlayPage: React.FC = () => {
             </div>
 
             {/* Host controls */}
-            <motion.button
-              className="btn-degen"
-              onClick={() => { setAutoAdvanced(gameState.currentRound ?? 0); forceAdvanceRound(); }}
-              initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }}
-              whileTap={{ scale: 0.96 }}
-              style={{ width: '100%', opacity: votesIn >= voterCount ? 1 : 0.7 }}
-            >
-              {votesIn >= voterCount ? 'next round →' : `next round (${votesIn}/${voterCount})`}
-            </motion.button>
+            <p style={{ textAlign: 'center', color: 'var(--ink-soft)', fontSize: 14 }}>
+              {votesIn} of {voterCount} have voted
+            </p>
 
             {/* Solo test controls */}
             {isTestMode && (
@@ -607,14 +646,59 @@ export const GamePlayPage: React.FC = () => {
             </button>
           </div>
         ) : isHotSeat ? (
-          /* === HOT SEAT PLAYER VIEW === */
           <HotSeatWaiting />
+        ) : null}
+
+        {!hostConsole && <Scores />}
+      </div>
+      </div>
+
+      <div className="action-dock">
+        {showReveal && !hostConsole ? (
+          <div className={prefersReducedMotion() ? 'glass glass-strong' : 'glass glass-strong rise-in'} style={{ padding: '14px 16px', borderRadius: 20 }}>
+            <p className="display" style={{ fontSize: 18, textAlign: 'center', marginBottom: 8 }}>
+              {votesLocked && votesIn < voterCount ? 'time’s up' : 'votes are in'}
+            </p>
+            {gameState.players.filter(p => p.id !== gameState.currentPlayerInHotSeat).map(p => (
+              <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 14, padding: '4px 0' }}>
+                <span>{(p.name || 'player').toLowerCase()}</span>
+                <span style={{ color: gameState.votes[p.id] === 'fake' ? 'var(--tangerine)' : 'var(--azure)', fontWeight: 700 }}>
+                  {gameState.votes[p.id] === 'fake' ? 'bluff' : gameState.votes[p.id] === 'transparent' ? 'truth' : 'no vote'}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : hostConsole ? (
+          <button
+            className="btn btn-degen"
+            type="button"
+            onClick={() => { setAutoAdvanced(gameState.currentRound ?? 0); forceAdvanceRound(); }}
+          >
+            {votesIn >= voterCount ? 'next player' : `next player · ${votesIn} of ${voterCount}`}
+          </button>
+        ) : isHotSeat ? (
+          <>
+            <button
+              className="btn btn-degen"
+              type="button"
+              onClick={finishAnswer}
+              disabled={votesIn < voterCount}
+              style={{ opacity: votesIn < voterCount ? 0.55 : 1 }}
+            >
+              {votesIn < voterCount ? `waiting · ${votesIn} of ${voterCount}` : LABELS.imDone}
+            </button>
+            {isClassicMode && (
+              <button className="btn-quiet" type="button" onClick={skipQuestion}>
+                skip this question
+                {gameState.buyInAmount > 0
+                  ? (subMode === 'all-or-nothing' ? ' · lose your buy-in' : ' · lose 15%')
+                  : ''}
+              </button>
+            )}
+          </>
         ) : (
-          /* === VOTER VIEW === */
           <VoteButtons />
         )}
-
-        {!isHost && <Scores />}
       </div>
 
       {/* End Game confirmation */}
@@ -656,9 +740,8 @@ export const GamePlayPage: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Raise the Pot — visible during answering/voting phases */}
-      {gameState.gamePhase === 'answering' && <RaisePot />}
-      <AnimatePresence>{showRaise && <RaisePot />}</AnimatePresence>
+      {/* Raise sheet, opened from the pot row. No second floating launcher. */}
+      <AnimatePresence>{showRaise && <RaisePot launched onClose={() => setShowRaise(false)} />}</AnimatePresence>
     </div>
   );
 };

@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, useLocation, useNavigate } from 'react-router-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { AnimatePresence, MotionConfig, motion } from 'framer-motion';
 import { useGame } from './contexts/GameContext';
 import { PrivyWalletProvider } from './contexts/PrivyContext';
 import { GameProvider } from './contexts/GameContext';
@@ -81,6 +81,7 @@ function AnimatedRoutes() {
 function App() {
   return (
     <ErrorBoundary>
+      <MotionConfig reducedMotion="user">
       <PrivyWalletProvider>
         <GameProvider>
           <WalletBridge />
@@ -90,6 +91,7 @@ function App() {
           </Router>
         </GameProvider>
       </PrivyWalletProvider>
+      </MotionConfig>
     </ErrorBoundary>
   );
 }

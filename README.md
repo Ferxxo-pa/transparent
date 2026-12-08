@@ -122,12 +122,20 @@ src/
 
 ## Quick Start
 
+The hosted Supabase project was removed. With no keys in `.env`, the app runs as a free local demo: game state stays in this browser, a play wallet is created for you, and two bots fill the other seats. Nothing is sent to Solana.
+
 ```bash
 git clone https://github.com/Ferxxo-pa/transparent.git
 cd transparent
 npm install
+npm run dev
+```
+
+Open the app, choose **join friday table** (code `111-111`) or **create a game**. Buy-in stays play money. To use a real Supabase project later, copy `.env.example` to `.env`, fill in the keys, and set `VITE_DEMO_MODE=off`.
+
+```bash
 cp .env.example .env
-# Fill in your keys (see .env.example for all options)
+# Fill in Supabase + Privy, then set VITE_DEMO_MODE=off
 npm run dev
 ```
 
