@@ -125,6 +125,7 @@ export const JoinGamePage: React.FC = () => {
                     inputMode="numeric"
                     autoComplete="one-time-code"
                     aria-label={`Room code digit ${i + 1} of 6`}
+                    aria-describedby="room-code-help"
                     maxLength={1}
                     value={d}
                     onChange={e => handleDigitChange(i, e.target.value)}
@@ -156,6 +157,10 @@ export const JoinGamePage: React.FC = () => {
                 </React.Fragment>
               ))}
             </div>
+
+            <p id="room-code-help" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', margin: 0 }}>
+              Enter or paste the six-digit code shared by your host.
+            </p>
 
             {/* handle field */}
             <div style={{ marginTop: 24, textAlign: 'left' }}>
@@ -212,8 +217,12 @@ export const JoinGamePage: React.FC = () => {
               whileTap={allFilled && !loading ? { scale: 0.96 } : {}}
               style={{ opacity: !allFilled || loading ? 0.4 : 1, cursor: !allFilled || loading ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
             >
-              {loading ? 'joining…' : connected ? 'join' : 'sign in to join'}
+              {loading ? 'joining…' : connected ? 'join room' : 'sign in to join'}
             </motion.button>
+            <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 12 }}>
+              {!allFilled ? 'Enter all six digits to continue. ' : ''}
+              Free play is the default. Joining opens the lobby.
+            </p>
           </div>
         </div>
       </div>
