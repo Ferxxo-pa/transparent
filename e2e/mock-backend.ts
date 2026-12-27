@@ -1,0 +1,376 @@
+/**
+ * In-memory Supabase-compatible backend for local multiplayer E2E.
+ * Serves PostgREST-ish REST, RPCs, claim-card, and a no-op realtime socket.
+ */
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import {
+  diversifyKey,
+  hexToBytes,
+  mintSun,
+  verifySun,
+} from '../supabase/functions/_shared/ntag424.ts';
+import { decideNtagTap, MAX_CARDS_PER_USER, STARTER_CREDITS } from '../supabase/functions/_shared/cards.ts';
+
+const PORT = Number(process.env.E2E_BACKEND_PORT || 54321);
+const META_KEY = new Uint8Array(16);
+const MASTER_1 = new Uint8Array(16);
+
+type Row = Record<string, unknown>;
+
+const db = {
+  games: [] as Row[],
+  players: [] as Row[],
+  votes: [] as Row[],
+  question_submissions: [] as Row[],
+  question_votes: [] as Row[],
+  predictions: [] as Row[],
+  player_stats: [] as Row[],
+  cards: [] as Row[],
+  credits_ledger: [] as Row[],
+  storyteller_secrets: [] as Row[],
+  card_claim_rate: new Map<string, number>(),
+};
+
+function cors(res: http.ServerResponse) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Expose-Headers', 'content-range, prefer');
+}
+
+function json(res: http.ServerResponse, status: number, body: unknown) {
+  cors(res);
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function parseFilters(url: URL): Record<string, string> {
+  const filters: Record<string, string> = {};
+  for (const [key, value] of url.searchParams.entries()) {
+    if (key === 'select' || key === 'order' || key === 'limit') continue;
+    const match = value.match(/^eq\.(.*)$/);
+    if (match) filters[key] = decodeURIComponent(match[1]!);
+    const isNull = value === 'is.null';
+    if (isNull) filters[key] = '__null__';
+  }
+  return filters;
+}
+
+function matches(row: Row, filters: Record<string, string>): boolean {
+  return Object.entries(filters).every(([key, value]) => {
+    if (value === '__null__') return row[key] == null;
+    return String(row[key] ?? '') === value;
+  });
+}
+
+function tableOf(name: string): Row[] | null {
+  if (name in db && Array.isArray((db as Record<string, unknown>)[name])) {
+    return (db as Record<string, Row[]>)[name]!;
+  }
+  return null;
+}
+
+function applyOrder(rows: Row[], url: URL): Row[] {
+  const order = url.searchParams.get('order');
+  if (!order) return rows;
+  const [col, dir] = order.split('.');
+  const copy = [...rows];
+  copy.sort((a, b) => String(a[col!] ?? '').localeCompare(String(b[col!] ?? '')));
+  if (dir === 'desc') copy.reverse();
+  return copy;
+}
+
+async function readBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  if (!chunks.length) return {};
+  const raw = Buffer.concat(chunks).toString('utf8');
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+
+function seedCard() {
+  if (db.cards.length) return;
+  db.cards.push({
+    id: 'ntag-e2e-1',
+    serial: 'P4241',
+    role: 'player',
+    claimed_at: null,
+    claimed_by: null,
+    card_type: 'ntag424',
+    uid_hex: '04DE5F1EACC040',
+    last_counter: 0,
+    key_version: 1,
+    status: 'unclaimed',
+  });
+}
+
+function applyNtagTap(uidHex: string, counter: number, userId: string | null) {
+  const card = db.cards.find((c) => c.uid_hex === uidHex && c.card_type === 'ntag424');
+  const claimedCount = userId ? db.cards.filter((c) => c.claimed_by === userId).length : 0;
+  const decision = decideNtagTap({
+    found: Boolean(card),
+    status: card?.status as 'unclaimed' | 'claimed' | 'blocked' | undefined,
+    lastCounter: Number(card?.last_counter ?? 0),
+    claimedBy: (card?.claimed_by as string | null) ?? null,
+    claimedCount,
+  }, counter, userId);
+  if (!card || decision.result === 'unknown' || decision.result === 'blocked' || decision.result === 'stale' || decision.result === 'cap') {
+    return { result: decision.result, card_id: card?.id ?? null, serial: card?.serial ?? null, role: card?.role ?? null, granted: 0 };
+  }
+  card.last_counter = counter;
+  card.last_tap_at = new Date().toISOString();
+  if (decision.result === 'claimed' && userId) {
+    card.claimed_by = userId;
+    card.claimed_at = new Date().toISOString();
+    card.status = 'claimed';
+    let granted = 0;
+    if (card.role === 'player') {
+      granted = STARTER_CREDITS;
+      const key = `card_claim:${card.id}`;
+      if (!db.credits_ledger.some((r) => r.idempotency_key === key)) {
+        db.credits_ledger.push({ user_id: userId, delta: granted, reason: 'card_claim', card_id: card.id, idempotency_key: key });
+      }
+    }
+    return { result: 'claimed', card_id: card.id, serial: card.serial, role: card.role, granted };
+  }
+  return { result: decision.result, card_id: card.id, serial: card.serial, role: card.role, granted: 0 };
+}
+
+async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
+  if (name === 'increment_card_claim_rate') {
+    const key = `${body.p_bucket_key}:${body.p_minute_bucket}`;
+    const next = (db.card_claim_rate.get(key) ?? 0) + 1;
+    db.card_claim_rate.set(key, next);
+    return json(res, 200, next);
+  }
+  if (name === 'credits_balance_for') {
+    const sum = db.credits_ledger.filter((r) => r.user_id === body.p_user).reduce((s, r) => s + Number(r.delta ?? 0), 0);
+    return json(res, 200, sum);
+  }
+  if (name === 'cast_question_vote') {
+    const exists = db.question_votes.find((v) => v.game_id === body.p_game_id && v.round === body.p_round && v.voter_wallet === body.p_voter);
+    if (exists) return json(res, 409, { message: 'already voted on a question this round' });
+    db.question_votes.push({
+      id: randomUUID(),
+      game_id: body.p_game_id,
+      round: body.p_round,
+      voter_wallet: body.p_voter,
+      question_id: body.p_question_id,
+    });
+    const q = db.question_submissions.find((row) => row.id === body.p_question_id);
+    if (q) q.votes = Number(q.votes ?? 0) + 1;
+    return json(res, 200, null);
+  }
+  if (name === 'increment_question_votes') {
+    const q = db.question_submissions.find((row) => row.id === body.question_id);
+    if (q) q.votes = Number(q.votes ?? 0) + 1;
+    return json(res, 200, null);
+  }
+  if (name === 'put_storyteller_secret') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game || game.current_hot_seat_player !== body.p_wallet) {
+      return json(res, 400, { message: 'only the hot-seat player may set the storyteller choice' });
+    }
+    const existing = db.storyteller_secrets.find((s) => s.game_id === body.p_game_id && s.round === body.p_round);
+    if (existing) existing.choice = body.p_choice;
+    else db.storyteller_secrets.push({ game_id: body.p_game_id, round: body.p_round, choice: body.p_choice, hot_seat_wallet: body.p_wallet });
+    return json(res, 200, null);
+  }
+  if (name === 'get_storyteller_choice') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 200, null);
+    const secret = db.storyteller_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
+    if (!secret) return json(res, 200, null);
+    if (game.game_phase === 'storyteller-reveal' || body.p_wallet === game.current_hot_seat_player) {
+      return json(res, 200, secret.choice);
+    }
+    return json(res, 200, null);
+  }
+  if (name === 'apply_ntag424_tap') {
+    return json(res, 200, [applyNtagTap(String(body.p_uid_hex), Number(body.p_counter), (body.p_user_id as string | null) ?? null)]);
+  }
+  return json(res, 404, { message: `unknown rpc ${name}` });
+}
+
+async function handleClaim(req: http.IncomingMessage, res: http.ServerResponse) {
+  const body = await readBody(req) as Row;
+  const token = String(req.headers['x-privy-token'] ?? '');
+  const userId = token.startsWith('e2e:') ? token.slice(4) : null;
+  if (body.picc || body.cmac) {
+    const uid = hexToBytes('04DE5F1EACC040')!;
+    const fileKey = diversifyKey(MASTER_1, uid, 1);
+    const verified = verifySun({
+      piccHex: String(body.picc ?? ''),
+      cmacHex: String(body.cmac ?? ''),
+      metaKey: META_KEY,
+      fileReadKeyForUid: () => fileKey,
+    });
+    if (!verified.ok) return json(res, 400, { error: 'this tap could not be verified' });
+    const row = applyNtagTap(verified.uidHex, verified.counter, userId);
+    if (row.result === 'stale') return json(res, 409, { error: 'Tap your card again to get a fresh link', result: 'stale' });
+    if (row.result === 'unknown' || row.result === 'blocked') return json(res, 400, { error: 'this tap could not be verified' });
+    if (row.result === 'cap') return json(res, 409, { error: 'this account already claimed the maximum number of cards', result: 'cap' });
+    if (!userId && row.result === 'claimable') {
+      return json(res, 200, { ok: true, result: row.result, card: { id: row.card_id, serial: row.serial, role: row.role } });
+    }
+    if (!userId) return json(res, 401, { error: 'log in to claim this card' });
+    const balance = db.credits_ledger.filter((r) => r.user_id === userId).reduce((s, r) => s + Number(r.delta ?? 0), 0);
+    return json(res, 200, {
+      ok: true,
+      result: row.result,
+      alreadyClaimed: row.result === 'owner_tap',
+      granted: row.granted,
+      balance,
+      card: { id: row.card_id, serial: row.serial, role: row.role },
+    });
+  }
+  return json(res, 400, { error: 'this card link is not valid' });
+}
+
+const server = http.createServer(async (req, res) => {
+  cors(res);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`);
+
+  if (url.pathname === '/health') return json(res, 200, { ok: true });
+  if (url.pathname === '/e2e/reset' && req.method === 'POST') {
+    for (const key of Object.keys(db) as (keyof typeof db)[]) {
+      const value = db[key];
+      if (Array.isArray(value)) value.length = 0;
+    }
+    db.card_claim_rate.clear();
+    seedCard();
+    return json(res, 200, { ok: true });
+  }
+  if (url.pathname === '/e2e/mint-sun' && req.method === 'POST') {
+    seedCard();
+    const body = await readBody(req) as Row;
+    const uid = hexToBytes('04DE5F1EACC040')!;
+    const card = db.cards[0]!;
+    const counter = Number(body.counter ?? Number(card.last_counter ?? 0) + 1);
+    const minted = mintSun({
+      uid,
+      counter,
+      metaKey: META_KEY,
+      fileReadKey: diversifyKey(MASTER_1, uid, 1),
+    });
+    return json(res, 200, { ...minted, counter });
+  }
+  if (url.pathname === '/e2e/state') {
+    return json(res, 200, {
+      games: db.games,
+      players: db.players,
+      votes: db.votes,
+      cards: db.cards.map((c) => ({ id: c.id, last_counter: c.last_counter, claimed_by: c.claimed_by, status: c.status })),
+    });
+  }
+
+  if (url.pathname.startsWith('/functions/v1/claim-card') && req.method === 'POST') {
+    return handleClaim(req, res);
+  }
+  if (url.pathname.startsWith('/functions/v1/')) {
+    return json(res, 200, { ok: true });
+  }
+
+  const rpc = url.pathname.match(/^\/rest\/v1\/rpc\/([^/]+)$/);
+  if (rpc && req.method === 'POST') {
+    return handleRpc(rpc[1]!, await readBody(req) as Row, res);
+  }
+
+  const tableMatch = url.pathname.match(/^\/rest\/v1\/([^/]+)$/);
+  if (!tableMatch) return json(res, 404, { message: 'not found' });
+  const table = tableOf(tableMatch[1]!);
+  if (!table) return json(res, 404, { message: 'unknown table' });
+  const filters = parseFilters(url);
+  const prefer = String(req.headers.prefer ?? '');
+  const wantObject = String(req.headers.accept ?? '').includes('vnd.pgrst.object');
+
+  if (req.method === 'GET') {
+    const rows = applyOrder(table.filter((row) => matches(row, filters)), url);
+    if (wantObject) {
+      if (!rows[0]) return json(res, 406, { code: 'PGRST116', message: 'not found' });
+      return json(res, 200, rows[0]);
+    }
+    return json(res, 200, rows);
+  }
+
+  if (req.method === 'POST') {
+    const body = await readBody(req);
+    const rows = Array.isArray(body) ? body as Row[] : [body as Row];
+    const inserted = rows.map((row) => {
+      const next = {
+        id: row.id ?? randomUUID(),
+        created_at: new Date().toISOString(),
+        votes: row.votes ?? 0,
+        current_round: row.current_round ?? 0,
+        status: row.status ?? (tableMatch[1] === 'games' ? 'waiting' : undefined),
+        ...row,
+      };
+      if (tableMatch[1] === 'votes') {
+        const dup = table.find((v) => v.game_id === next.game_id && v.round === next.round && v.voter_wallet === next.voter_wallet);
+        if (dup) return dup;
+      }
+      if (tableMatch[1] === 'players') {
+        const existing = table.find((p) => p.game_id === next.game_id && p.wallet_address === next.wallet_address);
+        if (existing) {
+          Object.assign(existing, next);
+          return existing;
+        }
+      }
+      table.push(next);
+      return next;
+    });
+    if (wantObject || prefer.includes('return=representation')) {
+      return json(res, 201, wantObject ? inserted[0] : inserted);
+    }
+    return json(res, 201, inserted);
+  }
+
+  if (req.method === 'PATCH') {
+    const body = await readBody(req) as Row;
+    const updated: Row[] = [];
+    for (const row of table) {
+      if (!matches(row, filters)) continue;
+      Object.assign(row, body);
+      updated.push(row);
+    }
+    if (wantObject) return json(res, 200, updated[0] ?? null);
+    return json(res, 200, prefer.includes('return=representation') ? updated : updated);
+  }
+
+  if (req.method === 'DELETE') {
+    for (let i = table.length - 1; i >= 0; i--) {
+      if (matches(table[i]!, filters)) table.splice(i, 1);
+    }
+    return json(res, 200, []);
+  }
+
+  return json(res, 405, { message: 'method not allowed' });
+});
+
+const wss = new WebSocketServer({ server, path: '/realtime/v1/websocket' });
+wss.on('connection', (socket) => {
+  socket.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(String(raw)) as { event?: string; ref?: string; topic?: string };
+      if (msg.event === 'heartbeat' || msg.event === 'phx_join') {
+        socket.send(JSON.stringify({ event: 'phx_reply', payload: { status: 'ok', response: {} }, ref: msg.ref, topic: msg.topic }));
+      }
+    } catch {
+      // ignore malformed realtime frames
+    }
+  });
+});
+
+seedCard();
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`e2e mock backend on http://127.0.0.1:${PORT}`);
+});
+
+void MAX_CARDS_PER_USER;

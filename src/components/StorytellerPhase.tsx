@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { remainingSeconds } from '../lib/sharedRound';
 interface Props {
   phase: 'storyteller-prep' | 'storyteller-telling' | 'storyteller-voting' | 'storyteller-reveal';
   prompt: string;
@@ -17,6 +18,7 @@ interface Props {
   onVote: (vote: 'transparent' | 'fake') => void;
   onStakeVote: (vote: 'transparent' | 'fake', stake: number) => void;
   onAdvance: () => void;
+  phaseDeadlineAt?: string | null;
 }
 
 const STORYTELLER_TIME_LIMIT = 60; // seconds
@@ -75,7 +77,7 @@ const CountdownRing = ({ seconds, total }: { seconds: number; total: number }) =
 export const StorytellerPhase: React.FC<Props> = ({
   phase, prompt, isHotSeat, isHost, playerName, storytellerChoice,
   votes, voteCount, voterCount, myVote, buyInAmount, stakeVotes,
-  onChoose, onStakeVote, onAdvance,
+  onChoose, onStakeVote, onAdvance, phaseDeadlineAt,
 }) => {
   const [doneTelling, setDoneTelling] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -89,23 +91,17 @@ export const StorytellerPhase: React.FC<Props> = ({
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const hasAutoAdvanced = useRef(false);
 
-  // Start/stop timer based on phase
+  // Drive the countdown from the shared DB deadline so every device matches.
   useEffect(() => {
     if (phase === 'storyteller-telling' && !doneTelling) {
       hasAutoAdvanced.current = false;
-      timerRef.current = setInterval(() => {
-        setTimeLeft(prev => {
-          if (prev <= 1) {
-            if (timerRef.current) clearInterval(timerRef.current);
-            return 0;
-          }
-          return prev - 1;
-        });
-      }, 1000);
+      const sync = () => setTimeLeft(remainingSeconds(phaseDeadlineAt, STORYTELLER_TIME_LIMIT));
+      sync();
+      timerRef.current = setInterval(sync, 250);
       return () => { if (timerRef.current) clearInterval(timerRef.current); };
     }
     return () => { if (timerRef.current) clearInterval(timerRef.current); };
-  }, [phase, doneTelling]);
+  }, [phase, doneTelling, phaseDeadlineAt]);
 
   // Auto-advance when timer hits 0
   useEffect(() => {

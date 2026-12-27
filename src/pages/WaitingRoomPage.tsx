@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { Blobs, BackButton, Avatar, SolMark, Ticker, WalletChip, UsdTag } from '../components';
+import { errorMessage } from '../lib/errors';
 
 /* ─── helpers ─────────────────────────────────────────── */
 const AVATAR_EMOJIS = ['🐺', '🦊', '🐸', '🦄', '🐙', '🦅', '🐋', '🦁', '🐻', '🐲'];
@@ -49,7 +50,7 @@ export const WaitingRoomPage: React.FC = () => {
   const [hostLeft, setHostLeft] = useState(false);
 
   const myWallet = publicKey?.toBase58() ?? '';
-  const isHost = myWallet === (gameState as any)?.hostWallet;
+  const isHost = myWallet === gameState?.hostWallet;
 
   // Re-broadcast leave request every 10s
   useEffect(() => {
@@ -80,7 +81,7 @@ export const WaitingRoomPage: React.FC = () => {
   // Auto-refresh players every 5s
   useEffect(() => {
     if (!gameState || gameState.gameStatus !== 'waiting') return;
-    const interval = setInterval(() => { refreshPlayers(); }, 5000);
+    const interval = setInterval(() => { refreshPlayers(); }, import.meta.env.VITE_E2E_AUTH === 'true' ? 800 : 5000);
     return () => clearInterval(interval);
   }, [gameState?.gameStatus, refreshPlayers]);
 
@@ -116,8 +117,8 @@ export const WaitingRoomPage: React.FC = () => {
     setReadyError(null);
     try {
       await readyUp();
-    } catch (err: any) {
-      setReadyError(err?.message || 'transaction failed — tap to retry');
+    } catch (err) {
+      setReadyError(errorMessage(err, 'transaction failed — tap to retry'));
     } finally {
       setReadying(false);
     }
@@ -171,7 +172,7 @@ export const WaitingRoomPage: React.FC = () => {
             >
               <p style={{ fontSize: 16, fontWeight: 700 }}>leave lobby?</p>
               {(() => {
-                const readiedCount = isHost ? gameState.players.filter(p => p.isReady && p.id !== (gameState as any).hostWallet).length : 0;
+                const readiedCount = isHost ? gameState.players.filter(p => p.isReady && p.id !== gameState.hostWallet).length : 0;
                 const refundTotal = readiedCount * gameState.buyInAmount;
                 return (
                   <p style={{ fontSize: 13, color: 'var(--ink-faint)', lineHeight: 1.5 }}>

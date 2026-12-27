@@ -4,6 +4,8 @@
 export const CARD_TOKEN_VERSION = 'v1';
 /** Starter grant for a player card. Draft tokenomics numbers are not used. */
 export const STARTER_CREDITS = 100;
+/** A Privy user may claim at most this many cards. */
+export const MAX_CARDS_PER_USER = 5;
 
 export type CardRole = 'host' | 'player';
 
@@ -105,4 +107,40 @@ export function decideClaim(row: ClaimRow, userId: string): ClaimDecision {
     action: 'grant',
     credits: row.role === 'player' ? STARTER_CREDITS : 0,
   };
+}
+
+export interface NtagTapRow {
+  found: boolean;
+  status?: 'unclaimed' | 'claimed' | 'blocked';
+  lastCounter?: number;
+  claimedBy?: string | null;
+  claimedCount?: number;
+}
+
+export type NtagTapResult =
+  | 'unknown'
+  | 'blocked'
+  | 'stale'
+  | 'claimable'
+  | 'claimed'
+  | 'owner_tap'
+  | 'other_owner_tap'
+  | 'cap';
+
+/** Pure counterpart of apply_ntag424_tap, used by unit tests. */
+export function decideNtagTap(
+  row: NtagTapRow,
+  counter: number,
+  userId: string | null,
+): { result: NtagTapResult } {
+  if (!row.found) return { result: 'unknown' };
+  if (row.status === 'blocked') return { result: 'blocked' };
+  if (counter <= (row.lastCounter ?? 0)) return { result: 'stale' };
+  if (!row.claimedBy) {
+    if (!userId) return { result: 'claimable' };
+    if ((row.claimedCount ?? 0) >= MAX_CARDS_PER_USER) return { result: 'cap' };
+    return { result: 'claimed' };
+  }
+  if (row.claimedBy === userId) return { result: 'owner_tap' };
+  return { result: 'other_owner_tap' };
 }

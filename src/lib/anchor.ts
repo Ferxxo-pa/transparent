@@ -26,7 +26,8 @@ export interface WalletAdapter {
   signMessage?: (message: Uint8Array) => Promise<Uint8Array>;
 }
 
-export function deriveGamePDA(hostPubkey: PublicKey, _roomName?: string): [PublicKey, number] {
+export function deriveGamePDA(hostPubkey: PublicKey, roomName?: string): [PublicKey, number] {
+  void roomName;
   return [hostPubkey, 255];
 }
 
@@ -69,10 +70,13 @@ async function buildAndSend(
 }
 
 export async function createGameOnChain(
-  _wallet?: WalletAdapter,
-  _roomName?: string,
-  _buyInLamports?: number,
+  wallet?: WalletAdapter,
+  roomName?: string,
+  buyInLamports?: number,
 ): Promise<string> {
+  void wallet;
+  void roomName;
+  void buyInLamports;
   return 'game-created-offchain';
 }
 

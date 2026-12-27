@@ -164,7 +164,7 @@ serve(async (req) => {
           { pubkey: settlementKeypair.publicKey, isSigner: true, isWritable: false },
           { pubkey: new PublicKey('11111111111111111111111111111111'), isSigner: false, isWritable: false },
         ],
-        data,
+        data: Buffer.from(data),
       });
 
       const tx = new Transaction().add(ix);

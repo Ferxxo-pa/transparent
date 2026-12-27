@@ -75,6 +75,7 @@ function AnimatedRoutes() {
           <Route path="/waitlist" element={<PageWrap><WaitlistPage /></PageWrap>} />
           <Route path="/login"    element={<PageWrap><HomePage /></PageWrap>} />
           <Route path="/how-to-play" element={<PageWrap><HowToPlayPage /></PageWrap>} />
+          <Route path="/c" element={<PageWrap><CardClaimPage /></PageWrap>} />
           <Route path="/c/:cardToken" element={<PageWrap><CardClaimPage /></PageWrap>} />
           <Route path="*"         element={<PageWrap><NotFoundPage /></PageWrap>} />
         </Routes>

@@ -13,6 +13,7 @@ import { questionIndices } from '../lib/spice';
 import { StorytellerPhase } from '../components/StorytellerPhase';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
 import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
+import { remainingSeconds } from '../lib/sharedRound';
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
@@ -21,7 +22,7 @@ export const GamePlayPage: React.FC = () => {
 
   const isTestMode = gameState?.roomCode === '000-000';
   const myWallet = isTestMode ? 'test-host' : (publicKey?.toBase58() ?? '');
-  const isHost   = myWallet === (gameState as any)?.hostWallet;
+  const isHost   = myWallet === gameState?.hostWallet;
   const isHotSeat = myWallet === gameState?.currentPlayerInHotSeat;
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [autoAdvanced, setAutoAdvanced] = useState<number | null>(null);
@@ -37,7 +38,7 @@ export const GamePlayPage: React.FC = () => {
   // Poll every 3s as Realtime fallback
   useEffect(() => {
     if (!gameState || gameState.gameStatus !== 'playing') return;
-    const interval = setInterval(() => { pollGameState(); }, 3000);
+    const interval = setInterval(() => { pollGameState(); }, import.meta.env.VITE_E2E_AUTH === 'true' ? 800 : 3000);
     return () => clearInterval(interval);
   }, [gameState?.gameStatus, pollGameState]);
 
@@ -136,8 +137,24 @@ export const GamePlayPage: React.FC = () => {
   }, [gameState?.voteCount, gameState?.currentRound, gameState?.gamePhase, isHost, autoAdvanced, forceAdvanceRound, storytellerAdvance, advanceHotTakePhase]);
 
   const advance = useCallback(() => {
-    if (isHost) advanceHotTakePhase();
-  }, [advanceHotTakePhase, isHost]);
+    if (isHost || isHotSeat) advanceHotTakePhase();
+  }, [advanceHotTakePhase, isHost, isHotSeat]);
+
+  // Shared deadline: host advances timed phases when the DB deadline hits.
+  useEffect(() => {
+    if (!gameState || !isHost || gameState.gameStatus !== 'playing') return;
+    const deadline = gameState.phaseDeadlineAt;
+    if (!deadline) return;
+    const phase = gameState.gamePhase;
+    const tick = () => {
+      if (remainingSeconds(deadline) > 0) return;
+      if (phase === 'submitting-questions' || phase === 'voting-question') advanceHotTakePhase();
+      if (phase === 'storyteller-telling') storytellerAdvance();
+    };
+    tick();
+    const id = setInterval(tick, 500);
+    return () => clearInterval(id);
+  }, [gameState?.phaseDeadlineAt, gameState?.gamePhase, gameState?.gameStatus, isHost, advanceHotTakePhase, storytellerAdvance]);
 
   if (!gameState) return null;
 
@@ -360,7 +377,7 @@ export const GamePlayPage: React.FC = () => {
           <TopBar />
           <div style={{ flex: 1, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
             <StorytellerPhase
-              phase={phase as any}
+              phase={phase as 'storyteller-prep' | 'storyteller-telling' | 'storyteller-voting' | 'storyteller-reveal'}
               prompt={gameState.storytellerPrompt || gameState.currentQuestion || ''}
               isHotSeat={isHotSeat}
               isHost={isHost}
@@ -376,6 +393,7 @@ export const GamePlayPage: React.FC = () => {
               onVote={castVote}
               onStakeVote={castStakeVote}
               onAdvance={storytellerAdvance}
+              phaseDeadlineAt={gameState.phaseDeadlineAt}
             />
           </div>
           <Scores />
@@ -473,7 +491,7 @@ export const GamePlayPage: React.FC = () => {
               </div>
             </div>
           ) : (
-            <QuestionSubmitPhase hotSeatPlayerName={player?.name || 'Unknown'} onTimerEnd={advance} />
+            <QuestionSubmitPhase hotSeatPlayerName={player?.name || 'Unknown'} onTimerEnd={advance} phaseDeadlineAt={gameState.phaseDeadlineAt} />
           )}
           <Scores />
         </div>
@@ -489,7 +507,7 @@ export const GamePlayPage: React.FC = () => {
         <TopBar />
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
           <SubjectCard />
-          <QuestionVotePhase hotSeatPlayerName={player?.name || 'Unknown'} onTimerEnd={advance} />
+          <QuestionVotePhase hotSeatPlayerName={player?.name || 'Unknown'} onTimerEnd={advance} phaseDeadlineAt={gameState.phaseDeadlineAt} />
           <Scores />
         </div>
       </div>

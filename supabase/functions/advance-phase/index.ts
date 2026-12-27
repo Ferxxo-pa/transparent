@@ -28,6 +28,15 @@ const UPDATABLE_COLUMNS = new Set([
   'current_pot',
   'question_options',
   'question_pick_votes',
+  'current_round_mode',
+  'storyteller_prompt',
+  'current_question_text',
+  'phase_deadline_at',
+  'hot_seat_history',
+  'used_question_indices',
+  'classic_sub_mode',
+  'scores',
+  'stake_votes',
 ]);
 
 const STORYTELLER_PHASES = new Set([
@@ -99,13 +108,32 @@ serve(async (req) => {
       const touched = new Set(keys);
 
       const isStorytellerUpdate =
-        [...touched].every((k) => k === 'game_phase' || k === 'storyteller_choice') &&
+        [...touched].every((k) =>
+          k === 'game_phase' || k === 'storyteller_choice' || k === 'phase_deadline_at' ||
+          k === 'storyteller_prompt' || k === 'current_question_text'
+        ) &&
         (!touched.has('game_phase') || STORYTELLER_PHASES.has(String(updates.game_phase)));
+
+      const isHotSeatPhaseAdvance =
+        isHotSeat &&
+        [...touched].every((k) =>
+          k === 'game_phase' || k === 'current_question_text' || k === 'phase_deadline_at'
+        ) &&
+        (updates.game_phase === 'voting-honesty' || updates.game_phase === 'voting-question' || updates.game_phase === 'answering');
+
+      const isHotSeatSkip =
+        isHotSeat &&
+        (
+          (touched.has('status') && updates.status === 'gameover') ||
+          (touched.has('current_round') && Number(updates.current_round) === Number(game.current_round) + 1)
+        );
 
       if (isStorytellerUpdate) {
         if (!isHotSeat) {
           return respond({ error: 'only the hot-seat player may advance storyteller phases' }, 403);
         }
+      } else if (isHotSeatPhaseAdvance || isHotSeatSkip) {
+        // Hot-seat may finish answering or skip without a completed vote set.
       } else {
         // Vote-completion advance: gameover, or next-round rollover. Verify the
         // round's votes are actually complete before allowing it.

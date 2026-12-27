@@ -7,6 +7,7 @@ import { calculateSplitPayouts } from '../types/game';
 import { Blobs, BackButton, SolMark, usdEstimate, WalletChip } from '../components';
 import { isStakedRoom } from '../lib/ui';
 import { useSolPrice } from '../hooks/useSolPrice';
+import { errorMessage } from '../lib/errors';
 
 /* ── helpers ─────────────────────────────────────────────── */
 const FLAVOR = [
@@ -35,25 +36,25 @@ export const GameOverPage: React.FC = () => {
 
   // Show payout popup when player receives funds
   useEffect(() => {
-    const myPayout = (gameState as any)?.myPayout;
-    const potDist = (gameState as any)?.potDistributed;
-    if (potDist && myPayout > 0 && !showPayoutPopup) {
-      setPayoutAmount(myPayout);
+    const myPayout = gameState?.myPayout;
+    const potDist = gameState?.potDistributed;
+    if (potDist && (myPayout ?? 0) > 0 && !showPayoutPopup) {
+      setPayoutAmount(myPayout ?? 0);
       setShowPayoutPopup(true);
       setConfirmed(true);
     }
-  }, [(gameState as any)?.myPayout, (gameState as any)?.potDistributed]);
+  }, [gameState?.myPayout, gameState?.potDistributed]);
 
-  const isHost = publicKey?.toBase58() === (gameState as any)?.hostWallet;
+  const isHost = publicKey?.toBase58() === gameState?.hostWallet;
   const scores = gameState?.scores ?? {};
   const isSplitPot = gameState?.payoutMode === 'split-pot';
   const totalRounds = gameState ? (gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length) : 0;
-  const hostWallet = (gameState as any)?.hostWallet ?? '';
+  const hostWallet = gameState?.hostWallet ?? '';
 
   // Calculate split-pot payouts (host excluded — they're the pot holder, not a player)
   const splitPayouts = useMemo(() => {
     if (!isSplitPot || !gameState) return {};
-    const playerScores: Record<string, any> = {};
+    const playerScores: Record<string, { transparent: number; fake: number; rounds: number }> = {};
     for (const [w, s] of Object.entries(scores)) {
       if (w !== hostWallet) playerScores[w] = s;
     }
@@ -127,8 +128,8 @@ export const GameOverPage: React.FC = () => {
       }
       setDistStatus('');
       setConfirmed(true);
-    } catch (e: any) {
-      setDistErr(e?.message || 'distribution failed');
+    } catch (e) {
+      setDistErr(errorMessage(e, 'distribution failed'));
       setDistStatus('');
       setConfirmed(true);
     }

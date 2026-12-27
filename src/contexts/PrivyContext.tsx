@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import {
   PrivyProvider as _PrivyProvider,
   usePrivy,
@@ -13,6 +13,13 @@ import {
 import { PublicKey, Transaction, Connection } from '@solana/web3.js';
 import { createSolanaRpc, createSolanaRpcSubscriptions } from '@solana/kit';
 import { PRIVY_APP_ID, SOLANA_RPC, SOLANA_NETWORK } from '../lib/config';
+import {
+  clearE2ESession,
+  createE2ESession,
+  isE2EAuth,
+  keypairFromSession,
+  readE2ESession,
+} from '../lib/e2eAuth';
 
 // ============================================================
 // Privy v3 Solana Integration
@@ -176,7 +183,7 @@ function WalletInner({ children }: { children: ReactNode }) {
             transaction: serialized,
             wallet: activeWallet,
             chain,
-          } as any);
+          } as Parameters<typeof signAndSendTransaction>[0]);
 
           // Privy v3 returns the signature as a base58 string at runtime, but
           // the SDK types declare Uint8Array. Normalise to a base58 string so
@@ -204,7 +211,7 @@ function WalletInner({ children }: { children: ReactNode }) {
       const { signature } = await privySignMessage({
         message,
         wallet: activeWallet,
-      } as any);
+      } as Parameters<typeof privySignMessage>[0]);
       return signature;
     };
   }, [activeWallet, publicKey, privySignMessage]);
@@ -244,7 +251,59 @@ function WalletInner({ children }: { children: ReactNode }) {
   );
 }
 
+const E2EWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [session, setSession] = useState(() => {
+    const existing = readE2ESession();
+    if (existing) return existing;
+    const label = new URLSearchParams(window.location.search).get('e2eUser');
+    return label ? createE2ESession(label) : null;
+  });
+  const keypair = useMemo(() => (session ? keypairFromSession(session) : null), [session]);
+
+  const login = useCallback(() => {
+    const label = `player-${Math.floor(Math.random() * 900 + 100)}`;
+    setSession(createE2ESession(label));
+  }, []);
+
+  const logout = useCallback(async () => {
+    clearE2ESession();
+    setSession(null);
+  }, []);
+
+  const publicKey = keypair?.publicKey ?? null;
+  const sendTransaction = useMemo(() => {
+    if (!publicKey) return null;
+    return async () => 'e2e-signature';
+  }, [publicKey]);
+  const signMessage = useMemo(() => {
+    if (!keypair) return null;
+    return async (message: Uint8Array) => message;
+  }, [keypair]);
+
+  const value: PrivyWallet = useMemo(() => ({
+    publicKey,
+    address: publicKey?.toBase58() ?? null,
+    sendTransaction,
+    signMessage,
+    connected: Boolean(session),
+    walletReady: Boolean(session && publicKey),
+    walletType: 'embedded',
+    login,
+    logout,
+    user: null as PrivyWallet['user'],
+    displayName: session?.displayName ?? 'Anon',
+    connection,
+  }), [publicKey, sendTransaction, signMessage, session, login, logout]);
+
+  return (
+    <PrivyWalletContext.Provider value={value}>
+      {children}
+    </PrivyWalletContext.Provider>
+  );
+};
+
 export const PrivyWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  if (isE2EAuth()) return <E2EWalletProvider>{children}</E2EWalletProvider>;
   return (
     <_PrivyProvider
       appId={PRIVY_APP_ID}
@@ -274,7 +333,7 @@ export const PrivyWalletProvider: React.FC<{ children: ReactNode }> = ({ childre
               rpc: createSolanaRpc(SOLANA_RPC),
               rpcSubscriptions: createSolanaRpcSubscriptions(wssUrl),
             },
-          } as any,
+          } as never,
         },
       }}
     >

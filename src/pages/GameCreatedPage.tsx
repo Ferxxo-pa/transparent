@@ -170,8 +170,8 @@ export const GameCreatedPage: React.FC = () => {
             </div>
           </div>
 
-          {/* ── prediction market ── */}
-          {gameState.players.length >= 2 && (
+          {/* Side-bet predictions stay gated to staked rooms. Free play hides them. */}
+          {gameState.buyInAmount > 0 && gameState.players.length >= 2 && (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <p className="mono" style={{ fontSize: 11, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--ink-faint)' }}>

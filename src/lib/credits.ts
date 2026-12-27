@@ -5,20 +5,22 @@ export interface ClaimResult {
   alreadyClaimed?: boolean;
   granted?: number;
   balance?: number;
+  result?: string;
   card?: { id: string; serial: string; role: 'host' | 'player' };
   error?: string;
 }
 
-async function postFunction<T>(name: string, accessToken: string, body: unknown): Promise<T> {
+async function postFunction<T>(name: string, accessToken: string | null, body: unknown): Promise<T> {
   if (!SUPABASE_FUNCTIONS_URL) throw new Error('Card claim is not configured on this build');
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    apikey: SUPABASE_ANON_KEY,
+  };
+  if (accessToken) headers['x-privy-token'] = accessToken;
   const res = await fetch(`${SUPABASE_FUNCTIONS_URL}/${name}`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
-      apikey: SUPABASE_ANON_KEY,
-      'x-privy-token': accessToken,
-    },
+    headers,
     body: JSON.stringify(body),
   });
   const json = (await res.json().catch(() => ({}))) as T & { error?: string };
@@ -28,6 +30,10 @@ async function postFunction<T>(name: string, accessToken: string, body: unknown)
 
 export function claimCard(cardToken: string, accessToken: string): Promise<ClaimResult> {
   return postFunction<ClaimResult>('claim-card', accessToken, { cardToken });
+}
+
+export function claimNtag424(picc: string, cmac: string, accessToken: string | null): Promise<ClaimResult> {
+  return postFunction<ClaimResult>('claim-card', accessToken, { picc, cmac });
 }
 
 export async function fetchCreditsBalance(accessToken: string): Promise<number | null> {

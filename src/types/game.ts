@@ -153,6 +153,12 @@ export interface GameState {
   currentRoundMode?: 'classic' | 'exposer' | 'storyteller';
   /** Whether the host controls question author visibility in exposer mode */
   exposerShowAuthors?: boolean;
+  /** Shared phase deadline (ISO) so every device shows the same timer */
+  phaseDeadlineAt?: string | null;
+  /** Hot-seat wallet for each round index, used to rebuild scores */
+  hotSeatHistory?: Record<string, string>;
+  myPayout?: number;
+  potDistributed?: boolean;
 }
 
 // ── 30+ Party Questions ─────────────────────────────────────

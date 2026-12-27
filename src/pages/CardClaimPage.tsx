@@ -1,19 +1,112 @@
-import React, { useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { usePrivy } from '@privy-io/react-auth';
-import { claimCard, ClaimResult } from '../lib/credits';
+import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
 import { parseCardToken } from '../../supabase/functions/_shared/cards';
+import { isE2EAuth, readE2ESession } from '../lib/e2eAuth';
+
+const TAP_KEY = 'transparent_ntag_tap';
+const TAP_TTL_MS = 5 * 60 * 1000;
+
+interface StoredTap {
+  picc: string;
+  cmac: string;
+  savedAt: number;
+}
+
+function readStoredTap(): StoredTap | null {
+  try {
+    const raw = sessionStorage.getItem(TAP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredTap;
+    if (!parsed?.picc || !parsed?.cmac) return null;
+    if (Date.now() - parsed.savedAt > TAP_TTL_MS) {
+      sessionStorage.removeItem(TAP_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function PrivyClaimSession() {
+  const privy = usePrivy();
+  return {
+    ready: privy.ready,
+    authenticated: privy.authenticated,
+    login: privy.login,
+    logout: privy.logout,
+    getAccessToken: privy.getAccessToken,
+  };
+}
+
+function e2eClaimSession() {
+  const session = readE2ESession();
+  return {
+    ready: true,
+    authenticated: Boolean(session),
+    login: () => {
+      window.location.assign('/');
+    },
+    logout: async () => {
+      localStorage.removeItem('transparent_e2e_session');
+      window.location.reload();
+    },
+    getAccessToken: async () => (session ? `e2e:${session.userId}` : null),
+  };
+}
 
 export const CardClaimPage: React.FC = () => {
+  if (isE2EAuth()) return <CardClaimInner session={e2eClaimSession()} />;
+  return <PrivyCardClaim />;
+};
+
+const PrivyCardClaim: React.FC = () => {
+  const session = PrivyClaimSession();
+  return <CardClaimInner session={session} />;
+};
+
+const CardClaimInner: React.FC<{
+  session: {
+    ready: boolean;
+    authenticated: boolean;
+    login: () => void;
+    logout: () => Promise<void> | void;
+    getAccessToken: () => Promise<string | null>;
+  };
+}> = ({ session: auth }) => {
+  const { ready, authenticated, login, getAccessToken, logout } = auth;
   const { cardToken = '' } = useParams<{ cardToken: string }>();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { ready, authenticated, login, getAccessToken, logout } = usePrivy();
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
 
-  const parsed = parseCardToken(decodeURIComponent(cardToken));
+  const queryPicc = searchParams.get('picc') ?? '';
+  const queryCmac = searchParams.get('cmac') ?? '';
+  const ntagTap = Boolean(queryPicc || queryCmac || (!cardToken && readStoredTap()));
+
+  useEffect(() => {
+    if (!queryPicc && !queryCmac) return;
+    if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      const stored: StoredTap = { picc: queryPicc.toUpperCase(), cmac: queryCmac.toUpperCase(), savedAt: Date.now() };
+      sessionStorage.setItem(TAP_KEY, JSON.stringify(stored));
+    }
+    window.history.replaceState({}, '', '/c');
+  }, [queryPicc, queryCmac]);
+
+  const tap = useMemo(() => {
+    if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      return { picc: queryPicc.toUpperCase(), cmac: queryCmac.toUpperCase() };
+    }
+    return readStoredTap();
+  }, [queryPicc, queryCmac]);
+
+  const parsed = cardToken ? parseCardToken(decodeURIComponent(cardToken)) : null;
   const devPreview = import.meta.env.DEV && cardToken === 'demo-player';
+  const canClaim = Boolean(parsed || devPreview || tap);
 
   const claim = async () => {
     if (devPreview) {
@@ -25,11 +118,18 @@ export const CardClaimPage: React.FC = () => {
       });
       return;
     }
-    if (!parsed) return;
     setWorking(true);
     setError(null);
     try {
       const token = await getAccessToken();
+      if (tap) {
+        if (!token) throw new Error('Log in to claim this card');
+        const claimed = await claimNtag424(tap.picc, tap.cmac, token);
+        sessionStorage.removeItem(TAP_KEY);
+        setResult(claimed);
+        return;
+      }
+      if (!parsed) return;
       if (!token) throw new Error('Log in to claim this card');
       const claimed = await claimCard(parsed.id + '.' + parsed.signature, token);
       setResult(claimed);
@@ -42,6 +142,7 @@ export const CardClaimPage: React.FC = () => {
 
   const role = result?.card?.role;
   const serial = result?.card?.serial;
+  const genuineLaterTap = result?.result === 'owner_tap' || result?.result === 'other_owner_tap';
 
   return (
     <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24 }}>
@@ -50,17 +151,21 @@ export const CardClaimPage: React.FC = () => {
           nfc card
         </p>
         <h1 className="display" style={{ fontSize: 34, margin: '8px 0 12px' }}>
-          {result ? (role === 'host' ? 'host card' : 'player card') : 'claim this card'}
+          {result ? (genuineLaterTap ? 'genuine card' : role === 'host' ? 'host card' : 'player card') : ntagTap ? 'tap to claim' : 'claim this card'}
         </h1>
 
-        {!parsed && !devPreview && (
-          <p role="alert" style={{ color: 'var(--coral)' }}>This card link is not valid. Use the URL printed on the card.</p>
+        {!canClaim && (
+          <p role="alert" style={{ color: 'var(--coral)' }}>
+            {ntagTap ? 'Tap your card again to get a fresh link.' : 'This card link is not valid.'}
+          </p>
         )}
 
-        {(parsed || devPreview) && !result && (
+        {canClaim && !result && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
-              One claim per card. Player cards add starter credits to your account. Credits stay in the game: no transfer, no cash-out.
+              {ntagTap
+                ? 'This tap is checked on the server. One claim per card. Player cards add starter credits. Credits stay in the game: no transfer, no cash-out.'
+                : 'One claim per card. Player cards add starter credits to your account. Credits stay in the game: no transfer, no cash-out.'}
             </p>
             {error && (
               <p role="alert" style={{ color: 'var(--coral)', marginTop: 14 }}>{error}</p>
@@ -82,7 +187,18 @@ export const CardClaimPage: React.FC = () => {
           </>
         )}
 
-        {result?.ok && role === 'host' && (
+        {result?.ok && genuineLaterTap && (
+          <>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
+              Genuine first-edition card {serial}. {result.result === 'other_owner_tap' ? 'You can join a room as a guest. The claim stays with the owner.' : 'This card is already on your account.'}
+            </p>
+            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate(role === 'host' ? '/create' : '/join')}>
+              {role === 'host' ? 'start a room' : 'join a room'}
+            </button>
+          </>
+        )}
+
+        {result?.ok && !genuineLaterTap && role === 'host' && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
               Card {serial} is yours. Start a free-play room. The room name is filled in.
@@ -98,7 +214,7 @@ export const CardClaimPage: React.FC = () => {
           </>
         )}
 
-        {result?.ok && role === 'player' && (
+        {result?.ok && !genuineLaterTap && role === 'player' && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
               {result.alreadyClaimed

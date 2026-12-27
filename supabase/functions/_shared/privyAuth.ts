@@ -80,7 +80,7 @@ export async function verifyPrivyAccessToken(
   const ok = await crypto.subtle.verify(
     { name: 'ECDSA', hash: 'SHA-256' },
     key,
-    b64urlToBytes(s),
+    new Uint8Array(b64urlToBytes(s)),
     new TextEncoder().encode(`${h}.${p}`),
   );
   if (!ok) throw new Error('invalid privy signature');

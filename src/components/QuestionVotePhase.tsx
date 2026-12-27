@@ -1,16 +1,18 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
+import { remainingSeconds } from '../lib/sharedRound';
 
 interface Props {
   hotSeatPlayerName: string;
   onTimerEnd: () => void;
+  phaseDeadlineAt?: string | null;
 }
 
-export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerEnd }) => {
+export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerEnd, phaseDeadlineAt }) => {
   const { gameState, voteForQuestion } = useGame();
   const { publicKey } = usePrivyWallet();
-  const [timeLeft, setTimeLeft] = useState(15);
+  const [timeLeft, setTimeLeft] = useState(() => remainingSeconds(phaseDeadlineAt, 15));
   const [votedId,  setVotedId]  = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
 
@@ -18,15 +20,18 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
   const alreadyVoted = votedId !== null || !!(gameState?.questionVotes?.[myWallet]);
 
   useEffect(() => {
-    if (timeLeft <= 0) {
-      if (!revealed) {
-        setRevealed(true);
-        setTimeout(onTimerEnd, 2000);
-      }
-      return;
+    const sync = () => setTimeLeft(remainingSeconds(phaseDeadlineAt, 15));
+    sync();
+    const id = setInterval(sync, 250);
+    return () => clearInterval(id);
+  }, [phaseDeadlineAt]);
+
+  useEffect(() => {
+    if (timeLeft <= 0 && !revealed) {
+      setRevealed(true);
+      const t = setTimeout(onTimerEnd, 2000);
+      return () => clearTimeout(t);
     }
-    const t = setTimeout(() => setTimeLeft(s => s - 1), 1000);
-    return () => clearTimeout(t);
   }, [timeLeft, revealed, onTimerEnd]);
 
   const vote = useCallback(async (id: string) => {

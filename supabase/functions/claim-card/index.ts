@@ -1,7 +1,9 @@
 // Claim one NFC card for the signed-in Privy user.
-// Deploy only after supabase/migrations/20261015_cards_and_credits.sql.
-// Secrets: CARD_SIGNING_SECRET, PRIVY_APP_ID, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY.
-// ALLOWED_ORIGINS (optional) locks browser CORS. Never '*'.
+// Static HMAC links stay on the original path. NTAG 424 DNA taps send picc+cmac.
+// Deploy after supabase/migrations/20261015_cards_and_credits.sql and
+// supabase/migrations/20261227_ntag424_cards.sql.
+// Secrets: CARD_SIGNING_SECRET, PRIVY_APP_ID, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY,
+// NTAG424_SDM_META_KEY, NTAG424_MASTER_KEY_1.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient, SupabaseClient } from 'npm:@supabase/supabase-js@2';
@@ -12,8 +14,14 @@ import {
   verifyCardSignature,
   decideClaim,
   STARTER_CREDITS,
+  MAX_CARDS_PER_USER,
   CardRole,
 } from '../_shared/cards.ts';
+import {
+  diversifyKey,
+  parseHexKey,
+  verifySun,
+} from '../_shared/ntag424.ts';
 
 const USER_LIMIT = 8;
 const IP_LIMIT = 30;
@@ -64,6 +72,14 @@ async function ensureGrant(supabase: SupabaseClient, userId: string, cardId: str
   }
 }
 
+async function claimedCount(supabase: SupabaseClient, userId: string): Promise<number> {
+  const { count } = await supabase
+    .from('cards')
+    .select('id', { count: 'exact', head: true })
+    .eq('claimed_by', userId);
+  return count ?? 0;
+}
+
 serve(async (req) => {
   const cors = corsHeadersForRequest(req);
   const respond = (body: unknown, status = 200) => jsonResponse(body, status, cors);
@@ -73,25 +89,34 @@ serve(async (req) => {
   try {
     const secret = Deno.env.get('CARD_SIGNING_SECRET') ?? '';
     const appId = Deno.env.get('PRIVY_APP_ID') ?? '';
-    if (!secret || !appId) return respond({ error: 'card claim is not configured' }, 503);
-
-    const privyToken = req.headers.get('x-privy-token') ?? '';
-    if (!privyToken) return respond({ error: 'log in to claim this card' }, 401);
-
-    let userId: string;
-    try {
-      userId = (await verifyPrivyAccessToken(privyToken, appId)).userId;
-    } catch (e) {
-      return respond({ error: `auth failed: ${(e as Error).message}` }, 401);
-    }
+    const body = (await req.json().catch(() => ({}))) as {
+      cardToken?: string;
+      picc?: string;
+      cmac?: string;
+    };
+    const isNtag = Boolean(body.picc || body.cmac);
 
     const supabase = createClient(
       Deno.env.get('SUPABASE_URL')!,
       Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
     );
 
+    let userId: string | null = null;
+    const privyToken = req.headers.get('x-privy-token') ?? '';
+    if (privyToken) {
+      if (!appId) return respond({ error: 'card claim is not configured' }, 503);
+      try {
+        userId = (await verifyPrivyAccessToken(privyToken, appId)).userId;
+      } catch (e) {
+        return respond({ error: `auth failed: ${(e as Error).message}` }, 401);
+      }
+    } else if (!isNtag) {
+      return respond({ error: 'log in to claim this card' }, 401);
+    }
+
     const minuteBucket = Math.floor(Date.now() / 60000);
-    const userCount = await bumpRate(supabase, `user:${userId}`, minuteBucket);
+    const rateKey = userId ? `user:${userId}` : `ip:${clientIp(req)}`;
+    const userCount = await bumpRate(supabase, rateKey, minuteBucket);
     const ipCount = await bumpRate(supabase, `ip:${clientIp(req)}`, minuteBucket);
     if (userCount === null || ipCount === null) {
       return respond({ error: 'card claim storage is not ready' }, 503);
@@ -100,7 +125,59 @@ serve(async (req) => {
       return respond({ error: 'too many claim attempts — try again in a minute' }, 429);
     }
 
-    const body = (await req.json().catch(() => ({}))) as { cardToken?: string };
+    if (isNtag) {
+      const metaKey = parseHexKey(Deno.env.get('NTAG424_SDM_META_KEY'));
+      const master1 = parseHexKey(Deno.env.get('NTAG424_MASTER_KEY_1'));
+      if (!metaKey || !master1) return respond({ error: 'card claim is not configured' }, 503);
+
+      const verified = verifySun({
+        piccHex: body.picc ?? '',
+        cmacHex: body.cmac ?? '',
+        metaKey,
+        fileReadKeyForUid: (uid) => diversifyKey(master1, uid, 1),
+      });
+      if (!verified.ok) return respond({ error: 'this tap could not be verified' }, 400);
+
+      const { data, error } = await supabase.rpc('apply_ntag424_tap', {
+        p_uid_hex: verified.uidHex,
+        p_counter: verified.counter,
+        p_user_id: userId,
+      });
+      if (error) return respond({ error: 'card claim storage is not ready' }, 503);
+      const row = Array.isArray(data) ? data[0] : data;
+      const result = row?.result as string | undefined;
+      if (!result || result === 'unknown' || result === 'blocked') {
+        return respond({ error: 'this tap could not be verified' }, 400);
+      }
+      if (result === 'stale') {
+        return respond({ error: 'Tap your card again to get a fresh link', result }, 409);
+      }
+      if (result === 'cap') {
+        return respond({ error: 'this account already claimed the maximum number of cards', result }, 409);
+      }
+      if (result === 'claimable' && !userId) {
+        return respond({
+          ok: true,
+          result,
+          card: { id: row.card_id, serial: row.serial, role: row.role },
+        });
+      }
+      if (!userId) return respond({ error: 'log in to claim this card' }, 401);
+
+      const balance = await balanceFor(supabase, userId);
+      return respond({
+        ok: true,
+        result,
+        alreadyClaimed: result === 'owner_tap',
+        granted: row.granted ?? 0,
+        balance,
+        card: { id: row.card_id, serial: row.serial, role: row.role },
+      });
+    }
+
+    if (!secret || !appId) return respond({ error: 'card claim is not configured' }, 503);
+    if (!userId) return respond({ error: 'log in to claim this card' }, 401);
+
     const parsed = parseCardToken(body.cardToken ?? '');
     if (!parsed) return respond({ error: 'this card link is not valid' }, 400);
 
@@ -127,9 +204,12 @@ serve(async (req) => {
 
     let granted = 0;
     if (decision.action === 'grant') {
+      if ((await claimedCount(supabase, userId)) >= MAX_CARDS_PER_USER) {
+        return respond({ error: 'this account already claimed the maximum number of cards' }, 409);
+      }
       const { data: updated, error: updateErr } = await supabase
         .from('cards')
-        .update({ claimed_by: userId, claimed_at: new Date().toISOString() })
+        .update({ claimed_by: userId, claimed_at: new Date().toISOString(), status: 'claimed' })
         .eq('id', row.id)
         .is('claimed_at', null)
         .select('id, role')
@@ -151,7 +231,6 @@ serve(async (req) => {
         await ensureGrant(supabase, userId, row.id, granted);
       }
     } else if (row.role === 'player') {
-      // Replay after a crash between the claim update and the ledger insert.
       const { count } = await supabase
         .from('credits_ledger')
         .select('id', { count: 'exact', head: true })

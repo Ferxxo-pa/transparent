@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { supabase } from '../lib/supabase';
 import { Blobs, BackButton } from '../components';
+import { errorMessage } from '../lib/errors';
 
 export const WaitlistPage: React.FC = () => {
   const navigate = useNavigate();
@@ -24,8 +25,8 @@ export const WaitlistPage: React.FC = () => {
         .upsert({ email: email.trim().toLowerCase(), name: name.trim() || null }, { onConflict: 'email', ignoreDuplicates: true });
       if (err) throw err;
       setDone(true);
-    } catch (e: any) {
-      setError(e?.message ?? 'something went wrong — try again');
+    } catch (e) {
+      setError(errorMessage(e, 'something went wrong — try again'));
     } finally {
       setLoading(false);
     }
