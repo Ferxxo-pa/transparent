@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { remainingSeconds } from '../lib/sharedRound';
+import { StandingsCard } from './GameChrome';
 interface Props {
   phase: 'storyteller-prep' | 'storyteller-telling' | 'storyteller-voting' | 'storyteller-reveal';
   prompt: string;
@@ -415,23 +416,12 @@ export const StorytellerPhase: React.FC<Props> = ({
           {correctVoters}/{totalVoters} guessed correctly
         </p>
         {players.length > 0 && (
-          <div className="glass" style={{ padding: '14px 16px', borderRadius: 22, width: '100%' }}>
-            <p className="mono" style={{ fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
-              standings
-            </p>
-            {players.map((p, i) => {
-              const delta = scoreDeltas?.[p.id] ?? 0;
-              return (
-                <div key={p.id} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 12, alignItems: 'center', minHeight: 44, borderBottom: i === players.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.08)' }}>
-                  <span style={{ fontSize: 15, fontWeight: 600, color: '#fff' }}>
-                    {(p.name || `p${i + 1}`).toLowerCase()}{p.id === myWallet ? ' · you' : ''}
-                  </span>
-                  <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)' }}>{scores?.[p.id]?.points ?? 0} pts</span>
-                  <span className="mono" style={{ minWidth: 32, textAlign: 'right', fontSize: 12, fontWeight: 700, color: delta > 0 ? '#5BE584' : 'rgba(255,255,255,0.35)' }}>+{delta}</span>
-                </div>
-              );
-            })}
-          </div>
+          <StandingsCard
+            players={players.map((p) => ({ id: p.id, name: p.name || 'player', balance: 0 }))}
+            scores={Object.fromEntries(players.map((p) => [p.id, { transparent: 0, fake: 0, rounds: 0, points: scores?.[p.id]?.points ?? 0 }]))}
+            deltas={scoreDeltas}
+            myWallet={myWallet}
+          />
         )}
 
         {/* Stake results */}

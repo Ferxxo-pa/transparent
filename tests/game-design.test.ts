@@ -20,6 +20,7 @@ import {
   markRoundScored,
   modeIntro,
   resumePath,
+  showModeCue,
   hostIsPlaying,
   isFinaleRound,
   pickEscalatedQuestionIndex,
@@ -256,4 +257,8 @@ test('mode intro is a single unobtrusive rule cue', () => {
   assert.match(modeIntro('classic'), /answer out loud/);
   assert.match(modeIntro('exposer'), /write the question/);
   assert.match(modeIntro('storyteller'), /truth or bluff/);
+  assert.equal(showModeCue({ round: 0, questionMode: 'classic', mode: 'classic' }), true);
+  assert.equal(showModeCue({ round: 1, questionMode: 'classic', mode: 'classic', previousMode: 'classic' }), false);
+  assert.equal(showModeCue({ round: 1, questionMode: 'free-for-all', mode: 'exposer', previousMode: 'classic' }), true);
+  assert.equal(showModeCue({ round: 2, questionMode: 'free-for-all', mode: 'exposer', previousMode: 'exposer' }), false);
 });

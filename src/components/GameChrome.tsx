@@ -36,20 +36,20 @@ export const StandingsCard: React.FC<{
   myWallet?: string;
   title?: string;
 }> = ({ players, scores, deltas, myWallet, title = 'standings' }) => (
-  <div className="glass" style={{ width: '100%', padding: '14px 16px', borderRadius: 22 }}>
+  <div className="glass" style={{ width: '100%', padding: '14px 16px', borderRadius: 22, textAlign: 'left' }}>
     <p className="mono" style={{ fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
       {title}
     </p>
     <div style={{ display: 'flex', flexDirection: 'column' }}>
       {players.map((p, i) => {
         const points = scores?.[p.id]?.points ?? 0;
-        const delta = deltas?.[p.id];
+        const delta = deltas?.[p.id] ?? 0;
         return (
           <div
             key={p.id}
             style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr auto auto',
+              display: 'flex',
+              justifyContent: 'space-between',
               alignItems: 'center',
               gap: 12,
               minHeight: 44,
@@ -57,36 +57,63 @@ export const StandingsCard: React.FC<{
               borderBottom: i === players.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.08)',
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              {p.id === myWallet && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--pink)', flexShrink: 0 }} />}
-              <span style={{ fontSize: 15, fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {(p.name || `p${i + 1}`).toLowerCase()}
-              </span>
-            </div>
-            <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', fontVariantNumeric: 'tabular-nums' }}>
-              {points} pts
+            <span style={{ fontSize: 15, fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>
+              {(p.name || `p${i + 1}`).toLowerCase()}{p.id === myWallet ? ' · you' : ''}
             </span>
-            {deltas ? (
-              <span
-                className="mono"
-                style={{
-                  minWidth: 32,
-                  textAlign: 'right',
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: (delta ?? 0) > 0 ? '#5BE584' : 'rgba(255,255,255,0.35)',
-                  fontVariantNumeric: 'tabular-nums',
-                }}
-              >
-                +{delta ?? 0}
+            <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+              <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', fontVariantNumeric: 'tabular-nums' }}>
+                {points} pts
               </span>
-            ) : <span />}
+              {deltas && (
+                <span
+                  className="mono"
+                  style={{
+                    minWidth: 32,
+                    textAlign: 'center',
+                    fontSize: 12,
+                    fontWeight: 700,
+                    color: delta > 0 ? '#5BE584' : 'rgba(255,255,255,0.45)',
+                    background: delta > 0 ? 'rgba(91,229,132,0.12)' : 'rgba(255,255,255,0.06)',
+                    borderRadius: 999,
+                    padding: '2px 8px',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  +{delta}
+                </span>
+              )}
+            </span>
           </div>
         );
       })}
     </div>
   </div>
 );
+
+export const ScoresDrawer: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  players: Player[];
+  scores?: Record<string, PlayerScore>;
+  myWallet?: string;
+}> = ({ open, onClose, players, scores, myWallet }) => {
+  if (!open) return null;
+  return (
+    <div
+      role="dialog"
+      aria-label="Scores"
+      onClick={onClose}
+      style={{ position: 'fixed', inset: 0, zIndex: 80, background: 'rgba(0,0,0,0.55)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', padding: 16 }}
+    >
+      <div onClick={(event) => event.stopPropagation()} style={{ width: '100%', maxWidth: 420, background: '#121212', borderRadius: 24, padding: 8 }}>
+        <StandingsCard players={players} scores={scores} myWallet={myWallet} />
+        <button type="button" className="btn btn-ghost" onClick={onClose} style={{ width: '100%', marginTop: 10, height: 44, borderRadius: 100 }}>
+          close
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export const ActionDock: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [armed, setArmed] = React.useState(false);

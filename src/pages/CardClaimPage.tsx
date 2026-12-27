@@ -164,23 +164,10 @@ const CardClaimInner: React.FC<{
           </p>
         )}
 
-        {activeRoom.length >= 6 && (
-          <button
-            type="button"
-            className="btn btn-degen"
-            style={{ width: '100%', marginBottom: 16 }}
-            onClick={() => navigate(`/join/${activeRoom}`)}
-          >
-            join active room
-          </button>
-        )}
-
         {canClaim && !result && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
-              {ntagTap
-                ? 'This tap is checked on the server. One claim per card. Player cards add starter credits. Credits stay in the game: no transfer, no cash-out.'
-                : 'One claim per card. Player cards add starter credits to your account. Credits stay in the game: no transfer, no cash-out.'}
+              100 starter credits · in-game only, one claim per card.
             </p>
             {error && (
               <p role="alert" style={{ color: 'var(--coral)', marginTop: 14 }}>{error}</p>
@@ -194,6 +181,16 @@ const CardClaimInner: React.FC<{
             >
               {working ? 'claiming…' : authenticated || devPreview ? 'claim card' : 'log in to claim'}
             </button>
+            {activeRoom.length >= 6 && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ width: '100%', marginTop: 10, height: 48, borderRadius: 100 }}
+                onClick={() => navigate(`/join/${activeRoom}`)}
+              >
+                join active room
+              </button>
+            )}
             {authenticated && (
               <button type="button" onClick={() => logout()} className="mono" style={{ marginTop: 12, background: 'none', border: 'none', color: 'var(--ink-faint)', cursor: 'pointer' }}>
                 use a different email
@@ -205,10 +202,10 @@ const CardClaimInner: React.FC<{
         {result?.ok && genuineLaterTap && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
-              Genuine first-edition card {serial}. {result.result === 'other_owner_tap' ? 'You can join a room as a guest. The claim stays with the owner.' : 'This card is already on your account.'}
+              This card is already claimed.
             </p>
-            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate(role === 'host' ? '/create' : '/join')}>
-              {role === 'host' ? 'start a room' : 'join a room'}
+            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate(activeRoom.length >= 6 ? `/join/${activeRoom}` : role === 'host' ? '/create' : '/join')}>
+              {activeRoom.length >= 6 ? 'join active room' : role === 'host' ? 'start a room' : 'join a room'}
             </button>
           </>
         )}

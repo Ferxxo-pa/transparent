@@ -146,7 +146,9 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
     ffaBag: (game.ffa_bag as GameState['ffaBag']) ?? prev.ffaBag,
     usedStorytellerPrompts: game.used_storyteller_prompts ?? prev.usedStorytellerPrompts,
     digDeeper: (game.dig_deeper as GameState['digDeeper']) ?? prev.digDeeper,
-    winningQuestionAuthor: game.winning_question_author ?? prev.winningQuestionAuthor,
+    winningQuestionAuthor: roundChanged
+      ? (game.winning_question_author ?? null)
+      : (game.winning_question_author ?? prev.winningQuestionAuthor),
     lastRoundDeltas: (game.last_round_deltas as Record<string, number> | null) ?? prev.lastRoundDeltas,
     playerCredits: (game.player_credits as Record<string, number> | null) ?? prev.playerCredits,
     scoredRounds: game.scored_rounds ?? prev.scoredRounds,

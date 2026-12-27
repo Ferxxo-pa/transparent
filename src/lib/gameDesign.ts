@@ -354,6 +354,16 @@ export function modeIntro(mode: string | null | undefined): string {
   return 'answer out loud. the table decides if it is real.';
 }
 
+export function showModeCue(opts: {
+  round: number;
+  questionMode: string | null | undefined;
+  mode: string | null | undefined;
+  previousMode?: string | null;
+}): boolean {
+  if (opts.round <= 0) return true;
+  return opts.questionMode === 'free-for-all' && !!opts.previousMode && opts.previousMode !== opts.mode;
+}
+
 export function playerEligibleThisRound(
   player: { id: string; joinedRound?: number },
   currentRound: number,

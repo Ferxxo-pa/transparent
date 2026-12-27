@@ -14,8 +14,8 @@ import { StorytellerPhase } from '../components/StorytellerPhase';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
 import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
-import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, modeIntro, resolvedRoundCount } from '../lib/gameDesign';
-import { ActionDock, PillChip, SecondaryButton, StandingsCard } from '../components/GameChrome';
+import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, modeIntro, resolvedRoundCount, showModeCue } from '../lib/gameDesign';
+import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../components/GameChrome';
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
@@ -30,6 +30,8 @@ export const GamePlayPage: React.FC = () => {
   const [autoAdvanced, setAutoAdvanced] = useState<number | null>(null);
   const [showRaise, setShowRaise] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
+  const [showScores, setShowScores] = useState(false);
+  const cueHold = useRef<{ round: number; show: boolean; mode: string } | null>(null);
   const isDev = isDevMode();
 
   useEffect(() => {
@@ -222,6 +224,15 @@ export const GamePlayPage: React.FC = () => {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
         <PillChip tone="gold">{round} / {total}</PillChip>
         <PillChip>{credits} cr</PillChip>
+        <button
+          type="button"
+          aria-label="Scores"
+          onClick={() => setShowScores(true)}
+          className="mono"
+          style={{ height: 28, padding: '0 10px', borderRadius: 999, border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(255,255,255,0.05)', color: 'rgba(255,255,255,0.72)', fontSize: 11, cursor: 'pointer' }}
+        >
+          scores
+        </button>
         {finale && <PillChip tone="acid">2x finale</PillChip>}
         {gameState.questionMode === 'free-for-all' && gameState.currentRoundMode && (
           <PillChip tone="pink">{gameState.currentRoundMode}</PillChip>
@@ -231,11 +242,26 @@ export const GamePlayPage: React.FC = () => {
     </div>
   );
 
-  const ModeCue = () => (
-    <p className="mono" style={{ width: '100%', textAlign: 'center', fontSize: 12, color: 'rgba(255,255,255,0.5)', margin: '-8px 0 12px' }}>
-      {modeIntro(gameState.currentRoundMode ?? gameState.questionMode)}
+  const modeNow = gameState.currentRoundMode ?? gameState.questionMode;
+  const roundNow = gameState.currentRound ?? 0;
+  if (!cueHold.current || cueHold.current.round !== roundNow) {
+    cueHold.current = {
+      round: roundNow,
+      mode: modeNow,
+      show: showModeCue({
+        round: roundNow,
+        questionMode: gameState.questionMode,
+        mode: modeNow,
+        previousMode: cueHold.current?.mode ?? null,
+      }),
+    };
+  }
+
+  const ModeCue = () => cueHold.current?.show ? (
+    <p className="mono" style={{ width: '100%', textAlign: 'center', fontSize: 12, color: 'rgba(255,255,255,0.45)', margin: '-8px 0 12px' }}>
+      {modeIntro(modeNow)}
     </p>
-  );
+  ) : null;
 
   // ── Subject card ────────────────────────────────────────────
   const SubjectCard = () => (
@@ -361,11 +387,12 @@ export const GamePlayPage: React.FC = () => {
     </div>
   );
 
-  const Scores = () => (
-    <StandingsCard
+  const ScoreSheet = () => (
+    <ScoresDrawer
+      open={showScores}
+      onClose={() => setShowScores(false)}
       players={gameState.players}
       scores={gameState.scores}
-      deltas={phase === 'storyteller-reveal' ? gameState.lastRoundDeltas : undefined}
       myWallet={myWallet}
     />
   );
@@ -407,8 +434,8 @@ export const GamePlayPage: React.FC = () => {
               myWallet={myWallet}
             />
           </div>
-          {phase !== 'storyteller-reveal' && <Scores />}
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -443,8 +470,8 @@ export const GamePlayPage: React.FC = () => {
               </p>
             </div>
           )}
-          <Scores />
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -476,8 +503,8 @@ export const GamePlayPage: React.FC = () => {
             isHotSeatPlayer={isHotSeat}
             onTimerEnd={handleVoteEnd}
           />
-          <Scores />
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -512,8 +539,8 @@ export const GamePlayPage: React.FC = () => {
               <p style={{ color: 'var(--ink-soft)', fontSize: 13, marginTop: 6 }}>{gameState.submittedQuestions?.length ?? 0}/{writerCount} submitted</p>
             </div>
           )}
-          <Scores />
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -534,8 +561,8 @@ export const GamePlayPage: React.FC = () => {
             credits={credits}
             onHighlight={(id) => boostQuestion(id)}
           />
-          <Scores />
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -555,13 +582,13 @@ export const GamePlayPage: React.FC = () => {
               listen to {(player?.name || '').toLowerCase()}'s answer…
             </p>
           )}
-          <Scores />
           {(isHotSeat || isHost) && (
             <ActionDock>
               <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
             </ActionDock>
           )}
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -580,7 +607,6 @@ export const GamePlayPage: React.FC = () => {
               listen to {(player?.name || '').toLowerCase()}'s answer…
             </p>
           )}
-          <Scores />
           {(isHotSeat || isHost) && (
             <ActionDock>
               <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
@@ -592,6 +618,7 @@ export const GamePlayPage: React.FC = () => {
             </ActionDock>
           )}
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -606,17 +633,15 @@ export const GamePlayPage: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
           <SubjectCard />
           <QuestionCard question={gameState.currentQuestion || gameState.storytellerPrompt || ''} />
-          <div className="glass glass-strong" style={{ textAlign: 'center', padding: '24px 18px', borderRadius: 28 }}>
-            <p className="display" style={{ fontSize: 20 }}>grill them</p>
-            <p style={{ color: 'var(--ink-soft)', fontSize: 13, marginTop: 6 }}>ask out loud. voting opens when the table is ready.</p>
-            <p className="mono" style={{ marginTop: 12, color: 'var(--acid)' }}>{seconds}s</p>
-            {gameState.digDeeper?.callout && (
-              <p style={{ marginTop: 12, color: 'var(--pink)', fontWeight: 700 }}>
-                {gameState.digDeeper.callout.name} played Dig Deeper! Ask one sharp follow-up.
-              </p>
-            )}
+          <div className="glass" style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 16px', borderRadius: 999 }}>
+            <span className="mono" style={{ fontSize: 12, letterSpacing: '0.12em', textTransform: 'uppercase', color: '#fff' }}>grill them</span>
+            <span className="mono" style={{ fontSize: 13, color: 'var(--acid)' }}>{seconds}s</span>
           </div>
-          <Scores />
+          {gameState.digDeeper?.callout && (
+            <p style={{ color: 'var(--pink)', fontWeight: 700, fontSize: 13 }}>
+              {gameState.digDeeper.callout.name} played Dig Deeper. Ask one follow-up.
+            </p>
+          )}
           <ActionDock>
             {gameState.players.some(p => p.id === myWallet) && (
               <SecondaryButton onClick={() => playDigDeeper()}>
@@ -630,6 +655,7 @@ export const GamePlayPage: React.FC = () => {
             )}
           </ActionDock>
         </div>
+        <ScoreSheet />
       </div>
     );
   }
@@ -650,7 +676,7 @@ export const GamePlayPage: React.FC = () => {
         {/* Pot + Raise row */}
         {staked && !isHost && !isHotSeat && <PotRow />}
 
-        {gameState.winningQuestionAuthor && isExposer && (
+        {gameState.winningQuestionAuthor && isExposer && gameState.currentQuestion && (
           <p className="mono" style={{ textAlign: 'center', color: 'var(--pink)', fontSize: 12 }}>
             question by {(gameState.players.find(p => p.id === gameState.winningQuestionAuthor)?.name || 'a player').toLowerCase()} · +1 / +10 credits
           </p>
@@ -676,8 +702,6 @@ export const GamePlayPage: React.FC = () => {
             </div>
 
             {isHotSeat && hostPlays && <HotSeatWaiting />}
-
-            <Scores />
 
             <ActionDock>
               <motion.button
@@ -709,7 +733,7 @@ export const GamePlayPage: React.FC = () => {
           <VoteButtons />
         )}
 
-        {!(isHost && (!hostPlays || isHotSeat)) && <Scores />}
+        <ScoreSheet />
         {isHost && hostPlays && !isHotSeat && (
           <ActionDock>
             <button className="btn-degen" onClick={() => lockVotes()} disabled={!canLockVotes(votesIn, remainingSeconds(gameState.phaseDeadlineAt, 1) <= 0)} style={{ width: '100%' }}>
