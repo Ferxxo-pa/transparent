@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import React, { useState, useEffect, useRef } from 'react';
+import { motion } from 'framer-motion';
 import { remainingSeconds } from '../lib/sharedRound';
 interface Props {
   phase: 'storyteller-prep' | 'storyteller-telling' | 'storyteller-voting' | 'storyteller-reveal';
@@ -19,11 +19,13 @@ interface Props {
   onStakeVote: (vote: 'transparent' | 'fake', stake: number) => void;
   onAdvance: () => void;
   phaseDeadlineAt?: string | null;
+  spice?: 'mild' | 'spicy';
+  scoreDeltas?: Record<string, number>;
+  onLockVotes?: () => void;
+  canLock?: boolean;
 }
 
 const STORYTELLER_TIME_LIMIT = 60; // seconds
-const TIME_EXTENSION = 15; // seconds per purchase
-const EXTENSION_COST = 0.01; // SOL
 
 /** highlight a middle phrase in pink italic-serif */
 const renderPrompt = (text: string) => {
@@ -77,7 +79,7 @@ const CountdownRing = ({ seconds, total }: { seconds: number; total: number }) =
 export const StorytellerPhase: React.FC<Props> = ({
   phase, prompt, isHotSeat, isHost, playerName, storytellerChoice,
   votes, voteCount, voterCount, myVote, buyInAmount, stakeVotes,
-  onChoose, onStakeVote, onAdvance, phaseDeadlineAt,
+  onChoose, onStakeVote, onAdvance, phaseDeadlineAt, spice = 'mild', scoreDeltas, onLockVotes, canLock,
 }) => {
   const [doneTelling, setDoneTelling] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -86,8 +88,6 @@ export const StorytellerPhase: React.FC<Props> = ({
   // Timer state
   const [timeLeft, setTimeLeft] = useState(STORYTELLER_TIME_LIMIT);
   const [totalTime, setTotalTime] = useState(STORYTELLER_TIME_LIMIT);
-  const [extensions, setExtensions] = useState<string[]>([]); // who bought time
-  const [showTimeBought, setShowTimeBought] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const hasAutoAdvanced = useRef(false);
 
@@ -112,21 +112,12 @@ export const StorytellerPhase: React.FC<Props> = ({
     }
   }, [timeLeft, phase, doneTelling, onAdvance]);
 
-  const buyMoreTime = useCallback(() => {
-    setTimeLeft(prev => prev + TIME_EXTENSION);
-    setTotalTime(prev => prev + TIME_EXTENSION);
-    setExtensions(prev => [...prev, 'you']);
-    setShowTimeBought('you');
-    setTimeout(() => setShowTimeBought(null), 2000);
-  }, []);
-
   // Reset timer when phase changes away from telling
   useEffect(() => {
     if (phase !== 'storyteller-telling') {
       setTimeLeft(STORYTELLER_TIME_LIMIT);
       setTotalTime(STORYTELLER_TIME_LIMIT);
       setDoneTelling(false);
-      setExtensions([]);
       hasAutoAdvanced.current = false;
     }
   }, [phase]);
@@ -147,7 +138,7 @@ export const StorytellerPhase: React.FC<Props> = ({
           <div className="glass glass-strong" style={{ padding: 28, borderRadius: 28, textAlign: 'center', width: '100%' }}>
             <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginBottom: 16 }}>
               <span className="sticker sticker-pink">prompt</span>
-              <span className="sticker sticker-tangerine" style={{ transform: 'rotate(2deg)' }}>spicy</span>
+              <span className="sticker sticker-tangerine" style={{ transform: 'rotate(2deg)' }}>{spice === 'spicy' ? 'spicy' : 'mild'}</span>
             </div>
             <p className="display" style={{ fontSize: 30, lineHeight: 1.3 }}>
               {renderPrompt(prompt)}
@@ -199,6 +190,13 @@ export const StorytellerPhase: React.FC<Props> = ({
               <span style={{ fontSize: 14, fontWeight: 800 }}>bluff</span>
             </motion.button>
           </div>
+
+          {phaseDeadlineAt && (
+            <p className="mono" style={{ fontSize: 12, color: 'var(--acid)' }}>
+              {remainingSeconds(phaseDeadlineAt, 20)}s to choose
+            </p>
+          )}
+          <button className="btn-degen" onClick={() => onChoose('truth')} style={{ width: '100%' }}>ready now</button>
 
           {/* footer */}
           <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textAlign: 'center' }}>
@@ -259,50 +257,6 @@ export const StorytellerPhase: React.FC<Props> = ({
           }}>
             {storytellerChoice === 'truth' ? '😇 you chose: truth' : '🤥 you chose: bluff'}
           </span>
-        )}
-
-        {/* Buy more time button — only for listeners (not hot seat, not host) */}
-        {buyInAmount > 0 && !isHotSeat && !doneTelling && (
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={buyMoreTime}
-            className="glass-flat"
-            style={{
-              width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center',
-              gap: 10, padding: '12px 16px', cursor: 'pointer',
-              border: '1px dashed rgba(196,255,60,0.3)',
-            }}
-          >
-            <span style={{ fontSize: 16 }}>⏳</span>
-            <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: 'var(--acid)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
-              +{TIME_EXTENSION}s more time
-            </span>
-            <span className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)' }}>
-              {EXTENSION_COST} SOL
-            </span>
-          </motion.button>
-        )}
-
-        {/* Time bought toast */}
-        <AnimatePresence>
-          {showTimeBought && (
-            <motion.div
-              initial={{ opacity: 0, y: 10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="chip"
-              style={{ background: 'rgba(196,255,60,0.12)', color: 'var(--acid)', borderColor: 'rgba(196,255,60,0.3)' }}
-            >
-              +{TIME_EXTENSION}s added
-            </motion.div>
-          )}
-        </AnimatePresence>
-
-        {/* Extensions log */}
-        {extensions.length > 0 && (
-          <p className="mono" style={{ fontSize: 9, color: 'var(--ink-faint)' }}>
-            {extensions.length} time extension{extensions.length > 1 ? 's' : ''} bought
-          </p>
         )}
 
         {/* done button for hot seat player or host */}
@@ -413,14 +367,14 @@ export const StorytellerPhase: React.FC<Props> = ({
           </div>
         )}
 
-        {isHost && voteCount >= voterCount && (
+        {isHost && (canLock || voteCount >= 1) && (
           <motion.button
             whileTap={{ scale: 0.95 }}
-            onClick={onAdvance}
+            onClick={onLockVotes ?? onAdvance}
             className="btn-degen"
             style={{ padding: '14px 32px', marginTop: 12, width: '100%' }}
           >
-            reveal answer
+            {voteCount >= voterCount ? 'reveal answer' : 'lock votes & continue'}
           </motion.button>
         )}
       </motion.div>
@@ -457,6 +411,19 @@ export const StorytellerPhase: React.FC<Props> = ({
         <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>
           {correctVoters}/{totalVoters} guessed correctly
         </p>
+        {scoreDeltas && Object.keys(scoreDeltas).length > 0 && (
+          <div className="glass" style={{ padding: '12px 16px', borderRadius: 16, width: '100%' }}>
+            <p className="mono" style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
+              round scores
+            </p>
+            {Object.entries(scoreDeltas).map(([wallet, delta]) => (
+              <div key={wallet} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}>
+                <span style={{ fontSize: 12, color: 'var(--ink-soft)' }}>{wallet.slice(0, 4)}...{wallet.slice(-4)}</span>
+                <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: delta > 0 ? '#5BE584' : 'var(--ink-faint)' }}>+{delta}</span>
+              </div>
+            ))}
+          </div>
+        )}
 
         {/* Stake results */}
         {buyInAmount > 0 && stakeVotes && Object.keys(stakeVotes).length > 0 && (

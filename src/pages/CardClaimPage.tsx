@@ -6,6 +6,7 @@ import { parseCardToken } from '../../supabase/functions/_shared/cards';
 import { isE2EAuth, readE2ESession } from '../lib/e2eAuth';
 
 const TAP_KEY = 'transparent_ntag_tap';
+const ROOM_KEY = 'transparent_active_room';
 const TAP_TTL_MS = 5 * 60 * 1000;
 
 interface StoredTap {
@@ -86,16 +87,19 @@ const CardClaimInner: React.FC<{
 
   const queryPicc = searchParams.get('picc') ?? '';
   const queryCmac = searchParams.get('cmac') ?? '';
+  const queryRoom = (searchParams.get('room') ?? '').replace(/[^0-9]/g, '');
   const ntagTap = Boolean(queryPicc || queryCmac || (!cardToken && readStoredTap()));
+  const activeRoom = queryRoom || (typeof sessionStorage !== 'undefined' ? (sessionStorage.getItem(ROOM_KEY) ?? '') : '');
 
   useEffect(() => {
-    if (!queryPicc && !queryCmac) return;
+    if (queryRoom) sessionStorage.setItem(ROOM_KEY, queryRoom);
+    if (!queryPicc && !queryCmac && !queryRoom) return;
     if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
       const stored: StoredTap = { picc: queryPicc.toUpperCase(), cmac: queryCmac.toUpperCase(), savedAt: Date.now() };
       sessionStorage.setItem(TAP_KEY, JSON.stringify(stored));
     }
     window.history.replaceState({}, '', '/c');
-  }, [queryPicc, queryCmac]);
+  }, [queryPicc, queryCmac, queryRoom]);
 
   const tap = useMemo(() => {
     if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
@@ -158,6 +162,17 @@ const CardClaimInner: React.FC<{
           <p role="alert" style={{ color: 'var(--coral)' }}>
             {ntagTap ? 'Tap your card again to get a fresh link.' : 'This card link is not valid.'}
           </p>
+        )}
+
+        {activeRoom.length >= 6 && (
+          <button
+            type="button"
+            className="btn btn-degen"
+            style={{ width: '100%', marginBottom: 16 }}
+            onClick={() => navigate(`/join/${activeRoom}`)}
+          >
+            join active room
+          </button>
         )}
 
         {canClaim && !result && (

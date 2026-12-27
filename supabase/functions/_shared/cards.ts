@@ -45,7 +45,7 @@ export function randomCardId(): string {
 async function hmacKey(secret: string): Promise<CryptoKey> {
   return crypto.subtle.importKey(
     'raw',
-    new TextEncoder().encode(secret),
+    new Uint8Array(new TextEncoder().encode(secret)),
     { name: 'HMAC', hash: 'SHA-256' },
     false,
     ['sign'],
@@ -57,7 +57,7 @@ export async function signCard(card: CardIdentity, secret: string): Promise<stri
   const sig = await crypto.subtle.sign(
     'HMAC',
     key,
-    new TextEncoder().encode(cardSigningPayload(card)),
+    new Uint8Array(new TextEncoder().encode(cardSigningPayload(card))),
   );
   return bytesToBase64Url(new Uint8Array(sig));
 }

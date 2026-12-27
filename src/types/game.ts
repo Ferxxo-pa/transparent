@@ -43,7 +43,7 @@ export function calculateSplitPayouts(
   // Calculate what each player keeps and build penalty pool
   for (const wallet of wallets) {
     const s = scores[wallet];
-    const timesVotedFake = s.fake; // number of rounds majority voted them fake
+    const timesVotedFake = typeof s.fakeRounds === 'number' ? s.fakeRounds : s.fake; // fake rounds, not individual votes
     const deduction = Math.min(timesVotedFake * penaltyPerRound, buyIn); // can't lose more than buy-in
     keeps[wallet] = buyIn - deduction;
     penaltyPool += deduction;
@@ -75,6 +75,7 @@ export type GamePhase =
   | 'exposer-bidding'       // Exposer: players bid SOL to boost their question
   | 'picking-question'
   | 'answering'
+  | 'cross-exam'            // Table grills the speaker before voting
   | 'voting-honesty'
   | 'storyteller-prep'      // Hot-seat player sees prompt + chooses truth/fake
   | 'storyteller-telling'   // Hot-seat player tells their story to the group
@@ -92,6 +93,11 @@ export interface PlayerScore {
   transparent: number;
   fake: number;
   rounds: number;
+  /** Ranking points for the current mode mix */
+  points?: number;
+  /** Rounds where the table majority called this player fake */
+  fakeRounds?: number;
+  skipped?: boolean;
 }
 
 export interface GameState {
@@ -117,8 +123,22 @@ export interface GameState {
   spice?: 'mild' | 'spicy';
   /** Payout mode */
   payoutMode: PayoutMode;
-  /** Number of questions/rounds (0 = one per player) */
+  /** Number of questions/rounds (0 = auto 1x around the table, -2 = auto 2x) */
   numQuestions: number;
+  /** Host is on the player roster and plays from their phone */
+  hostPlays?: boolean;
+  /** Remaining shuffled free-for-all modes */
+  ffaBag?: Array<'classic' | 'exposer' | 'storyteller'>;
+  usedStorytellerPrompts?: string[];
+  digDeeper?: {
+    used?: string[];
+    extra?: Record<string, number>;
+    callout?: { wallet: string; name: string } | null;
+  };
+  winningQuestionAuthor?: string | null;
+  lastRoundDeltas?: Record<string, number>;
+  playerCredits?: Record<string, number>;
+  roundsMode?: 'auto' | 'auto2' | 'fixed';
   /** Custom questions (for custom mode, set by host at creation) */
   customQuestions?: string[];
   /** Track used question indices to prevent repeats */

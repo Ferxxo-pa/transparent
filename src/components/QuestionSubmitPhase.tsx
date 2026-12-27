@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useGame } from '../contexts/GameContext';
 import { remainingSeconds } from '../lib/sharedRound';
+import { eligibleWriterCount } from '../lib/gameDesign';
 
 interface Props {
   hotSeatPlayerName: string;
@@ -12,7 +13,7 @@ export const QuestionSubmitPhase: React.FC<Props> = ({ hotSeatPlayerName, onTime
   const { gameState, submitQuestion } = useGame();
   const [question,  setQuestion]  = useState('');
   const [submitted, setSubmitted] = useState(false);
-  const [timeLeft,  setTimeLeft]  = useState(() => remainingSeconds(phaseDeadlineAt, 30));
+  const [timeLeft,  setTimeLeft]  = useState(() => remainingSeconds(phaseDeadlineAt, 45));
 
   const handleSubmit = useCallback(async () => {
     if (!question.trim() || submitted) return;
@@ -35,7 +36,7 @@ export const QuestionSubmitPhase: React.FC<Props> = ({ hotSeatPlayerName, onTime
   }, [timeLeft, submitted, question, handleSubmit, onTimerEnd]);
 
   const submittedCount = gameState?.submittedQuestions?.length ?? 0;
-  const total = Math.max((gameState?.players.length ?? 1) - 1, 1);
+  const total = Math.max(eligibleWriterCount(gameState?.players ?? [], gameState?.currentPlayerInHotSeat), 1);
 
   if (submitted) {
     return (

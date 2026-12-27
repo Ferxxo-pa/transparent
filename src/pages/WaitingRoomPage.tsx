@@ -370,6 +370,17 @@ export const WaitingRoomPage: React.FC = () => {
       <div style={{ width: '100%', paddingTop: 16, paddingBottom: 8 }}>
         {isHost ? (
           <>
+            {gameState.hostPlays !== false && !meReady && (
+              <motion.button
+                className="btn btn-degen"
+                onClick={handleReadyUp}
+                disabled={readying}
+                whileTap={{ scale: 0.96 }}
+                style={{ textTransform: 'lowercase', marginBottom: 10 }}
+              >
+                {readying ? 'readying up...' : 'ready up ✓'}
+              </motion.button>
+            )}
             <motion.button
               className="btn btn-degen"
               onClick={async () => { await startGame(); navigate('/game'); }}

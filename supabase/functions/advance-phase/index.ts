@@ -37,6 +37,14 @@ const UPDATABLE_COLUMNS = new Set([
   'classic_sub_mode',
   'scores',
   'stake_votes',
+  'host_plays',
+  'ffa_bag',
+  'used_storyteller_prompts',
+  'dig_deeper',
+  'winning_question_author',
+  'last_round_deltas',
+  'player_credits',
+  'rounds_mode',
 ]);
 
 const STORYTELLER_PHASES = new Set([
@@ -44,6 +52,7 @@ const STORYTELLER_PHASES = new Set([
   'storyteller-telling',
   'storyteller-voting',
   'storyteller-reveal',
+  'cross-exam',
 ]);
 
 interface RequestBody {
@@ -119,7 +128,7 @@ serve(async (req) => {
         [...touched].every((k) =>
           k === 'game_phase' || k === 'current_question_text' || k === 'phase_deadline_at'
         ) &&
-        (updates.game_phase === 'voting-honesty' || updates.game_phase === 'voting-question' || updates.game_phase === 'answering');
+        (updates.game_phase === 'voting-honesty' || updates.game_phase === 'voting-question' || updates.game_phase === 'answering' || updates.game_phase === 'cross-exam');
 
       const isHotSeatSkip =
         isHotSeat &&

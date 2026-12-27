@@ -39,8 +39,16 @@ export interface GameRow {
   phase_deadline_at?: string | null;
   used_question_indices?: number[] | null;
   hot_seat_history?: Record<string, string> | null;
-  scores?: Record<string, { transparent: number; fake: number; rounds: number }> | null;
+  scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number; fakeRounds?: number; skipped?: boolean }> | null;
   stake_votes?: Record<string, { vote: 'transparent' | 'fake'; stake: number }> | null;
+  host_plays?: boolean | null;
+  ffa_bag?: string[] | null;
+  used_storyteller_prompts?: string[] | null;
+  dig_deeper?: Record<string, unknown> | null;
+  winning_question_author?: string | null;
+  last_round_deltas?: Record<string, number> | null;
+  player_credits?: Record<string, number> | null;
+  rounds_mode?: string | null;
   created_at: string;
 }
 
@@ -112,6 +120,8 @@ export async function createGameInDB(data: {
   game_pda?: string | null;
   spice?: 'mild' | 'spicy';
   classic_sub_mode?: 'all-or-nothing' | 'chip-away' | null;
+  host_plays?: boolean;
+  rounds_mode?: string | null;
 }): Promise<GameRow> {
   const insertOnce = async (includeSpice: boolean) => {
     const dbData: Record<string, unknown> = { ...data };
@@ -318,10 +328,36 @@ export async function putStorytellerSecret(
   if (error) throw error;
 }
 
+const SESSION_PREFIX = 'transparent_player_session_';
+
+export function savePlayerSession(gameId: string, token: string) {
+  try { sessionStorage.setItem(`${SESSION_PREFIX}${gameId}`, token); } catch { /* ignore */ }
+}
+
+export function readPlayerSession(gameId: string): string | null {
+  try { return sessionStorage.getItem(`${SESSION_PREFIX}${gameId}`); } catch { return null; }
+}
+
+export function newPlayerSessionToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function issuePlayerSession(gameId: string, wallet: string, token: string): Promise<void> {
+  const { error } = await supabase.rpc('issue_player_session', {
+    p_game_id: gameId,
+    p_wallet: wallet,
+    p_token: token,
+  });
+  if (error) throw error;
+}
+
 export async function getStorytellerChoice(gameId: string, wallet: string): Promise<'truth' | 'fake' | null> {
   const { data, error } = await supabase.rpc('get_storyteller_choice', {
     p_game_id: gameId,
     p_wallet: wallet,
+    p_token: readPlayerSession(gameId),
   });
   if (error || (data !== 'truth' && data !== 'fake')) return null;
   return data;

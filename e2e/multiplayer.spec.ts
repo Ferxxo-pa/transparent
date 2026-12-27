@@ -53,6 +53,42 @@ async function joinAndReady(page: Page) {
   await ready.click();
 }
 
+async function hostReady(page: Page) {
+  const ready = page.getByRole('button', { name: /ready up/i });
+  if (await ready.isVisible().catch(() => false)) await ready.click();
+}
+
+async function clickIfVisible(page: Page, name: RegExp) {
+  const btn = page.getByRole('button', { name }).first();
+  if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
+    await btn.click();
+    return true;
+  }
+  return false;
+}
+
+async function finishAnswerAndGrill(pages: Page[]) {
+  await expect.poll(async () => {
+    for (const page of pages) {
+      if (await page.getByRole('button', { name: /done answering/i }).first().isVisible().catch(() => false)) return true;
+      if (await page.getByRole('button', { name: /end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
+    }
+    return false;
+  }, { timeout: 20_000 }).toBeTruthy();
+  for (const page of pages) {
+    if (await clickIfVisible(page, /done answering/i)) break;
+  }
+  await expect.poll(async () => {
+    for (const page of pages) {
+      if (await page.getByRole('button', { name: /end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
+    }
+    return false;
+  }, { timeout: 15_000 }).toBeTruthy();
+  for (const page of pages) {
+    if (await clickIfVisible(page, /end grilling|ready to vote/i)) break;
+  }
+}
+
 async function startGame(host: Page, players: Page[]) {
   const start = host.getByRole('button', { name: /send it/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
@@ -88,25 +124,28 @@ test('classic multiplayer free-play reaches game over', async ({ browser }) => {
   const digits = code.replace('-', '');
   const p1 = await openPlayer(browser, 'alex', `/join/${digits}`);
   const p2 = await openPlayer(browser, 'jordan', `/join/${digits}`);
+  await hostReady(host.page);
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
 
   for (let round = 0; round < 3; round++) {
     await expect(host.page.getByText(/in the hot seat/i)).toBeVisible({ timeout: 15_000 });
+    await finishAnswerAndGrill([host.page, p1.page, p2.page]);
     await expect.poll(async () => {
+      await voteIfPossible(host.page);
       await voteIfPossible(p1.page);
       await voteIfPossible(p2.page);
-      const voted = await host.page.getByRole('button', { name: /next round/i }).isEnabled().catch(() => false);
-      const over = await host.page.getByText(/most transparent|ranked by honesty/i).first().isVisible().catch(() => false);
+      const voted = await host.page.getByRole('button', { name: /next round|lock votes/i }).isEnabled().catch(() => false);
+      const over = await host.page.getByText(/most transparent|ranked by honesty|pts/i).first().isVisible().catch(() => false);
       return voted || over;
     }, { timeout: 15_000 }).toBeTruthy();
-    const next = host.page.getByRole('button', { name: /next round/i });
+    const next = host.page.getByRole('button', { name: /next round|lock votes/i });
     if (await next.isEnabled().catch(() => false)) await next.click();
     await host.page.waitForTimeout(800);
   }
 
-  await expect(host.page.getByText(/most transparent|ranked by honesty/i).first()).toBeVisible({ timeout: 30_000 });
+  await expect(host.page.getByText(/most transparent|ranked by honesty|pts/i).first()).toBeVisible({ timeout: 30_000 });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
 });
@@ -117,11 +156,13 @@ test('exposer multiplayer submits, votes, and finishes a round', async ({ browse
   const digits = code.replace('-', '');
   const p1 = await openPlayer(browser, 'alex', `/join/${digits}`);
   const p2 = await openPlayer(browser, 'jordan', `/join/${digits}`);
+  await hostReady(host.page);
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
 
-  for (const player of [p1.page, p2.page]) {
+  await expect(host.page.locator('textarea')).toHaveCount(0);
+  for (const player of [host.page, p1.page, p2.page]) {
     const box = player.locator('textarea');
     if (await box.isVisible().catch(() => false)) {
       await box.fill(`wildest lie ${Math.random()}`);
@@ -134,23 +175,15 @@ test('exposer multiplayer submits, votes, and finishes a round', async ({ browse
     const b = await p2.page.locator('button').filter({ hasText: /wildest lie/i }).count();
     return a + b;
   }, { timeout: 15_000 }).toBeGreaterThan(0);
-  for (const player of [p1.page, p2.page]) {
+  for (const player of [host.page, p1.page, p2.page]) {
     const option = player.locator('button').filter({ hasText: /wildest lie/i }).first();
     if (await option.isVisible().catch(() => false) && await option.isEnabled().catch(() => false)) {
       await option.click();
     }
   }
 
-  await expect.poll(async () => {
-    const a = await p1.page.getByRole('button', { name: /done answering/i }).isVisible().catch(() => false);
-    const b = await p2.page.getByRole('button', { name: /done answering/i }).isVisible().catch(() => false);
-    return a || b;
-  }, { timeout: 15_000 }).toBeTruthy();
-  if (await p1.page.getByRole('button', { name: /done answering/i }).isVisible().catch(() => false)) {
-    await p1.page.getByRole('button', { name: /done answering/i }).click();
-  } else {
-    await p2.page.getByRole('button', { name: /done answering/i }).click();
-  }
+  await finishAnswerAndGrill([host.page, p1.page, p2.page]);
+  await voteIfPossible(host.page);
   await voteIfPossible(p1.page);
   await voteIfPossible(p2.page);
   await expect(host.page.locator('body')).toContainText(/wildest lie|hot seat|round/i);
@@ -164,22 +197,33 @@ test('storyteller multiplayer hides choice until reveal', async ({ browser }) =>
   const digits = code.replace('-', '');
   const p1 = await openPlayer(browser, 'alex', `/join/${digits}`);
   const p2 = await openPlayer(browser, 'jordan', `/join/${digits}`);
+  await hostReady(host.page);
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
 
   await expect.poll(async () => {
-    const a = await p1.page.getByRole('button', { name: /truth/i }).isVisible().catch(() => false);
-    const b = await p2.page.getByRole('button', { name: /truth/i }).isVisible().catch(() => false);
-    return a || b;
+    const pages = [host.page, p1.page, p2.page];
+    for (const page of pages) {
+      if (await page.getByRole('button', { name: /truth/i }).isVisible().catch(() => false)) return true;
+    }
+    return false;
   }, { timeout: 15_000 }).toBeTruthy();
-  const chooser = (await p1.page.getByRole('button', { name: /truth/i }).isVisible()) ? p1.page : p2.page;
-  const other = chooser === p1.page ? p2.page : p1.page;
+  const pages = [host.page, p1.page, p2.page];
+  let chooser = p1.page;
+  for (const page of pages) {
+    if (await page.getByRole('button', { name: /truth/i }).isVisible().catch(() => false)) chooser = page;
+  }
+  const others = pages.filter((page) => page !== chooser);
   await chooser.getByRole('button', { name: /truth/i }).click();
-  await expect(other.getByText(/you chose/i)).toHaveCount(0);
+  for (const other of others) await expect(other.getByText(/you chose/i)).toHaveCount(0);
   await chooser.getByRole('button', { name: /done telling/i }).click();
-  await other.getByRole('button', { name: /real/i }).click();
-  const reveal = host.page.getByRole('button', { name: /reveal/i });
+  await finishAnswerAndGrill(pages);
+  for (const other of others) {
+    const real = other.getByRole('button', { name: /real/i });
+    if (await real.isVisible().catch(() => false)) await real.click();
+  }
+  const reveal = host.page.getByRole('button', { name: /reveal|lock votes/i });
   await expect(reveal).toBeVisible({ timeout: 15_000 });
   await reveal.click();
   await expect(host.page.getByText(/it was the truth|they faked it/i)).toBeVisible({ timeout: 20_000 });
@@ -193,6 +237,7 @@ test('free-for-all starts with a shared round mode', async ({ browser }) => {
   const digits = code.replace('-', '');
   const p1 = await openPlayer(browser, 'alex', `/join/${digits}`);
   const p2 = await openPlayer(browser, 'jordan', `/join/${digits}`);
+  await hostReady(host.page);
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);

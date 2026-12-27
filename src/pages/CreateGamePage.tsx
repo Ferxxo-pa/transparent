@@ -44,7 +44,9 @@ export const CreateGamePage: React.FC = () => {
   const [spice, setSpice]             = useState<SpiceSetting>('mild');
   const [buyInRaw, setBuyInRaw]        = useState('0');
   const [activePreset, setActivePreset] = useState('0');
-  const [rounds, setRounds]            = useState(5);
+  const [rounds, setRounds]            = useState(0);
+  const [roundsMode, setRoundsMode]    = useState<'auto' | 'auto2' | 'fixed'>('auto');
+  const [hostPlays, setHostPlays]      = useState(true);
   const [playForSol, setPlayForSol]   = useState(false);
   const isDev = isDevMode();
 
@@ -67,9 +69,10 @@ export const CreateGamePage: React.FC = () => {
       undefined,
       undefined,
       'split-pot' as PayoutMode,
-      rounds,
+      roundsMode === 'auto' ? 0 : roundsMode === 'auto2' ? -2 : rounds,
       mode === 'classic' ? (staked ? classicSub : 'all-or-nothing') : undefined,
       spice,
+      hostPlays,
     );
     if (ok) navigate('/waiting');
   };
@@ -123,13 +126,25 @@ export const CreateGamePage: React.FC = () => {
           })}
         </div>
 
+        {/* Host role */}
+        <p className="mono" style={label}>host</p>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
+          <button type="button" onClick={() => setHostPlays(true)} style={seg(hostPlays)}>host plays too</button>
+          <button type="button" onClick={() => setHostPlays(false)} style={seg(!hostPlays)}>screen-only host (tv mode)</button>
+        </div>
+
         {/* Rounds */}
         <p className="mono" style={label}>rounds</p>
-        <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+        <div style={{ display: 'flex', gap: 8, width: '100%', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => setRoundsMode('auto')} style={{ ...seg(roundsMode === 'auto'), minWidth: 88 }}>auto</button>
+          <button type="button" onClick={() => setRoundsMode('auto2')} style={{ ...seg(roundsMode === 'auto2'), minWidth: 88 }}>2x</button>
           {ROUND_PRESETS.map(n => (
-            <button key={n} onClick={() => setRounds(n)} style={seg(rounds === n)}>{n}</button>
+            <button key={n} onClick={() => { setRoundsMode('fixed'); setRounds(n); }} style={seg(roundsMode === 'fixed' && rounds === n)}>{n}</button>
           ))}
         </div>
+        <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 8 }}>
+          {roundsMode === 'auto' ? 'auto: everyone sits the hot seat once.' : roundsMode === 'auto2' ? 'auto 2x: everyone sits twice.' : `${rounds} rounds.`}
+        </p>
 
         {/* Spice */}
         <p className="mono" style={label}>spice</p>

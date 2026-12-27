@@ -14,10 +14,11 @@ import { StorytellerPhase } from '../components/StorytellerPhase';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
 import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
+import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleWriterCount, isFinaleRound, resolvedRoundCount } from '../lib/gameDesign';
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, castVote, advanceHotTakePhase, forceAdvanceRound, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame } = useGame();
+  const { gameState, castVote, advanceHotTakePhase, forceAdvanceRound, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame, endGrilling, lockVotes, playDigDeeper } = useGame();
   const { publicKey } = usePrivyWallet();
 
   const isTestMode = gameState?.roomCode === '000-000';
@@ -48,7 +49,15 @@ export const GamePlayPage: React.FC = () => {
     const phase = gameState.gamePhase;
 
     // Classic: auto-vote after question appears
-    if (phase === 'answering' && gameState.voteCount === 0) {
+    if (phase === 'answering') {
+      const t = setTimeout(() => { advanceHotTakePhase(); }, 1500);
+      return () => clearTimeout(t);
+    }
+    if (phase === 'cross-exam') {
+      const t = setTimeout(() => { endGrilling(); }, 1500);
+      return () => clearTimeout(t);
+    }
+    if (phase === 'voting-honesty' && gameState.voteCount === 0) {
       const t = setTimeout(() => { testAutoVote(); }, 2500);
       return () => clearTimeout(t);
     }
@@ -125,11 +134,9 @@ export const GamePlayPage: React.FC = () => {
         setAutoAdvanced(currentRound);
         // Route to the correct advance function based on current phase
         if (phase === 'storyteller-voting') {
-          storytellerAdvance(); // → storyteller-reveal
+          storytellerAdvance();
         } else if (phase === 'voting-honesty') {
-          advanceHotTakePhase(); // → next exposer round
-        } else {
-          forceAdvanceRound(); // classic → next round
+          advanceHotTakePhase();
         }
       }, 2000);
       return () => clearTimeout(t);
@@ -150,11 +157,15 @@ export const GamePlayPage: React.FC = () => {
       if (remainingSeconds(deadline) > 0) return;
       if (phase === 'submitting-questions' || phase === 'voting-question') advanceHotTakePhase();
       if (phase === 'storyteller-telling') storytellerAdvance();
+      if (phase === 'cross-exam') endGrilling();
+      if (phase === 'storyteller-prep' && isHotSeat) { /* hot seat chooses; host can wait */ }
+      if (phase === 'storyteller-reveal') storytellerAdvance();
+      if ((phase === 'voting-honesty' || phase === 'storyteller-voting') && (gameState.voteCount ?? 0) >= 1) lockVotes();
     };
     tick();
     const id = setInterval(tick, 500);
     return () => clearInterval(id);
-  }, [gameState?.phaseDeadlineAt, gameState?.gamePhase, gameState?.gameStatus, isHost, advanceHotTakePhase, storytellerAdvance]);
+  }, [gameState?.phaseDeadlineAt, gameState?.gamePhase, gameState?.gameStatus, gameState?.voteCount, isHost, isHotSeat, advanceHotTakePhase, storytellerAdvance, endGrilling, lockVotes]);
 
   if (!gameState) return null;
 
@@ -163,7 +174,18 @@ export const GamePlayPage: React.FC = () => {
   const isExposer  = gameState.questionMode === 'exposer' || (gameState.questionMode === 'free-for-all' && gameState.currentRoundMode === 'exposer');
   const phase      = gameState.gamePhase;
   const round      = (gameState.currentRound ?? 0) + 1;
-  const total      = gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length;
+  const total      = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+  const finale     = isFinaleRound(gameState.currentRound ?? 0, total);
+  const hostPlays  = gameState.hostPlays !== false;
+  const credits    = creditsOf(gameState.playerCredits, myWallet);
+  const canWrite   = canSubmitExposerQuestion({
+    wallet: myWallet,
+    hostWallet: gameState.hostWallet ?? '',
+    hostPlays: gameState.hostPlays,
+    hotSeatId: gameState.currentPlayerInHotSeat,
+    playerIds: gameState.players.map(p => p.id),
+  });
+  const writerCount = Math.max(eligibleWriterCount(gameState.players, gameState.currentPlayerInHotSeat), 1);
   const votesIn    = gameState.voteCount;
   const voterCount = Math.max(gameState.players.filter(p => p.id !== gameState.currentPlayerInHotSeat).length, 1);
   const myVote     = gameState.votes[myWallet];
@@ -187,9 +209,11 @@ export const GamePlayPage: React.FC = () => {
       )}
       <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
         <span className="mono" style={{ fontSize: 13, color: '#FFD600' }}>{round} / {total}</span>
+        {finale && <span className="chip" style={{ fontSize: 10, color: 'var(--acid)' }}>2x finale</span>}
         {gameState.questionMode === 'free-for-all' && gameState.currentRoundMode && (
           <span className="mono" style={{ fontSize: 13, color: 'var(--tangerine)' }}>{gameState.currentRoundMode}</span>
         )}
+        <span className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)' }}>{credits} cr</span>
         {staked && <WalletChip />}
       </div>
     </div>
@@ -345,8 +369,6 @@ export const GamePlayPage: React.FC = () => {
         <div style={{ display: 'flex', flexDirection: 'column' }}>
           {gameState.players.map((p, i) => {
             const s = scores[p.id];
-            const t = s ? s.transparent + s.fake : 0;
-            const pct = t > 0 ? Math.round((s.transparent / t) * 100) : null;
             return (
               <div key={p.id} style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
@@ -357,7 +379,7 @@ export const GamePlayPage: React.FC = () => {
                   <span style={{ fontSize: 15, fontWeight: 600, color: '#fff' }}>{(p.name || `p${i+1}`).toLowerCase()}</span>
                 </div>
                 <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>
-                  {s ? `${s.transparent}/${t}${pct !== null ? ` · ${pct}%` : ''}` : '—'}
+                  {s ? `${s.points ?? 0} pts` : '0 pts'}
                 </span>
               </div>
             );
@@ -378,6 +400,10 @@ export const GamePlayPage: React.FC = () => {
           <div style={{ flex: 1, width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'center' }}>
             <StorytellerPhase
               phase={phase as 'storyteller-prep' | 'storyteller-telling' | 'storyteller-voting' | 'storyteller-reveal'}
+              spice={gameState.spice === 'spicy' ? 'spicy' : 'mild'}
+              scoreDeltas={gameState.lastRoundDeltas}
+              onLockVotes={lockVotes}
+              canLock={canLockVotes(votesIn, remainingSeconds(gameState.phaseDeadlineAt, 1) <= 0)}
               prompt={gameState.storytellerPrompt || gameState.currentQuestion || ''}
               isHotSeat={isHotSeat}
               isHost={isHost}
@@ -485,13 +511,18 @@ export const GamePlayPage: React.FC = () => {
               <div style={{ marginTop: 18 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}>
                   <span className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textTransform: 'uppercase' }}>submitted</span>
-                  <span className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)' }}>{gameState.submittedQuestions?.length ?? 0}/{total - 1}</span>
+                  <span className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)' }}>{gameState.submittedQuestions?.length ?? 0}/{writerCount}</span>
                 </div>
-                <div className="progress"><div className="progress-bar" style={{ width: `${((gameState.submittedQuestions?.length ?? 0) / Math.max(total - 1, 1)) * 100}%` }} /></div>
+                <div className="progress"><div className="progress-bar" style={{ width: `${((gameState.submittedQuestions?.length ?? 0) / writerCount) * 100}%` }} /></div>
               </div>
             </div>
-          ) : (
+          ) : canWrite ? (
             <QuestionSubmitPhase hotSeatPlayerName={player?.name || 'Unknown'} onTimerEnd={advance} phaseDeadlineAt={gameState.phaseDeadlineAt} />
+          ) : (
+            <div className="glass glass-strong" style={{ textAlign: 'center', padding: '28px 18px', borderRadius: 28 }}>
+              <p className="display" style={{ fontSize: 17 }}>players are writing questions</p>
+              <p style={{ color: 'var(--ink-soft)', fontSize: 13, marginTop: 6 }}>{gameState.submittedQuestions?.length ?? 0}/{writerCount} submitted</p>
+            </div>
           )}
           <Scores />
         </div>
@@ -536,6 +567,83 @@ export const GamePlayPage: React.FC = () => {
     );
   }
 
+  if (phase === 'answering' && !isExposer) {
+    return (
+      <div className="page page--game fade-in">
+        <Blobs palette={blobPalette} />
+        <TopBar />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
+          <SubjectCard />
+          <QuestionCard question={gameState.currentQuestion} />
+          {isHotSeat ? (
+            <div className="glass glass-strong" style={{ textAlign: 'center', padding: '28px 22px', borderRadius: 28, width: '100%' }}>
+              <p className="display" style={{ fontSize: 18, marginBottom: 8, color: 'var(--ink-soft)' }}>
+                answer out loud.
+              </p>
+              <button className="btn-degen" onClick={advance} style={{ marginTop: 12, width: '100%' }}>done answering ✓</button>
+              {isClassicMode && (
+                <button
+                  onClick={skipQuestion}
+                  style={{
+                    marginTop: 10, width: '100%', padding: '12px 0', borderRadius: 16,
+                    background: 'rgba(255,92,92,0.10)', border: '1px solid rgba(255,92,92,0.28)',
+                    color: '#FF5C5C', fontSize: 13, fontWeight: 700, cursor: 'pointer',
+                    fontFamily: 'inherit',
+                  }}
+                >
+                  skip question · {staked ? (subMode === 'all-or-nothing' ? 'lose entire buy-in' : 'lose 15%') : FREE_SKIP_COPY}
+                </button>
+              )}
+            </div>
+          ) : (
+            <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11 }}>
+              listen to {(player?.name || '').toLowerCase()}'s answer…
+            </p>
+          )}
+          {isHost && !isHotSeat && (
+            <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
+          )}
+          <Scores />
+        </div>
+      </div>
+    );
+  }
+
+  if (phase === 'cross-exam') {
+    const seconds = remainingSeconds(gameState.phaseDeadlineAt, 35);
+    return (
+      <div className="page page--game fade-in">
+        <Blobs palette="vote" />
+        <TopBar />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
+          <SubjectCard />
+          <QuestionCard question={gameState.currentQuestion || gameState.storytellerPrompt || ''} />
+          <div className="glass glass-strong" style={{ textAlign: 'center', padding: '24px 18px', borderRadius: 28 }}>
+            <p className="display" style={{ fontSize: 20 }}>grill them</p>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 13, marginTop: 6 }}>ask out loud. voting opens when the table is ready.</p>
+            <p className="mono" style={{ marginTop: 12, color: 'var(--acid)' }}>{seconds}s</p>
+            {gameState.digDeeper?.callout && (
+              <p style={{ marginTop: 12, color: 'var(--pink)', fontWeight: 700 }}>
+                {gameState.digDeeper.callout.name} played Dig Deeper! Ask one sharp follow-up.
+              </p>
+            )}
+          </div>
+          {gameState.players.some(p => p.id === myWallet) && (
+            <button className="btn-degen" onClick={() => playDigDeeper()} style={{ width: '100%' }}>
+              dig deeper
+            </button>
+          )}
+          {(isHost || isHotSeat) && (
+            <button className="btn-degen" onClick={() => endGrilling()} style={{ width: '100%' }}>
+              ready to vote / end grilling
+            </button>
+          )}
+          <Scores />
+        </div>
+      </div>
+    );
+  }
+
   // ── Classic / Custom / Voting-honesty ─────────────────────
   return (
     <div className="page page--game fade-in">
@@ -551,8 +659,14 @@ export const GamePlayPage: React.FC = () => {
         {/* Pot + Raise row */}
         {staked && !isHost && !isHotSeat && <PotRow />}
 
+        {gameState.winningQuestionAuthor && isExposer && (
+          <p className="mono" style={{ textAlign: 'center', color: 'var(--pink)', fontSize: 12 }}>
+            question by {(gameState.players.find(p => p.id === gameState.winningQuestionAuthor)?.name || 'a player').toLowerCase()} · +1 / +10 credits
+          </p>
+        )}
+
         {/* === HOST VIEW === */}
-        {isHost ? (
+        {isHost && (!hostPlays || isHotSeat) ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {/* Vote results */}
             <div style={{ display: 'flex', justifyContent: 'center', gap: 48, padding: '8px 0' }}>
@@ -570,15 +684,17 @@ export const GamePlayPage: React.FC = () => {
               </div>
             </div>
 
+            {isHotSeat && hostPlays && <HotSeatWaiting />}
+
             {/* Host controls: one primary action */}
             <motion.button
               className="btn-degen"
-              onClick={() => { setAutoAdvanced(gameState.currentRound ?? 0); forceAdvanceRound(); }}
-              disabled={!allVotesIn && !isDev}
-              whileTap={{ scale: allVotesIn ? 0.96 : 1 }}
-              style={{ width: '100%', height: 56, borderRadius: 28, ...(allVotesIn ? {} : { background: 'rgba(255,255,255,0.08)', color: 'rgba(255,255,255,0.55)', boxShadow: 'none', cursor: isDev ? 'pointer' : 'default' }) }}
+              onClick={() => { setAutoAdvanced(gameState.currentRound ?? 0); lockVotes(); }}
+              disabled={!canLockVotes(votesIn, remainingSeconds(gameState.phaseDeadlineAt, 1) <= 0) && !isDev}
+              whileTap={{ scale: 0.96 }}
+              style={{ width: '100%', height: 56, borderRadius: 28 }}
             >
-              {allVotesIn ? 'next round →' : `waiting · ${votesIn}/${voterCount} voted`}
+              {allVotesIn ? 'next round →' : 'lock votes & continue'}
             </motion.button>
 
             {/* Dev-only test controls (?dev=1) */}
@@ -599,7 +715,14 @@ export const GamePlayPage: React.FC = () => {
           <HotSeatWaiting />
         ) : (
           /* === VOTER VIEW === */
-          <VoteButtons />
+          <>
+            <VoteButtons />
+            {isHost && hostPlays && (
+              <button className="btn-degen" onClick={() => lockVotes()} disabled={!canLockVotes(votesIn, remainingSeconds(gameState.phaseDeadlineAt, 1) <= 0)} style={{ width: '100%' }}>
+                lock votes & continue
+              </button>
+            )}
+          </>
         )}
 
         {!isHost && <Scores />}

@@ -4,6 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
+import { gameOverLabel, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
 import { Blobs, BackButton, SolMark, usdEstimate, WalletChip } from '../components';
 import { isStakedRoom } from '../lib/ui';
 import { useSolPrice } from '../hooks/useSolPrice';
@@ -48,7 +49,7 @@ export const GameOverPage: React.FC = () => {
   const isHost = publicKey?.toBase58() === gameState?.hostWallet;
   const scores = gameState?.scores ?? {};
   const isSplitPot = gameState?.payoutMode === 'split-pot';
-  const totalRounds = gameState ? (gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length) : 0;
+  const totalRounds = gameState ? resolvedRoundCount(gameState.numQuestions, gameState.players.length) : 0;
   const hostWallet = gameState?.hostWallet ?? '';
 
   // Calculate split-pot payouts (host excluded — they're the pot holder, not a player)
@@ -72,12 +73,13 @@ export const GameOverPage: React.FC = () => {
     .map(p => {
       const s = scores[p.id];
       const t = s ? s.transparent + s.fake : 0;
-      const honesty = t > 0 ? s.transparent / t : 0;
+      const honesty = honestyPercent(s) / 100;
       const answered = s ? s.rounds > 0 : false;
       const payout = splitPayouts[p.id] ?? 0;
-      return { p, s, honesty, t, answered, payout };
+      const points = s?.points ?? 0;
+      return { p, s, honesty, t, answered, payout, points };
     })
-    .sort((a, b) => b.honesty - a.honesty);
+    .sort((a, b) => (b.points - a.points) || (b.honesty - a.honesty));
 
   const activeWinner = selected ?? ranked[0]?.p.id ?? null;
   const winnerPlayer = gameState.players.find(p => p.id === activeWinner);
@@ -179,14 +181,14 @@ export const GameOverPage: React.FC = () => {
             <p style={{ fontSize: 16, lineHeight: '24px', color: 'rgba(255,255,255,0.55)' }}>
               {staked
                 ? (isSplitPot ? `${gameState.currentPot.toFixed(2)} SOL split by honesty score.` : FLAVOR[Math.abs((winnerPlayer?.name ?? '').charCodeAt(0)) % FLAVOR.length])
-                : 'ranked by honesty score.'}
+                : 'ranked by points.'}
             </p>
             {staked && usdWinner && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 4 }}>≈ {usdWinner}</p>}
           </motion.div>
 
           {/* ── leaderboard ── */}
           <div style={{ display: 'flex', flexDirection: 'column' }}>
-            {ranked.map(({ p, s, honesty, payout }, i) => {
+            {ranked.map(({ p, s, payout }, i) => {
               const canSelect = isHost && !confirmed && !isSplitPot;
               const netGain = isSplitPot ? payout - gameState.buyInAmount : (p.id === activeWinner ? gameState.currentPot - gameState.buyInAmount : -gameState.buyInAmount);
               const isMe = p.id === myWallet;
@@ -213,7 +215,7 @@ export const GameOverPage: React.FC = () => {
                   <span className="mono" style={{ fontSize: 13, color: staked && netGain >= 0.001 ? 'var(--acid)' : 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap' }}>
                     {staked
                       ? `${netGain >= 0 ? '+' : ''}${netGain.toFixed(3)} SOL`
-                      : (s ? `${Math.round(honesty * 100)}%` : '—')}
+                      : gameOverLabel(s)}
                   </span>
                 </motion.div>
               );

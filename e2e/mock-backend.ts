@@ -30,6 +30,7 @@ const db = {
   cards: [] as Row[],
   credits_ledger: [] as Row[],
   storyteller_secrets: [] as Row[],
+  player_sessions: [] as Row[],
   card_claim_rate: new Map<string, number>(),
 };
 
@@ -178,12 +179,24 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     else db.storyteller_secrets.push({ game_id: body.p_game_id, round: body.p_round, choice: body.p_choice, hot_seat_wallet: body.p_wallet });
     return json(res, 200, null);
   }
+  if (name === 'issue_player_session') {
+    const existing = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.wallet === body.p_wallet);
+    if (existing) existing.token = body.p_token;
+    else db.player_sessions.push({ game_id: body.p_game_id, wallet: body.p_wallet, token: body.p_token });
+    return json(res, 200, null);
+  }
   if (name === 'get_storyteller_choice') {
     const game = db.games.find((g) => g.id === body.p_game_id);
     if (!game) return json(res, 200, null);
     const secret = db.storyteller_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
     if (!secret) return json(res, 200, null);
-    if (game.game_phase === 'storyteller-reveal' || body.p_wallet === game.current_hot_seat_player) {
+    if (game.game_phase === 'storyteller-reveal') {
+      return json(res, 200, secret.choice);
+    }
+    const token = typeof body.p_token === 'string' ? body.p_token : '';
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === token);
+    if (!session) return json(res, 200, null);
+    if (session.wallet === game.current_hot_seat_player && (!body.p_wallet || body.p_wallet === session.wallet)) {
       return json(res, 200, secret.choice);
     }
     return json(res, 200, null);
@@ -273,6 +286,14 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname.startsWith('/functions/v1/claim-card') && req.method === 'POST') {
     return handleClaim(req, res);
+  }
+  if (url.pathname.startsWith('/functions/v1/credits-balance') && req.method === 'POST') {
+    const token = String(req.headers['x-privy-token'] ?? '');
+    const userId = token.startsWith('e2e:') ? token.slice(4) : null;
+    const balance = userId
+      ? db.credits_ledger.filter((r) => r.user_id === userId).reduce((s, r) => s + Number(r.delta ?? 0), 0)
+      : 0;
+    return json(res, 200, { balance, transferable: false, cashOut: false });
   }
   if (url.pathname.startsWith('/functions/v1/')) {
     return json(res, 200, { ok: true });

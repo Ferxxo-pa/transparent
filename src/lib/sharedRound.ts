@@ -5,8 +5,26 @@ import type { GameRow, QuestionSubmissionRow, VoteRow } from './supabase';
 const E2E = typeof import.meta !== 'undefined' && (import.meta as { env?: { VITE_E2E_AUTH?: string } }).env?.VITE_E2E_AUTH === 'true';
 
 export const PHASE_SECONDS: Record<string, number> = E2E
-  ? { 'submitting-questions': 6, 'voting-question': 5, 'storyteller-telling': 6 }
-  : { 'submitting-questions': 30, 'voting-question': 15, 'storyteller-telling': 60 };
+  ? {
+      'submitting-questions': 6,
+      'voting-question': 5,
+      'storyteller-prep': 4,
+      'storyteller-telling': 6,
+      'storyteller-reveal': 2,
+      'cross-exam': 4,
+      'voting-honesty': 5,
+      'storyteller-voting': 5,
+    }
+  : {
+      'submitting-questions': 45,
+      'voting-question': 25,
+      'storyteller-prep': 20,
+      'storyteller-telling': 60,
+      'storyteller-reveal': 6,
+      'cross-exam': 35,
+      'voting-honesty': 25,
+      'storyteller-voting': 25,
+    };
 
 export function phaseDeadlineIso(phase?: string | null, extraSeconds = 0): string | null {
   const secs = phase ? PHASE_SECONDS[phase] : undefined;
@@ -124,6 +142,13 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
     hotSeatHistory: game.hot_seat_history ?? prev.hotSeatHistory,
     stakeVotes: (game.stake_votes as GameState['stakeVotes']) ?? prev.stakeVotes,
     scores: (game.scores as Record<string, PlayerScore> | null) ?? prev.scores,
+    hostPlays: game.host_plays ?? prev.hostPlays ?? true,
+    ffaBag: (game.ffa_bag as GameState['ffaBag']) ?? prev.ffaBag,
+    usedStorytellerPrompts: game.used_storyteller_prompts ?? prev.usedStorytellerPrompts,
+    digDeeper: (game.dig_deeper as GameState['digDeeper']) ?? prev.digDeeper,
+    winningQuestionAuthor: game.winning_question_author ?? prev.winningQuestionAuthor,
+    lastRoundDeltas: (game.last_round_deltas as Record<string, number> | null) ?? prev.lastRoundDeltas,
+    playerCredits: (game.player_credits as Record<string, number> | null) ?? prev.playerCredits,
     storytellerChoice: reveal
       ? (game.storyteller_choice ?? prev.storytellerChoice ?? null)
       : (prev.storytellerChoice ?? null),
@@ -139,7 +164,8 @@ export function nextHotSeatId(players: { id: string }[], currentId: string | nul
 }
 
 export function totalRoundsFor(numQuestions: number, playerCount: number): number {
-  return numQuestions > 0 ? numQuestions : playerCount;
+  if (numQuestions === -2) return Math.max(playerCount, 1) * 2;
+  return numQuestions > 0 ? numQuestions : Math.max(playerCount, 1);
 }
 
 export function historyWith(history: Record<string, string> | undefined, round: number, wallet: string | null): Record<string, string> {
