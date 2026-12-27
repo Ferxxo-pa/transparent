@@ -113,11 +113,32 @@ export function pickEscalatedQuestionIndex(
   return pickFrom[Math.floor(rng() * pickFrom.length)] ?? pool[0] ?? 0;
 }
 
-const MILD_STORYTELLER = new Set(STORYTELLER_PROMPTS.slice(0, 20));
+export const MILD_STORYTELLER_PROMPTS: readonly string[] = [
+  'Tell us about the most embarrassing thing that happened to you in public.',
+  "Tell us about a time you completely bombed at something you thought you'd be good at.",
+  'Tell us about the worst text you accidentally sent to the wrong person.',
+  "Tell us about a time you got caught doing something you shouldn't have been doing.",
+  'Tell us about your most embarrassing moment at a party.',
+  "Tell us about the craziest thing you've ever done on a dare.",
+  'Tell us about a time you broke a rule and almost got caught.',
+  "Tell us about the most random encounter you've had with a stranger.",
+  'Tell us about a time something unbelievable happened that nobody believed.',
+  'Tell us about your worst first date ever.',
+  'Tell us about the biggest lie you ever told that somehow worked out.',
+  'Tell us about a time you pretended to know something and got way in over your head.',
+  'Tell us about the most money you ever wasted on something stupid.',
+  'Tell us about a time you had to fake being an expert at something.',
+  'Tell us about a childhood memory that still makes you cringe.',
+  'Tell us about a time you got hopelessly lost and refused to ask for directions.',
+  'Tell us about the worst haircut or outfit you ever committed to in public.',
+  'Tell us about a time you laughed at the worst possible moment.',
+  'Tell us about a school or work fail that still makes you wince.',
+  'Tell us about a time you tried to impress someone and it backfired immediately.',
+];
 
 export function storytellerPromptPool(spice: SpiceSetting | undefined): string[] {
-  if (spice === 'spicy') return [...STORYTELLER_PROMPTS];
-  return STORYTELLER_PROMPTS.filter((prompt) => MILD_STORYTELLER.has(prompt));
+  if (spice === 'spicy') return [...STORYTELLER_PROMPTS, ...MILD_STORYTELLER_PROMPTS.filter((p) => !STORYTELLER_PROMPTS.includes(p))];
+  return [...MILD_STORYTELLER_PROMPTS];
 }
 
 export function pickStorytellerPrompt(
@@ -288,4 +309,84 @@ export function addCredits(
 
 export function creditsOf(credits: Record<string, number> | undefined, wallet: string): number {
   return credits?.[wallet] ?? STARTER_PLAY_CREDITS;
+}
+
+export function alreadyScoredRound(scoredRounds: number[] | null | undefined, round: number): boolean {
+  return (scoredRounds ?? []).includes(round);
+}
+
+export function markRoundScored(scoredRounds: number[] | null | undefined, round: number): number[] {
+  const next = [...(scoredRounds ?? [])];
+  if (!next.includes(round)) next.push(round);
+  return next;
+}
+
+export function canIssuePlayerSession(opts: {
+  existingToken?: string | null;
+  nextToken: string;
+  previousToken?: string | null;
+}): boolean {
+  if (!opts.nextToken || opts.nextToken.length < 16) return false;
+  if (!opts.existingToken) return true;
+  if (opts.existingToken === opts.nextToken) return true;
+  return Boolean(opts.previousToken && opts.previousToken === opts.existingToken);
+}
+
+export function applyHighlightSpend(
+  credits: Record<string, number> | undefined,
+  wallet: string,
+  cost = DIG_DEEPER_COST,
+): { ok: boolean; credits: Record<string, number> } {
+  if (creditsOf(credits, wallet) < cost) return { ok: false, credits: { ...(credits ?? {}) } };
+  return { ok: true, credits: addCredits(credits, wallet, -cost) };
+}
+
+export function displayNameFor(
+  players: { id: string; name?: string }[],
+  wallet: string,
+): string {
+  return players.find((p) => p.id === wallet)?.name?.trim() || 'player';
+}
+
+export function modeIntro(mode: string | null | undefined): string {
+  if (mode === 'exposer') return 'friends write the question. the table picks one.';
+  if (mode === 'storyteller') return 'truth or bluff. the table guesses.';
+  return 'answer out loud. the table decides if it is real.';
+}
+
+export function playerEligibleThisRound(
+  player: { id: string; joinedRound?: number },
+  currentRound: number,
+  hotSeatId: string | null | undefined,
+): boolean {
+  if (player.id === hotSeatId) return false;
+  return (player.joinedRound ?? 0) <= currentRound;
+}
+
+export function eligibleVoterCount(
+  players: { id: string; joinedRound?: number }[],
+  currentRound: number,
+  hotSeatId: string | null | undefined,
+): number {
+  return players.filter((p) => playerEligibleThisRound(p, currentRound, hotSeatId)).length;
+}
+
+export function resumePath(status: string | null | undefined): '/waiting' | '/game' | '/gameover' | null {
+  if (status === 'waiting') return '/waiting';
+  if (status === 'playing' || status === 'voting') return '/game';
+  if (status === 'gameover') return '/gameover';
+  return null;
+}
+
+export function lateJoinRound(status: string | null | undefined, currentRound: number): number {
+  if (status === 'playing' || status === 'voting') return currentRound + 1;
+  return 0;
+}
+
+export function gameOverHeadline(mode: string | undefined, winnerName: string): string {
+  const name = (winnerName || 'nobody').toLowerCase();
+  if (mode === 'storyteller') return `${name} is the master bluffer.`;
+  if (mode === 'exposer') return `${name} wins.`;
+  if (mode === 'free-for-all') return `${name} wins.`;
+  return `${name} is the most transparent.`;
 }

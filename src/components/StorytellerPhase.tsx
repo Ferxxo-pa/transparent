@@ -23,6 +23,9 @@ interface Props {
   scoreDeltas?: Record<string, number>;
   onLockVotes?: () => void;
   canLock?: boolean;
+  players?: { id: string; name?: string }[];
+  scores?: Record<string, { points?: number }>;
+  myWallet?: string;
 }
 
 const STORYTELLER_TIME_LIMIT = 60; // seconds
@@ -79,7 +82,7 @@ const CountdownRing = ({ seconds, total }: { seconds: number; total: number }) =
 export const StorytellerPhase: React.FC<Props> = ({
   phase, prompt, isHotSeat, isHost, playerName, storytellerChoice,
   votes, voteCount, voterCount, myVote, buyInAmount, stakeVotes,
-  onChoose, onStakeVote, onAdvance, phaseDeadlineAt, spice = 'mild', scoreDeltas, onLockVotes, canLock,
+  onChoose, onStakeVote, onAdvance, phaseDeadlineAt, spice = 'mild', scoreDeltas, onLockVotes, canLock, players = [], scores, myWallet,
 }) => {
   const [doneTelling, setDoneTelling] = useState(false);
   const [recording, setRecording] = useState(false);
@@ -411,17 +414,23 @@ export const StorytellerPhase: React.FC<Props> = ({
         <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>
           {correctVoters}/{totalVoters} guessed correctly
         </p>
-        {scoreDeltas && Object.keys(scoreDeltas).length > 0 && (
-          <div className="glass" style={{ padding: '12px 16px', borderRadius: 16, width: '100%' }}>
-            <p className="mono" style={{ fontSize: 9, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
-              round scores
+        {players.length > 0 && (
+          <div className="glass" style={{ padding: '14px 16px', borderRadius: 22, width: '100%' }}>
+            <p className="mono" style={{ fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
+              standings
             </p>
-            {Object.entries(scoreDeltas).map(([wallet, delta]) => (
-              <div key={wallet} style={{ display: 'flex', justifyContent: 'space-between', padding: '4px 0' }}>
-                <span style={{ fontSize: 12, color: 'var(--ink-soft)' }}>{wallet.slice(0, 4)}...{wallet.slice(-4)}</span>
-                <span className="mono" style={{ fontSize: 11, fontWeight: 700, color: delta > 0 ? '#5BE584' : 'var(--ink-faint)' }}>+{delta}</span>
-              </div>
-            ))}
+            {players.map((p, i) => {
+              const delta = scoreDeltas?.[p.id] ?? 0;
+              return (
+                <div key={p.id} style={{ display: 'grid', gridTemplateColumns: '1fr auto auto', gap: 12, alignItems: 'center', minHeight: 44, borderBottom: i === players.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.08)' }}>
+                  <span style={{ fontSize: 15, fontWeight: 600, color: '#fff' }}>
+                    {(p.name || `p${i + 1}`).toLowerCase()}{p.id === myWallet ? ' · you' : ''}
+                  </span>
+                  <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)' }}>{scores?.[p.id]?.points ?? 0} pts</span>
+                  <span className="mono" style={{ minWidth: 32, textAlign: 'right', fontSize: 12, fontWeight: 700, color: delta > 0 ? '#5BE584' : 'rgba(255,255,255,0.35)' }}>+{delta}</span>
+                </div>
+              );
+            })}
           </div>
         )}
 
@@ -463,6 +472,11 @@ export const StorytellerPhase: React.FC<Props> = ({
           </div>
         </div>
 
+        {phaseDeadlineAt && (
+          <p className="mono" style={{ fontSize: 12, color: 'var(--acid)' }}>
+            next round in {remainingSeconds(phaseDeadlineAt, 12)}s
+          </p>
+        )}
         {isHost && (
           <motion.button
             whileTap={{ scale: 0.95 }}

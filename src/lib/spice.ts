@@ -23,7 +23,6 @@ export const MILD_QUESTIONS: ReadonlySet<string> = new Set([
   "What's the most embarrassing thing in your camera roll right now?",
   "What's the most embarrassing thing you've cried about?",
   "What's the worst date you've ever been on and what made it so bad?",
-  "Have you ever stalked someone's social media so deep you accidentally liked an old photo?",
   "What's a hill you'll die on that everyone else thinks is insane?",
   "If you could read one person in this room's mind for a day who and what do you think you'd find?",
   "Who in this room would be the worst to be stuck on a deserted island with and why?",
@@ -34,14 +33,21 @@ export const MILD_QUESTIONS: ReadonlySet<string> = new Set([
   "What's the most humiliating rejection you've ever experienced? Public or private?",
   "Have you ever cried in public and couldn't stop? What caused it?",
   "Have you ever been caught in a lie that completely blew up in your face?",
-  "Have you ever accidentally liked a photo from YEARS deep in someone's page? Did they notice?",
-  "What's the worst first date you've ever been on? What made it so bad?",
   "Have you ever ghosted someone who genuinely cared about you? Do you regret it?",
   "What's something you've done that you'd literally pay money for people to forget?",
+  "What's a small lie you tell so often it barely feels like lying?",
+  "What's the most childish thing you still do when nobody is watching?",
+  "Who in this room would survive a zombie apocalypse the longest, and why?",
 ]);
 
+const MILD_BLOCK = /sex|hook\s*up|hooked up|body count|nude|naked|drunk|black(?:ed)? out|toilet|peed|shit|orgasm|porn|kink|one[- ]night/i;
+
+export function isFamilySafePrompt(prompt: string): boolean {
+  return !MILD_BLOCK.test(prompt);
+}
+
 export function isMildQuestion(question: string): boolean {
-  return MILD_QUESTIONS.has(question);
+  return MILD_QUESTIONS.has(question) && isFamilySafePrompt(question);
 }
 
 export function questionIndices(spice: SpiceSetting | undefined): number[] {

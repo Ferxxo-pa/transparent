@@ -7,9 +7,11 @@ interface Props {
   hotSeatPlayerName: string;
   onTimerEnd: () => void;
   phaseDeadlineAt?: string | null;
+  credits?: number;
+  onHighlight?: (questionId: string) => void;
 }
 
-export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerEnd, phaseDeadlineAt }) => {
+export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerEnd, phaseDeadlineAt, credits = 0, onHighlight }) => {
   const { gameState, voteForQuestion } = useGame();
   const { publicKey } = usePrivyWallet();
   const [timeLeft, setTimeLeft] = useState(() => remainingSeconds(phaseDeadlineAt, 15));
@@ -109,6 +111,17 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
         <p style={{ textAlign: 'center', fontSize: 13, color: 'var(--ink-faint)' }}>
           ✓ Vote cast — waiting for timer
         </p>
+      )}
+      {onHighlight && !revealed && questions.length > 0 && (
+        <button
+          type="button"
+          className="btn btn-ghost"
+          disabled={credits < 10}
+          onClick={() => onHighlight((votedId ?? gameState?.questionVotes?.[myWallet] ?? questions[0]?.id) as string)}
+          style={{ width: '100%', height: 48, borderRadius: 100, fontSize: 15 }}
+        >
+          highlight question · 10 cr
+        </button>
       )}
     </div>
   );

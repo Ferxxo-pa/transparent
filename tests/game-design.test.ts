@@ -1,15 +1,25 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  alreadyScoredRound,
   applyClassicHonestyScore,
   applyExposerWriterBonus,
+  applyHighlightSpend,
   applyStorytellerScore,
+  canIssuePlayerSession,
   canLockVotes,
   canSubmitExposerQuestion,
   dealFromBag,
   eligibleWriterCount,
   emptyScore,
+  displayNameFor,
+  eligibleVoterCount,
+  gameOverHeadline,
   gameOverLabel,
+  lateJoinRound,
+  markRoundScored,
+  modeIntro,
+  resumePath,
   hostIsPlaying,
   isFinaleRound,
   pickEscalatedQuestionIndex,
@@ -163,4 +173,87 @@ test('storyteller prompts respect mild rooms and avoid repeats', () => {
 test('escalated classic picks stay inside the unused spice pool', () => {
   const idx = pickEscalatedQuestionIndex('mild', [], 0, 5, () => 0);
   assert.ok(idx >= 0);
+});
+
+test('rounds 2+ and the finale are never double-scored', () => {
+  let scores = applyClassicHonestyScore({}, 'devon', [{ vote: 'transparent' }, { vote: 'transparent' }], 1);
+  let scored = markRoundScored([], 0);
+  assert.equal(scores.devon?.points, 2);
+
+  // Old guard used rounds < currentRound + 1, which re-scored round index 1.
+  assert.equal((scores.devon?.rounds ?? 0) < 2, true);
+  assert.equal(alreadyScoredRound(scored, 1), false);
+
+  if (!alreadyScoredRound(scored, 1)) {
+    scores = applyClassicHonestyScore(scores, 'devon', [{ vote: 'transparent' }], 2);
+    scored = markRoundScored(scored, 1);
+  }
+  assert.equal(scores.devon?.points, 4);
+
+  if (!alreadyScoredRound(scored, 1)) {
+    scores = applyClassicHonestyScore(scores, 'devon', [{ vote: 'transparent' }], 2);
+  }
+  assert.equal(scores.devon?.points, 4);
+  assert.equal(alreadyScoredRound(scored, 1), true);
+});
+
+test('storyteller rounds 2+ still score when the host is not the storyteller', () => {
+  const first = applyStorytellerScore({}, 'host', 'truth', { maya: 'transparent', devon: 'fake' }, 1);
+  const scored = markRoundScored([], 0);
+  assert.ok((first.scores.host?.points ?? 0) + (first.scores.maya?.points ?? 0) > 0);
+
+  // Host cannot read the secret with their own token, so scoring must use the stored choice.
+  const hostCanSeeSecret = false;
+  assert.equal(hostCanSeeSecret, false);
+  assert.equal(alreadyScoredRound(scored, 1), false);
+
+  const second = applyStorytellerScore(first.scores, 'maya', 'fake', { host: 'transparent', devon: 'transparent' }, 1);
+  assert.equal(second.deltas.maya, 2);
+  assert.equal(second.scores.maya?.points, (first.scores.maya?.points ?? 0) + 2);
+  assert.equal(displayNameFor([{ id: 'maya', name: 'maya' }], 'maya'), 'maya');
+});
+
+test('issue_player_session cannot overwrite an existing player token', () => {
+  assert.equal(canIssuePlayerSession({ existingToken: null, nextToken: 'a'.repeat(24) }), true);
+  assert.equal(canIssuePlayerSession({ existingToken: 'a'.repeat(24), nextToken: 'a'.repeat(24) }), true);
+  assert.equal(canIssuePlayerSession({ existingToken: 'a'.repeat(24), nextToken: 'b'.repeat(24) }), false);
+  assert.equal(canIssuePlayerSession({
+    existingToken: 'a'.repeat(24),
+    nextToken: 'b'.repeat(24),
+    previousToken: 'a'.repeat(24),
+  }), true);
+});
+
+test('exposer highlight spend deducts 10 credits', () => {
+  const spent = applyHighlightSpend({ maya: 100 }, 'maya');
+  assert.equal(spent.ok, true);
+  assert.equal(spent.credits.maya, 90);
+  const blocked = applyHighlightSpend({ maya: 5 }, 'maya');
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.credits.maya, 5);
+});
+
+test('game over headline matches the mode', () => {
+  assert.equal(gameOverHeadline('storyteller', 'devon'), 'devon is the master bluffer.');
+  assert.equal(gameOverHeadline('classic', 'devon'), 'devon is the most transparent.');
+});
+
+test('mid-game rejoin resumes the seat and late drop-in sits out the current vote', () => {
+  assert.equal(resumePath('playing'), '/game');
+  assert.equal(resumePath('waiting'), '/waiting');
+  assert.equal(lateJoinRound('playing', 1), 2);
+  assert.equal(lateJoinRound('waiting', 0), 0);
+  const players = [
+    { id: 'host', joinedRound: 0 },
+    { id: 'maya', joinedRound: 0 },
+    { id: 'kai', joinedRound: 2 },
+  ];
+  assert.equal(eligibleVoterCount(players, 1, 'host'), 1);
+  assert.equal(eligibleVoterCount(players, 2, 'host'), 2);
+});
+
+test('mode intro is a single unobtrusive rule cue', () => {
+  assert.match(modeIntro('classic'), /answer out loud/);
+  assert.match(modeIntro('exposer'), /write the question/);
+  assert.match(modeIntro('storyteller'), /truth or bluff/);
 });

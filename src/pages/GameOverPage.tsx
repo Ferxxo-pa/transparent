@@ -4,7 +4,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
-import { gameOverLabel, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
+import { gameOverHeadline, gameOverLabel, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
 import { Blobs, BackButton, SolMark, usdEstimate, WalletChip } from '../components';
 import { isStakedRoom } from '../lib/ui';
 import { useSolPrice } from '../hooks/useSolPrice';
@@ -176,7 +176,7 @@ export const GameOverPage: React.FC = () => {
               <span style={{ color: 'var(--acid)' }}>{(winnerPlayer?.name ?? 'nobody').toLowerCase()}</span>
               {staked
                 ? <> takes {(isSplitPot ? Math.max(winnerNet + gameState.buyInAmount, 0) : gameState.currentPot).toFixed(2)} SOL.</>
-                : <> is the most transparent.</>}
+                : <> {gameOverHeadline(gameState.questionMode, winnerPlayer?.name ?? 'nobody').replace(`${(winnerPlayer?.name ?? 'nobody').toLowerCase()} `, '')}</>}
             </p>
             <p style={{ fontSize: 16, lineHeight: '24px', color: 'rgba(255,255,255,0.55)' }}>
               {staked
@@ -199,7 +199,7 @@ export const GameOverPage: React.FC = () => {
                   onClick={() => canSelect && setSelected(p.id)}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 12,
-                    height: 48, padding: '0 4px', borderBottom: '1px solid rgba(255,255,255,0.08)',
+                    height: 48, padding: '0 12px', borderBottom: '1px solid rgba(255,255,255,0.08)',
                     cursor: canSelect ? 'pointer' : 'default',
                   }}
                   initial={{ opacity: 0, x: -16 }}

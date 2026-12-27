@@ -12,6 +12,7 @@ import {
   verifySun,
 } from '../supabase/functions/_shared/ntag424.ts';
 import { decideNtagTap, MAX_CARDS_PER_USER, STARTER_CREDITS } from '../supabase/functions/_shared/cards.ts';
+import { applyStorytellerScore, canIssuePlayerSession } from '../src/lib/gameDesign.ts';
 
 const PORT = Number(process.env.E2E_BACKEND_PORT || 54321);
 const META_KEY = new Uint8Array(16);
@@ -181,9 +182,63 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   }
   if (name === 'issue_player_session') {
     const existing = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.wallet === body.p_wallet);
+    const allowed = canIssuePlayerSession({
+      existingToken: (existing?.token as string | undefined) ?? null,
+      nextToken: String(body.p_token ?? ''),
+      previousToken: (body.p_previous_token as string | null) ?? null,
+    });
+    if (!allowed) return json(res, 409, { message: 'player session already issued' });
     if (existing) existing.token = body.p_token;
     else db.player_sessions.push({ game_id: body.p_game_id, wallet: body.p_wallet, token: body.p_token });
     return json(res, 200, null);
+  }
+  if (name === 'reveal_and_score_storyteller') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game not found' });
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!session) return json(res, 401, { message: 'player session required' });
+    const secret = db.storyteller_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
+    if (!secret) return json(res, 400, { message: 'storyteller choice missing' });
+    const round = Number(game.current_round ?? 0);
+    const scored = Array.isArray(game.scored_rounds) ? [...(game.scored_rounds as number[])] : [];
+    if (scored.includes(round)) {
+      game.game_phase = 'storyteller-reveal';
+      game.storyteller_choice = secret.choice;
+      return json(res, 200, {
+        choice: secret.choice,
+        scores: game.scores ?? {},
+        deltas: game.last_round_deltas ?? {},
+        scored_rounds: scored,
+      });
+    }
+    const votes: Record<string, 'transparent' | 'fake'> = {};
+    for (const vote of db.votes.filter((v) => v.game_id === body.p_game_id && v.round === round)) {
+      votes[String(vote.voter_wallet)] = vote.vote as 'transparent' | 'fake';
+    }
+    const total = Number(game.num_questions ?? 0) > 0
+      ? Number(game.num_questions)
+      : db.players.filter((p) => p.game_id === body.p_game_id).length;
+    const multiplier = total > 0 && round === total - 1 ? 2 : 1;
+    const scoredResult = applyStorytellerScore(
+      (game.scores as Record<string, { transparent: number; fake: number; rounds: number; points?: number }>) ?? {},
+      String(game.current_hot_seat_player ?? ''),
+      secret.choice as 'truth' | 'fake',
+      votes,
+      multiplier,
+    );
+    scored.push(round);
+    game.game_phase = 'storyteller-reveal';
+    game.storyteller_choice = secret.choice;
+    game.scores = scoredResult.scores;
+    game.last_round_deltas = scoredResult.deltas;
+    game.scored_rounds = scored;
+    game.phase_deadline_at = new Date(Date.now() + 2000).toISOString();
+    return json(res, 200, {
+      choice: secret.choice,
+      scores: scoredResult.scores,
+      deltas: scoredResult.deltas,
+      scored_rounds: scored,
+    });
   }
   if (name === 'get_storyteller_choice') {
     const game = db.games.find((g) => g.id === body.p_game_id);

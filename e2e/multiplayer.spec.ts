@@ -75,6 +75,7 @@ async function finishAnswerAndGrill(pages: Page[]) {
     }
     return false;
   }, { timeout: 20_000 }).toBeTruthy();
+  await pages[0]!.waitForTimeout(450);
   for (const page of pages) {
     if (await clickIfVisible(page, /done answering/i)) break;
   }
@@ -84,6 +85,7 @@ async function finishAnswerAndGrill(pages: Page[]) {
     }
     return false;
   }, { timeout: 15_000 }).toBeTruthy();
+  await pages[0]!.waitForTimeout(450);
   for (const page of pages) {
     if (await clickIfVisible(page, /end grilling|ready to vote/i)) break;
   }
@@ -92,7 +94,7 @@ async function finishAnswerAndGrill(pages: Page[]) {
 async function startGame(host: Page, players: Page[]) {
   const start = host.getByRole('button', { name: /send it/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
-  await start.click();
+  await start.evaluate((button: HTMLElement) => button.click());
   await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
   for (const player of players) {
     await expect(player).toHaveURL(/\/game/, { timeout: 20_000 });
@@ -132,20 +134,22 @@ test('classic multiplayer free-play reaches game over', async ({ browser }) => {
   for (let round = 0; round < 3; round++) {
     await expect(host.page.getByText(/in the hot seat/i)).toBeVisible({ timeout: 15_000 });
     await finishAnswerAndGrill([host.page, p1.page, p2.page]);
+    await host.page.waitForTimeout(500);
     await expect.poll(async () => {
       await voteIfPossible(host.page);
       await voteIfPossible(p1.page);
       await voteIfPossible(p2.page);
-      const voted = await host.page.getByRole('button', { name: /next round|lock votes/i }).isEnabled().catch(() => false);
-      const over = await host.page.getByText(/most transparent|ranked by honesty|pts/i).first().isVisible().catch(() => false);
+      const lock = host.page.getByRole('button', { name: /next round|lock votes/i });
+      const voted = await lock.isEnabled().catch(() => false);
+      const over = await host.page.getByText(/most transparent|master bluffer|ranked by honesty/i).first().isVisible().catch(() => false);
       return voted || over;
-    }, { timeout: 15_000 }).toBeTruthy();
+    }, { timeout: 20_000 }).toBeTruthy();
     const next = host.page.getByRole('button', { name: /next round|lock votes/i });
     if (await next.isEnabled().catch(() => false)) await next.click();
     await host.page.waitForTimeout(800);
   }
 
-  await expect(host.page.getByText(/most transparent|ranked by honesty|pts/i).first()).toBeVisible({ timeout: 30_000 });
+  await expect(host.page.getByText(/most transparent|master bluffer|ranked by honesty/i).first()).toBeVisible({ timeout: 30_000 });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
 });

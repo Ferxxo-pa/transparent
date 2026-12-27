@@ -20,7 +20,7 @@ export const PHASE_SECONDS: Record<string, number> = E2E
       'voting-question': 25,
       'storyteller-prep': 20,
       'storyteller-telling': 60,
-      'storyteller-reveal': 6,
+      'storyteller-reveal': 12,
       'cross-exam': 35,
       'voting-honesty': 25,
       'storyteller-voting': 25,
@@ -149,6 +149,7 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
     winningQuestionAuthor: game.winning_question_author ?? prev.winningQuestionAuthor,
     lastRoundDeltas: (game.last_round_deltas as Record<string, number> | null) ?? prev.lastRoundDeltas,
     playerCredits: (game.player_credits as Record<string, number> | null) ?? prev.playerCredits,
+    scoredRounds: game.scored_rounds ?? prev.scoredRounds,
     storytellerChoice: reveal
       ? (game.storyteller_choice ?? prev.storytellerChoice ?? null)
       : (prev.storytellerChoice ?? null),

@@ -9,7 +9,7 @@ import { Blobs, BackButton } from '../components';
 export const JoinGamePage: React.FC = () => {
   const navigate = useNavigate();
   const { code: codeParam } = useParams<{ code?: string }>();
-  const { joinGame, createTestGame, loading, error } = useGame();
+  const { joinGame, createTestGame, loading, error, gameState } = useGame();
   const { displayName, connected, login } = usePrivyWallet();
 
   // Parse pre-filled code from URL param into 6 individual digits
@@ -23,6 +23,17 @@ export const JoinGamePage: React.FC = () => {
 
   const [digits, setDigits] = useState<string[]>(initialDigits);
   const [nickname, setNickname] = useState('');
+
+  useEffect(() => {
+    if (!gameState || !codeParam) return;
+    const digitsOnly = codeParam.replace(/[^0-9]/g, '');
+    const roomDigits = gameState.roomCode.replace(/[^0-9]/g, '');
+    if (digitsOnly && digitsOnly === roomDigits) {
+      if (gameState.gameStatus === 'playing' || gameState.gameStatus === 'voting') navigate('/game', { replace: true });
+      else if (gameState.gameStatus === 'waiting') navigate('/waiting', { replace: true });
+      else if (gameState.gameStatus === 'gameover') navigate('/gameover', { replace: true });
+    }
+  }, [gameState, codeParam, navigate]);
   const inputRefs = useRef<(HTMLInputElement | null)[]>([]);
 
   // Focus first empty digit on mount
@@ -80,7 +91,10 @@ export const JoinGamePage: React.FC = () => {
     // instead of failing after the fact.
     if (!connected) { login(); return; }
     const ok = await joinGame(codeString, nickname.trim() || undefined);
-    if (ok) navigate('/waiting');
+    if (ok) {
+      // joinGame hydrates status; playing rooms resume on the table, not the lobby.
+      navigate('/waiting');
+    }
   };
 
   return (

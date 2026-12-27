@@ -274,6 +274,7 @@ export const WaitingRoomPage: React.FC = () => {
             <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--acid)', display: 'inline-block' }} />
             {readyCount} ready
           </span>
+          <span className="chip">{gameState.players.length} players</span>
           {gameState.buyInAmount > 0 && <WalletChip />}
         </div>
       </div>

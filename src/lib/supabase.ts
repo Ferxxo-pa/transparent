@@ -49,6 +49,7 @@ export interface GameRow {
   last_round_deltas?: Record<string, number> | null;
   player_credits?: Record<string, number> | null;
   rounds_mode?: string | null;
+  scored_rounds?: number[] | null;
   created_at: string;
 }
 
@@ -60,6 +61,7 @@ export interface PlayerRow {
   has_paid: boolean;
   is_ready: boolean;
   joined_at: string;
+  joined_round?: number | null;
 }
 
 export interface VoteRow {
@@ -191,6 +193,7 @@ export async function addPlayerToDB(data: {
   wallet_address: string;
   display_name: string;
   has_paid: boolean;
+  joined_round?: number;
 }): Promise<PlayerRow> {
   const { data: player, error } = await supabase
     .from('players')
@@ -344,13 +347,44 @@ export function newPlayerSessionToken(): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function issuePlayerSession(gameId: string, wallet: string, token: string): Promise<void> {
+export async function issuePlayerSession(
+  gameId: string,
+  wallet: string,
+  token: string,
+  previousToken?: string | null,
+): Promise<void> {
   const { error } = await supabase.rpc('issue_player_session', {
     p_game_id: gameId,
     p_wallet: wallet,
     p_token: token,
+    p_previous_token: previousToken ?? null,
   });
   if (error) throw error;
+}
+
+export async function revealAndScoreStoryteller(gameId: string): Promise<{
+  choice: 'truth' | 'fake' | null;
+  scores: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+  deltas: Record<string, number>;
+  scoredRounds: number[];
+} | null> {
+  const { data, error } = await supabase.rpc('reveal_and_score_storyteller', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  const row = data as {
+    choice?: string;
+    scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+    deltas?: Record<string, number>;
+    scored_rounds?: number[];
+  };
+  return {
+    choice: row.choice === 'truth' || row.choice === 'fake' ? row.choice : null,
+    scores: row.scores ?? {},
+    deltas: row.deltas ?? {},
+    scoredRounds: row.scored_rounds ?? [],
+  };
 }
 
 export async function getStorytellerChoice(gameId: string, wallet: string): Promise<'truth' | 'fake' | null> {

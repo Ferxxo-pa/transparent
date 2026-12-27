@@ -5,6 +5,8 @@ export interface Player {
   isHost?: boolean;
   walletAddress?: string;
   isReady?: boolean;
+  /** Round index when this player becomes eligible to vote. Late drop-ins sit out the current round. */
+  joinedRound?: number;
 }
 
 export type QuestionMode = 'classic' | 'exposer' | 'storyteller' | 'free-for-all';
@@ -139,6 +141,8 @@ export interface GameState {
   lastRoundDeltas?: Record<string, number>;
   playerCredits?: Record<string, number>;
   roundsMode?: 'auto' | 'auto2' | 'fixed';
+  /** Round indexes that have already been scored. Prevents double-counting. */
+  scoredRounds?: number[];
   /** Custom questions (for custom mode, set by host at creation) */
   customQuestions?: string[];
   /** Track used question indices to prevent repeats */
@@ -313,6 +317,9 @@ export const QUESTIONS: string[] = [
   "Have you ever stalked an ex's new partner online? How deep did you go?",
   "What secret would end a friendship if it came out right now?",
   "What's something you've done that you'd literally pay money for people to forget?",
+  "What's a small lie you tell so often it barely feels like lying?",
+  "What's the most childish thing you still do when nobody is watching?",
+  "Who in this room would survive a zombie apocalypse the longest, and why?",
 ];
 
 /**

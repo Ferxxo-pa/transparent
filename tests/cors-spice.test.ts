@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { QUESTIONS } from '../src/types/game.ts';
-import { isMildQuestion, questionIndices } from '../src/lib/spice.ts';
+import { isFamilySafePrompt, isMildQuestion, questionIndices } from '../src/lib/spice.ts';
+import { storytellerPromptPool } from '../src/lib/gameDesign.ts';
 import { corsHeadersFor, resolveAllowOrigin } from '../supabase/functions/_shared/cors.ts';
 
 test('CORS reflects the allowlist and never a wildcard', () => {
@@ -41,4 +42,17 @@ test('mild pool is an explicit allowlist and blocks implied-risky prompts', () =
   assert.equal(mild.includes('Have you ever woken up next to someone and had no idea how you got there?'), false);
   assert.equal(mild.some((q) => /drunk|blacked out|toilet|peed|shit|ex\b|partner|date someone/i.test(q)), false);
   assert.equal(isMildQuestion('A brand new unreviewed question?'), false);
+});
+
+test('mild classic and storyteller pools stay family-safe with no sexual leaks', () => {
+  const mild = questionIndices('mild').map((index) => QUESTIONS[index]!);
+  assert.ok(mild.length >= 20);
+  for (const question of mild) {
+    assert.equal(isMildQuestion(question), true);
+    assert.equal(isFamilySafePrompt(question), true);
+  }
+  const mildStories = storytellerPromptPool('mild');
+  assert.ok(mildStories.length >= 16);
+  for (const prompt of mildStories) assert.equal(isFamilySafePrompt(prompt), true);
+  assert.equal(mildStories.some((prompt) => /night out|parents to know|shadiest/i.test(prompt)), false);
 });

@@ -45,6 +45,7 @@ const UPDATABLE_COLUMNS = new Set([
   'last_round_deltas',
   'player_credits',
   'rounds_mode',
+  'scored_rounds',
 ]);
 
 const STORYTELLER_PHASES = new Set([
@@ -105,10 +106,11 @@ serve(async (req) => {
       // Non-host callers must be players in this game.
       const { data: players, error: playersErr } = await supabase
         .from('players')
-        .select('wallet_address')
+        .select('wallet_address, joined_round')
         .eq('game_id', gameId);
       if (playersErr) return respond({ error: 'failed to load players' }, 500);
       const playerWallets = (players ?? []).map((p) => p.wallet_address);
+      const currentRound = Number(game.current_round ?? 0);
       if (!playerWallets.includes(wallet)) {
         return respond({ error: 'not a player in this game' }, 403);
       }
@@ -162,7 +164,10 @@ serve(async (req) => {
           .eq('round', game.current_round);
         if (votesErr) return respond({ error: 'failed to load votes' }, 500);
 
-        const eligible = playerWallets.filter((w) => w !== game.current_hot_seat_player).length;
+        const eligible = (players ?? []).filter((p) =>
+          p.wallet_address !== game.current_hot_seat_player
+          && Number(p.joined_round ?? 0) <= currentRound
+        ).length;
         const votesNeeded = eligible > 0 ? eligible : playerWallets.length;
         if ((votes ?? []).length < votesNeeded) {
           return respond({ error: 'round votes not complete' }, 403);
