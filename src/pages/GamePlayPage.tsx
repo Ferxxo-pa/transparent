@@ -402,7 +402,7 @@ export const GamePlayPage: React.FC = () => {
   if (isStorytellerRound) {
     const finalRound = round >= total;
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette="story" />
         <div style={{ position: 'relative', zIndex: 1 }}>
           <TopBar />
@@ -483,11 +483,13 @@ export const GamePlayPage: React.FC = () => {
       QUESTIONS;
 
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
-        <TopBar />
-        <ModeCue />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
+        <div>
+          <TopBar />
+          <ModeCue />
+        </div>
+        <div className="phase-body">
           <SubjectCard />
           {isHost ? (
             <HostQuestionPicker
@@ -527,11 +529,13 @@ export const GamePlayPage: React.FC = () => {
     };
 
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
-        <TopBar />
-        <ModeCue />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
+        <div>
+          <TopBar />
+          <ModeCue />
+        </div>
+        <div className="phase-body">
           <SubjectCard />
           <PlayerQuestionVote
             questions={options}
@@ -549,11 +553,13 @@ export const GamePlayPage: React.FC = () => {
   // ── Hot-Take: Writing questions ────────────────────────────
   if (isExposer && phase === 'submitting-questions') {
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
-        <TopBar />
-        <ModeCue />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
+        <div>
+          <TopBar />
+          <ModeCue />
+        </div>
+        <div className="phase-body">
           {isHotSeat ? (
             <div className="glass glass-strong" style={{ textAlign: 'center', padding: '28px 18px', borderRadius: 28 }}>
               <div style={{ fontSize: 36, marginBottom: 10 }}>🪑</div>
@@ -585,11 +591,13 @@ export const GamePlayPage: React.FC = () => {
   // ── Hot-Take: Voting on questions ──────────────────────────
   if (isExposer && phase === 'voting-question') {
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
-        <TopBar />
-        <ModeCue />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
+        <div>
+          <TopBar />
+          <ModeCue />
+        </div>
+        <div className="phase-body">
           <QuestionVotePhase
             hotSeatPlayerName={player?.name || 'Unknown'}
             onTimerEnd={advance}
@@ -627,24 +635,30 @@ export const GamePlayPage: React.FC = () => {
   // ── Hot-Take: Answering ────────────────────────────────────
   if (isExposer && phase === 'answering') {
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette={blobPalette} />
-        <TopBar />
-        <ModeCue />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
-          <SubjectCard />
-          <QuestionCard question={gameState.currentQuestion || 'no question selected'} />
-          {!isHotSeat && (
-            <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11, textTransform: 'lowercase' }}>
-              listen to {(player?.name || '').toLowerCase()}'s answer…
-            </p>
-          )}
-          {(isHotSeat || isHost) && (
+        <div>
+          <TopBar />
+          <ModeCue />
+        </div>
+        <div className="phase-body">
+          <div className="center-group">
+            <SubjectCard />
+            <QuestionCard question={gameState.currentQuestion || 'no question selected'} />
+            {!isHotSeat && (
+              <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11, textTransform: 'lowercase' }}>
+                listen to {(player?.name || '').toLowerCase()}'s answer…
+              </p>
+            )}
+          </div>
+        </div>
+        {(isHotSeat || isHost) && (
+          <div className="phase-dock">
             <ActionDock>
               <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
             </ActionDock>
-          )}
-        </div>
+          </div>
+        )}
         <ScoreSheet />
       </div>
     );
@@ -652,19 +666,25 @@ export const GamePlayPage: React.FC = () => {
 
   if (phase === 'answering' && !isExposer) {
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette={blobPalette} />
-        <TopBar />
-        <ModeCue />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
-          <SubjectCard />
-          <QuestionCard question={gameState.currentQuestion} />
-          {!isHotSeat && (
-            <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11 }}>
-              listen to {(player?.name || '').toLowerCase()}'s answer…
-            </p>
-          )}
-          {(isHotSeat || isHost) && (
+        <div>
+          <TopBar />
+          <ModeCue />
+        </div>
+        <div className="phase-body">
+          <div className="center-group">
+            <SubjectCard />
+            <QuestionCard question={gameState.currentQuestion} />
+            {!isHotSeat && (
+              <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11 }}>
+                listen to {(player?.name || '').toLowerCase()}'s answer…
+              </p>
+            )}
+          </div>
+        </div>
+        {(isHotSeat || isHost) && (
+          <div className="phase-dock">
             <ActionDock>
               <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
               {isHotSeat && isClassicMode && (
@@ -673,8 +693,8 @@ export const GamePlayPage: React.FC = () => {
                 </SecondaryButton>
               )}
             </ActionDock>
-          )}
-        </div>
+          </div>
+        )}
         <ScoreSheet />
       </div>
     );
@@ -683,13 +703,19 @@ export const GamePlayPage: React.FC = () => {
   if (phase === 'cross-exam') {
     const seconds = remainingSeconds(gameState.phaseDeadlineAt, 35);
     return (
-      <div className="phase-shell fade-in">
+      <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
-        <TopBar />
-        <ModeCue />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
-          <SubjectCard />
-          <QuestionCard question={gameState.currentQuestion || gameState.storytellerPrompt || ''} />
+        <div>
+          <TopBar />
+          <ModeCue />
+        </div>
+        <div className="phase-body">
+          <div className="center-group">
+            <SubjectCard />
+            <QuestionCard question={gameState.currentQuestion || gameState.storytellerPrompt || ''} />
+          </div>
+        </div>
+        <div className="phase-dock">
           <ActionDock>
             <div style={{ height: 56, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 16px', borderRadius: 999, border: '1px solid rgba(255,255,255,0.12)' }}>
               <span className="mono" style={{ fontSize: 13, color: '#fff' }}>{isHotSeat ? 'answer follow-ups' : 'grill them'}</span>
@@ -716,7 +742,7 @@ export const GamePlayPage: React.FC = () => {
 
   // ── Classic / Custom / Voting-honesty ─────────────────────
   return (
-    <div className="phase-shell fade-in">
+    <div className="page page--game phase-shell fade-in">
       <Blobs palette={blobPalette} />
       <div>
         <TopBar />

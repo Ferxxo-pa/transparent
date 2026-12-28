@@ -271,6 +271,14 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(create.page, [p1.page, p2.page]);
+  await create.page.setViewportSize({ width: 390, height: 844 });
+  await create.page.waitForTimeout(400);
+  const shellBox = await create.page.locator('.phase-shell').boundingBox();
+  expect(shellBox?.height ?? 0).toBeGreaterThanOrEqual(840);
+  const dockBox = await create.page.locator('.phase-dock').boundingBox();
+  const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
+  expect(dockBottom).toBeGreaterThanOrEqual(800);
+  expect(dockBottom).toBeLessThanOrEqual(844);
   await create.page.getByRole('button', { name: /done answering/i }).click();
   const end = create.page.getByRole('button', { name: /end grilling/i });
   await expect(end).toBeVisible({ timeout: 10_000 });
