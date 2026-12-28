@@ -395,8 +395,6 @@ export function lateJoinRound(status: string | null | undefined, currentRound: n
 
 export function gameOverHeadline(mode: string | undefined, winnerName: string): string {
   const name = (winnerName || 'nobody').toLowerCase();
-  if (mode === 'storyteller') return `${name} is the master bluffer.`;
-  if (mode === 'exposer') return `${name} wins.`;
-  if (mode === 'free-for-all') return `${name} wins.`;
-  return `${name} is the most transparent.`;
+  void mode;
+  return `${name} wins.`;
 }

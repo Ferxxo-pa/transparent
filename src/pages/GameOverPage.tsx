@@ -299,7 +299,7 @@ export const GameOverPage: React.FC = () => {
                 play again
               </motion.button>
               <button className="btn btn-ghost" onClick={shareResult} style={{ width: '100%', height: 48, borderRadius: 100 }}>
-                share on x
+                share
               </button>
             </>
           )}

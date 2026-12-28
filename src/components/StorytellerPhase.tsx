@@ -140,7 +140,7 @@ export const StorytellerPhase: React.FC<Props> = ({
           </p>
           {phaseDeadlineAt && (
             <p className="mono" style={{ fontSize: 14, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums' }}>
-              {remainingSeconds(phaseDeadlineAt, 20)}s to choose
+              {remainingSeconds(phaseDeadlineAt, 20)}s
             </p>
           )}
         </motion.div>
@@ -154,10 +154,7 @@ export const StorytellerPhase: React.FC<Props> = ({
         animate={{ opacity: 1 }}
         style={{ textAlign: 'center', padding: 40 }}
       >
-        <p className="display" style={{ fontSize: 18, marginBottom: 8 }}>{playerName.toLowerCase()} is preparing...</p>
-        <p style={{ color: 'rgba(255,255,255,0.78)', fontSize: 13, marginTop: 8 }}>
-          they're about to tell a story. truth or bluff.
-        </p>
+        <p className="display" style={{ fontSize: 18, marginBottom: 8 }}>{playerName.toLowerCase()}</p>
         <div className="loading-dots" style={{ marginTop: 20 }}>
           <span>•</span><span>•</span><span>•</span>
         </div>
@@ -186,7 +183,7 @@ export const StorytellerPhase: React.FC<Props> = ({
             color: storytellerChoice === 'truth' ? 'var(--azure)' : 'var(--tangerine)',
             borderColor: storytellerChoice === 'truth' ? 'rgba(77,168,255,0.3)' : 'rgba(255,138,42,0.3)',
           }}>
-            {storytellerChoice === 'truth' ? '😇 you chose: truth' : '🤥 you chose: bluff'}
+            {storytellerChoice === 'truth' ? 'truth' : 'bluff'}
           </span>
         )}
 
@@ -202,12 +199,12 @@ export const StorytellerPhase: React.FC<Props> = ({
         animate={{ opacity: 1, y: 0 }}
         style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', alignItems: 'center', textAlign: 'center' }}
       >
-        <p className="display" style={{ fontSize: 20 }}>was {playerName.toLowerCase()} being transparent?</p>
+        <p className="display" style={{ fontSize: 20 }}>{playerName.toLowerCase()}</p>
 
         {isHotSeat ? (
           <div className="glass glass-strong" style={{ padding: 24, borderRadius: 28, width: '100%' }}>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>
-              the group is voting on your story...
+              voting
             </p>
             <div style={{ marginTop: 14 }}>
               <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textTransform: 'uppercase', marginBottom: 6 }}>
@@ -285,11 +282,11 @@ export const StorytellerPhase: React.FC<Props> = ({
         </motion.div>
 
         <p className="display" style={{ fontSize: 32, lineHeight: '38px', color: isTruth ? 'var(--azure)' : 'var(--tangerine)' }}>
-          {isTruth ? 'it was the truth!' : 'they faked it!'}
+          {isTruth ? 'truth!' : 'bluff!'}
         </p>
 
         <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>
-          {totalVoters === 0 ? 'no votes cast' : `${correctVoters}/${totalVoters} guessed correctly`}
+          {totalVoters === 0 ? 'no votes' : `${correctVoters}/${totalVoters} right`}
         </p>
         <p className="mono" style={{ fontSize: 14, color: 'rgba(255,255,255,0.78)' }}>
           {Object.values(votes).filter(v => v === 'transparent').length} truth · {Object.values(votes).filter(v => v === 'fake').length} bluff

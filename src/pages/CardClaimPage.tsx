@@ -155,7 +155,7 @@ const CardClaimInner: React.FC<{
           nfc card
         </p>
         <h1 className="display" style={{ fontSize: 34, margin: '8px 0 12px' }}>
-          {result ? (genuineLaterTap ? 'genuine card' : role === 'host' ? 'host card' : 'player card') : 'claim this card'}
+          {result ? (genuineLaterTap ? 'genuine card' : role === 'host' ? 'host card' : 'player card') : 'claim card'}
         </h1>
 
         {!canClaim && (
@@ -167,7 +167,7 @@ const CardClaimInner: React.FC<{
         {canClaim && !result && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
-              100 starter credits · in-game only, one claim per card.
+              100 credits · one-time claim
             </p>
             {error && (
               <p role="alert" style={{ color: 'var(--coral)', marginTop: 14 }}>{error}</p>
@@ -179,7 +179,7 @@ const CardClaimInner: React.FC<{
               disabled={working || (!ready && !devPreview)}
               onClick={() => (authenticated || devPreview ? claim() : login())}
             >
-              {working ? 'claiming…' : authenticated || devPreview ? 'claim card' : 'log in to claim'}
+              {working ? 'claiming…' : authenticated || devPreview ? 'claim card' : 'log in'}
             </button>
             {activeRoom.length >= 6 && (
               <button
@@ -188,12 +188,12 @@ const CardClaimInner: React.FC<{
                 style={{ width: '100%', marginTop: 10, height: 48, borderRadius: 100 }}
                 onClick={() => navigate(`/join/${activeRoom}`)}
               >
-                join active room
+                join room
               </button>
             )}
             {authenticated && (
               <button type="button" onClick={() => logout()} className="mono" style={{ marginTop: 12, minHeight: 44, background: 'none', border: 'none', color: 'rgba(255,255,255,0.78)', cursor: 'pointer', textDecoration: 'underline' }}>
-                use a different email
+                use another email
               </button>
             )}
           </>
@@ -205,7 +205,7 @@ const CardClaimInner: React.FC<{
               This card is already claimed.
             </p>
             <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate(activeRoom.length >= 6 ? `/join/${activeRoom}` : role === 'host' ? '/create' : '/join')}>
-              {activeRoom.length >= 6 ? 'join active room' : role === 'host' ? 'start a room' : 'join a room'}
+              {activeRoom.length >= 6 ? 'join room' : role === 'host' ? 'start room' : 'join room'}
             </button>
           </>
         )}
@@ -221,7 +221,7 @@ const CardClaimInner: React.FC<{
               style={{ width: '100%', marginTop: 22 }}
               onClick={() => navigate(`/create?card=${encodeURIComponent(result.card?.id ?? '')}&serial=${encodeURIComponent(serial ?? '')}`)}
             >
-              start a room
+              start room
             </button>
           </>
         )}
@@ -235,7 +235,7 @@ const CardClaimInner: React.FC<{
               {' '}Balance: {result.balance ?? 0}. These credits cannot be sent or cashed out.
             </p>
             <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate('/join')}>
-              join a room
+              join room
             </button>
           </>
         )}

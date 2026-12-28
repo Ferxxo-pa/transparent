@@ -57,9 +57,8 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
         <div>
           <p className="display" style={{ fontSize: 28, lineHeight: '32px', margin: 0 }}>
-            what should we ask <span className="italic-serif" style={{ color: 'var(--pink)', fontWeight: 400 }}>{hotSeatPlayerName.toLowerCase()}</span>?
+            ask <span className="italic-serif" style={{ color: 'var(--pink)', fontWeight: 400 }}>{hotSeatPlayerName.toLowerCase()}</span>?
           </p>
-          <p style={{ fontSize: 14, lineHeight: '20px', color: 'rgba(255,255,255,0.78)', margin: '8px 0 0' }}>tap a question to vote</p>
         </div>
         <span className="mono" style={{ fontSize: 24, fontVariantNumeric: 'tabular-nums', color: timeLeft <= 5 ? 'var(--coral)' : 'var(--acid)' }}>
           {timeLeft}s
@@ -85,6 +84,7 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
                 cursor: confirmed || sending ? 'default' : 'pointer',
                 width: '100%',
               }}
+              className="question-card"
             >
               <p style={{ color: 'var(--ink)', fontSize: 17, lineHeight: '24px', fontWeight: 500, margin: 0 }}>{q.text}</p>
               {q.votes > 0 && (

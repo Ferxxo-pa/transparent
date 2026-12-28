@@ -26,16 +26,16 @@ export const HomePage: React.FC = () => {
               </span>
             </h1>
             <p style={{ fontSize: 16, lineHeight: '24px', color: 'rgba(255,255,255,0.78)', margin: '12px 0 0' }}>
-              one hot seat. one question. the room votes transparent or fake.
+              the room votes.
             </p>
           </div>
         </div>
         <div className="phase-dock">
           <button className="btn btn-degen" style={{ height: 56, borderRadius: 28, width: '100%' }} onClick={() => navigate('/join')}>
-            join a game →
+            join game
           </button>
           <button className="btn btn-ghost" onClick={() => navigate('/create')} style={{ width: '100%', height: 48, borderRadius: 100 }}>
-            create a game
+            create game
           </button>
         </div>
       </div>

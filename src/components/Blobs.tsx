@@ -11,9 +11,9 @@ interface BlobDef {
 
 export const BLOB_PALETTES: Record<string, BlobDef[]> = {
   home: [
-    { c: '#C4FF3C', x: '-15%', y: '-10%', s: 380, a: 0.55, anim: 'blob-1' },
-    { c: '#FF3B8B', x: '70%', y: '85%', s: 320, a: 0.45, anim: 'blob-2' },
-    { c: '#A968FF', x: '85%', y: '5%', s: 240, a: 0.36, anim: 'blob-3' },
+    { c: '#C4FF3C', x: '-15%', y: '-10%', s: 400, a: 0.5, anim: 'blob-1' },
+    { c: '#3DFFB0', x: '70%', y: '85%', s: 340, a: 0.38, anim: 'blob-2' },
+    { c: '#1F8F62', x: '85%', y: '5%', s: 260, a: 0.28, anim: 'blob-3' },
   ],
   create: [
     { c: '#FF3B8B', x: '-10%', y: '40%', s: 360, a: 0.49, anim: 'blob-1' },
@@ -30,19 +30,23 @@ export const BLOB_PALETTES: Record<string, BlobDef[]> = {
     { c: '#FF3B8B', x: '85%', y: '85%', s: 280, a: 0.39, anim: 'blob-3' },
   ],
   vote: [
-    { c: '#4DA8FF', x: '0%', y: '20%', s: 360, a: 0.42, anim: 'blob-1' },
-    { c: '#FF8A2A', x: '85%', y: '70%', s: 360, a: 0.42, anim: 'blob-2' },
+    { c: '#4DA8FF', x: '0%', y: '20%', s: 380, a: 0.4, anim: 'blob-1' },
+    { c: '#5B6CFF', x: '85%', y: '70%', s: 340, a: 0.36, anim: 'blob-2' },
+  ],
+  exposer: [
+    { c: '#A968FF', x: '-8%', y: '18%', s: 360, a: 0.42, anim: 'blob-1' },
+    { c: '#4DE0FF', x: '82%', y: '72%', s: 320, a: 0.34, anim: 'blob-2' },
   ],
   truth: [{ c: '#4DA8FF', x: '50%', y: '50%', s: 480, a: 0.55, anim: 'blob-1' }],
   bluff: [{ c: '#FF8A2A', x: '50%', y: '50%', s: 480, a: 0.55, anim: 'blob-1' }],
   story: [
-    { c: '#FF3B8B', x: '50%', y: '20%', s: 380, a: 0.52, anim: 'blob-1' },
-    { c: '#FF8A2A', x: '20%', y: '80%', s: 320, a: 0.42, anim: 'blob-2' },
+    { c: '#FF3B8B', x: '50%', y: '20%', s: 400, a: 0.48, anim: 'blob-1' },
+    { c: '#FFB020', x: '20%', y: '80%', s: 340, a: 0.38, anim: 'blob-2' },
   ],
   win: [
-    { c: '#C4FF3C', x: '50%', y: '30%', s: 460, a: 0.55, anim: 'blob-1' },
-    { c: '#A968FF', x: '15%', y: '85%', s: 280, a: 0.39, anim: 'blob-2' },
-    { c: '#FF3B8B', x: '85%', y: '85%', s: 240, a: 0.36, anim: 'blob-3' },
+    { c: '#C4FF3C', x: '50%', y: '30%', s: 460, a: 0.5, anim: 'blob-1' },
+    { c: '#3DFFB0', x: '15%', y: '85%', s: 300, a: 0.34, anim: 'blob-2' },
+    { c: '#1F8F62', x: '85%', y: '85%', s: 240, a: 0.28, anim: 'blob-3' },
   ],
 };
 
@@ -123,7 +127,7 @@ export const Blobs: React.FC<BlobsProps> = ({ palette = 'home' }) => {
                 borderRadius: '50%',
                 background: b.c,
                 opacity: b.a,
-                filter: 'blur(60px)',
+                filter: 'blur(72px)',
                 willChange: 'transform',
                 pointerEvents: 'none' as const,
               }}

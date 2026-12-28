@@ -16,10 +16,10 @@ import type { SpiceSetting } from '../lib/spice';
 const MODE_COLOR: Record<string, string> = { classic: 'var(--acid)', exposer: 'var(--pink)', storyteller: 'var(--tangerine)', 'free-for-all': 'var(--azure)' };
 
 const MODES: { id: QuestionMode; label: string; free: string; staked: string }[] = [
-  { id: 'classic',      label: 'classic',      free: "answer the question. the room decides if it's real.", staked: 'answer or dodge. dodging costs you from the pot.' },
-  { id: 'exposer',      label: 'exposer',      free: 'your friends write the questions. the room picks one.', staked: 'your friends write the questions. they bid to force them.' },
-  { id: 'storyteller',  label: 'storyteller',  free: 'tell your best story. real or not. the room decides.', staked: 'tell your best story. real or not. the room decides.' },
-  { id: 'free-for-all', label: 'free for all', free: 'all modes mixed, round by round.', staked: 'all modes mixed, round by round.' },
+  { id: 'classic',      label: 'classic',      free: 'answer. room votes.', staked: 'answer or dodge.' },
+  { id: 'exposer',      label: 'exposer',      free: 'friends write questions.', staked: 'friends write questions.' },
+  { id: 'storyteller',  label: 'storyteller',  free: 'truth or bluff.', staked: 'truth or bluff.' },
+  { id: 'free-for-all', label: 'free for all', free: 'modes mixed.', staked: 'modes mixed.' },
 ];
 
 /* ── Presets ─────────────────────────────────────────────── */
@@ -80,7 +80,7 @@ export const CreateGamePage: React.FC = () => {
   const label: React.CSSProperties = { fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.78)', margin: '10px 0 6px' };
   const seg = (active: boolean): React.CSSProperties => ({
     flex: 1, height: 44, borderRadius: 22, cursor: 'pointer', fontFamily: 'inherit', fontSize: 15, fontWeight: 700,
-    border: 'none', background: active ? 'var(--acid)' : 'rgba(255,255,255,0.06)', color: active ? '#0A0A0A' : 'rgba(255,255,255,0.75)',
+    border: active ? 'none' : '1px solid rgba(255,255,255,0.12)', background: active ? 'linear-gradient(180deg, #d4ff52, #b5f522)' : 'rgba(255,255,255,0.08)', color: active ? '#0A0A0A' : 'rgba(255,255,255,0.85)', boxShadow: active ? 'inset 0 1px 0 rgba(255,255,255,0.55)' : 'inset 0 1px 0 rgba(255,255,255,0.12)',
   });
 
   return (
@@ -141,9 +141,6 @@ export const CreateGamePage: React.FC = () => {
             <button key={n} onClick={() => { setRoundsMode('fixed'); setRounds(n); }} style={{ ...seg(roundsMode === 'fixed' && rounds === n), minHeight: 44, minWidth: 0 }}>{n}</button>
           ))}
         </div>
-        <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 8 }}>
-          {roundsMode === 'auto' ? 'auto: everyone sits the hot seat once.' : roundsMode === 'auto2' ? 'auto 2x: everyone sits twice.' : `${rounds} rounds.`}
-        </p>
 
         {/* Spice */}
         <p className="mono" style={label}>spice</p>

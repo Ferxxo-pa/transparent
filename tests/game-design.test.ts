@@ -243,8 +243,8 @@ test('exposer highlight spend deducts 10 credits', () => {
 });
 
 test('game over headline matches the mode', () => {
-  assert.equal(gameOverHeadline('storyteller', 'devon'), 'devon is the master bluffer.');
-  assert.equal(gameOverHeadline('classic', 'devon'), 'devon is the most transparent.');
+  assert.equal(gameOverHeadline('storyteller', 'devon'), 'devon wins.');
+  assert.equal(gameOverHeadline('classic', 'devon'), 'devon wins.');
 });
 
 test('mid-game rejoin resumes the seat and late drop-in sits out the current vote', () => {

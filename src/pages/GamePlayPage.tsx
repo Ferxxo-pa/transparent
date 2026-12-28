@@ -14,7 +14,7 @@ import { StorytellerPhase } from '../components/StorytellerPhase';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
 import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
-import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, modeIntro, resolvedRoundCount, showModeCue } from '../lib/gameDesign';
+import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, resolvedRoundCount, showModeCue } from '../lib/gameDesign';
 import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../components/GameChrome';
 
 export const GamePlayPage: React.FC = () => {
@@ -260,11 +260,7 @@ export const GamePlayPage: React.FC = () => {
     };
   }
 
-  const ModeCue = () => cueHold.current?.show ? (
-    <p className="mono" style={{ width: '100%', textAlign: 'center', fontSize: 12, color: 'rgba(255,255,255,0.45)', margin: '-8px 0 12px' }}>
-      {modeIntro(modeNow)}
-    </p>
-  ) : null;
+  const ModeCue = () => null;
 
   // ── Subject card ────────────────────────────────────────────
   const SubjectCard = () => (
@@ -272,9 +268,8 @@ export const GamePlayPage: React.FC = () => {
       <Avatar emoji="🔥" color="var(--pink)" size={40} />
       <div style={{ flex: 1 }}>
         <p className="display" style={{ fontSize: 20, lineHeight: 1.2, color: '#fff' }}>
-          {(player?.name ?? 'unknown').toLowerCase()}{isHotSeat ? ' (you)' : ''}
+          {(player?.name ?? 'unknown').toLowerCase()} · hot seat
         </p>
-        <p style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)' }}>in the hot seat</p>
       </div>
     </div>
   );
@@ -344,7 +339,7 @@ export const GamePlayPage: React.FC = () => {
   const VoteButtons = () => (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
       <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.78)', textAlign: 'center', margin: 0 }}>
-        {votesIn} of {voterCount} voted
+        {votesIn}/{voterCount} voted
       </p>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
         <motion.button
@@ -400,7 +395,6 @@ export const GamePlayPage: React.FC = () => {
   // ── Storyteller Mode (pure or free-for-all round) ────────────
   const isStorytellerRound = phase && phase.startsWith('storyteller-');
   if (isStorytellerRound) {
-    const finalRound = round >= total;
     return (
       <div className="page page--game phase-shell fade-in">
         <Blobs palette="story" />
@@ -441,32 +435,32 @@ export const GamePlayPage: React.FC = () => {
         <div className="phase-dock" style={{ position: 'relative', zIndex: 1 }}>
           {phase === 'storyteller-prep' && isHotSeat && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <button type="button" className="btn btn-ghost" style={{ height: 88 }} onClick={() => storytellerChoose('truth')}>Truth</button>
-              <button type="button" className="btn btn-ghost" style={{ height: 88 }} onClick={() => storytellerChoose('fake')}>Bluff</button>
+              <button type="button" className="vote-btn is-truth" style={{ height: 88 }} onClick={() => storytellerChoose('truth')}>truth</button>
+              <button type="button" className="vote-btn is-bluff" style={{ height: 88 }} onClick={() => storytellerChoose('fake')}>bluff</button>
             </div>
           )}
           {phase === 'storyteller-telling' && (isHotSeat || isHost) && (
-            <button type="button" className="btn btn-degen" onClick={() => storytellerAdvance()}>done telling</button>
+            <button type="button" className="btn btn-degen" onClick={() => storytellerAdvance()}>done</button>
           )}
           {phase === 'storyteller-voting' && !isHotSeat && !myVote && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
-              <button type="button" className="btn btn-ghost" style={{ height: 72 }} onClick={() => castVote('transparent')}>Truth</button>
-              <button type="button" className="btn btn-ghost" style={{ height: 72 }} onClick={() => castVote('fake')}>Bluff</button>
+              <button type="button" className="vote-btn is-truth" style={{ height: 72 }} onClick={() => castVote('transparent')}>truth</button>
+              <button type="button" className="vote-btn is-bluff" style={{ height: 72 }} onClick={() => castVote('fake')}>bluff</button>
             </div>
           )}
           {phase === 'storyteller-voting' && isHost && (
             <button type="button" className="btn btn-degen" onClick={() => lockVotes()}>
-              {votesIn >= voterCount ? 'reveal answer' : 'lock votes & continue'}
+              {votesIn >= voterCount ? 'reveal' : 'lock'}
             </button>
           )}
           {phase === 'storyteller-reveal' && (
             <>
               <p className="mono" style={{ textAlign: 'center', fontSize: 13, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums', margin: 0 }}>
-                {finalRound ? 'results' : 'next round'} in {remainingSeconds(gameState.phaseDeadlineAt, 12)}s
+                next · {remainingSeconds(gameState.phaseDeadlineAt, 12)}s
               </p>
               {isHost && (
                 <button type="button" className="btn btn-degen" onClick={() => storytellerAdvance()}>
-                  {finalRound ? 'see results' : 'next round'}
+                  next
                 </button>
               )}
             </>
@@ -623,7 +617,7 @@ export const GamePlayPage: React.FC = () => {
                 });
               }}
             >
-              highlight · +1 vote · 10 cr
+              boost · +1 vote · 10 cr
             </button>
           </div>
         )}
@@ -647,7 +641,7 @@ export const GamePlayPage: React.FC = () => {
             <QuestionCard question={gameState.currentQuestion || 'no question selected'} />
             {!isHotSeat && (
               <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11, textTransform: 'lowercase' }}>
-                listen to {(player?.name || '').toLowerCase()}'s answer…
+                listening
               </p>
             )}
           </div>
@@ -655,7 +649,7 @@ export const GamePlayPage: React.FC = () => {
         {(isHotSeat || isHost) && (
           <div className="phase-dock">
             <ActionDock>
-              <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
+              <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done</button>
             </ActionDock>
           </div>
         )}
@@ -678,7 +672,7 @@ export const GamePlayPage: React.FC = () => {
             <QuestionCard question={gameState.currentQuestion} />
             {!isHotSeat && (
               <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11 }}>
-                listen to {(player?.name || '').toLowerCase()}'s answer…
+                listening
               </p>
             )}
           </div>
@@ -686,10 +680,10 @@ export const GamePlayPage: React.FC = () => {
         {(isHotSeat || isHost) && (
           <div className="phase-dock">
             <ActionDock>
-              <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done answering ✓</button>
+              <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done</button>
               {isHotSeat && isClassicMode && (
                 <SecondaryButton onClick={skipQuestion}>
-                  skip question · {staked ? (subMode === 'all-or-nothing' ? 'lose entire buy-in' : 'lose 15%') : FREE_SKIP_COPY}
+                  skip · {staked ? (subMode === 'all-or-nothing' ? 'lose buy-in' : 'lose 15%') : FREE_SKIP_COPY}
                 </SecondaryButton>
               )}
             </ActionDock>
@@ -718,19 +712,19 @@ export const GamePlayPage: React.FC = () => {
         <div className="phase-dock">
           <ActionDock>
             <div style={{ height: 56, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 16px', borderRadius: 999, border: '1px solid rgba(255,255,255,0.12)' }}>
-              <span className="mono" style={{ fontSize: 13, color: '#fff' }}>{isHotSeat ? 'answer follow-ups' : 'grill them'}</span>
+              <span className="mono" style={{ fontSize: 13, color: '#fff' }}>{isHotSeat ? 'answer' : 'grill them'}</span>
               <span className="mono" style={{ fontSize: 13, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums' }}>
-                {gameState.digDeeper?.callout ? `${gameState.digDeeper.callout.name} added 15s · ` : ''}{seconds}s left
+                {gameState.digDeeper?.callout ? `${gameState.digDeeper.callout.name} +15s · ` : ''}{seconds}s
               </span>
             </div>
             {gameState.players.some(p => p.id === myWallet) && (
               <SecondaryButton onClick={() => playDigDeeper()}>
-                {(gameState.digDeeper?.used ?? []).includes(myWallet) ? 'dig deeper · 10 cr' : 'dig deeper · free'}
+                {(gameState.digDeeper?.used ?? []).includes(myWallet) ? '+15s · 10 cr' : 'dig deeper · free'}
               </SecondaryButton>
             )}
             {(isHost || isHotSeat) && (
               <button className="btn-degen" onClick={() => endGrilling()} style={{ width: '100%', height: 56 }}>
-                end grilling
+                vote now
               </button>
             )}
           </ActionDock>
@@ -806,7 +800,7 @@ export const GamePlayPage: React.FC = () => {
         {!isHotSeat && <VoteButtons />}
         {isHost && (
           <button className="btn-degen" onClick={() => lockVotes()} disabled={!canLockVotes(votesIn, remainingSeconds(gameState.phaseDeadlineAt, 1) <= 0) && !isDev} style={{ width: '100%', height: 56 }}>
-            {allVotesIn ? 'next round →' : 'lock votes & continue'}
+            {allVotesIn ? 'next' : 'lock'}
           </button>
         )}
       </div>

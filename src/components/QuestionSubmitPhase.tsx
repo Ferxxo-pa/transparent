@@ -52,7 +52,7 @@ export const QuestionSubmitPhase: React.FC<Props> = ({ hotSeatPlayerName, onTime
         onClick={() => { void submitRef.current(); }}
         disabled={!question.trim()}
       >
-        Submit
+        send
       </button>,
     );
     return () => dockSlot(null);
@@ -74,7 +74,7 @@ export const QuestionSubmitPhase: React.FC<Props> = ({ hotSeatPlayerName, onTime
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%' }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
         <p className="display" style={{ fontSize: 28, lineHeight: '32px', margin: 0 }}>
-          ask <span className="italic-serif" style={{ color: 'var(--pink)', fontWeight: 400 }}>{hotSeatPlayerName.toLowerCase()}</span> a question
+          ask <span className="italic-serif" style={{ color: 'var(--pink)', fontWeight: 400 }}>{hotSeatPlayerName.toLowerCase()}</span>
         </p>
         <span className="mono" style={{ fontSize: 24, fontVariantNumeric: 'tabular-nums', color: 'var(--acid)' }}>{timeLeft}s</span>
       </div>
@@ -82,7 +82,7 @@ export const QuestionSubmitPhase: React.FC<Props> = ({ hotSeatPlayerName, onTime
         className="textarea"
         value={question}
         onChange={(e) => setQuestion(e.target.value)}
-        placeholder={`Ask ${hotSeatPlayerName} something they won't want to answer…`}
+        placeholder="ask anything..."
         maxLength={200}
         rows={5}
         style={{ minHeight: 144 }}

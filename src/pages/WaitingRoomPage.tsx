@@ -388,7 +388,7 @@ export const WaitingRoomPage: React.FC = () => {
               {loading
                 ? 'starting...'
                 : allReady
-                  ? 'send it 🚀'
+                  ? 'start game'
                   : `waiting on ${notReadyCount}...`}
             </motion.button>
           </>
@@ -432,7 +432,7 @@ export const WaitingRoomPage: React.FC = () => {
           onClick={() => setShowLeaveConfirm(true)}
           style={{ marginTop: 10, padding: '14px 0', fontSize: 14, textTransform: 'lowercase' }}
         >
-          leave lobby
+          leave
         </button>
       </div>
     </div>
