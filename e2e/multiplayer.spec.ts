@@ -387,6 +387,19 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
 });
 
 test('logo, under glass, crack the glass, and classic vote labels', async ({ browser }) => {
+  const guestHome = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await guestHome.goto('/');
+  const guestAge = guestHome.getByRole('button', { name: /18 or older/i });
+  if (await guestAge.isVisible().catch(() => false)) await guestAge.click();
+  await expect(guestHome.getByRole('button', { name: /^log in$/i })).toBeVisible();
+  await guestHome.waitForTimeout(700);
+  const loginBox = await guestHome.getByRole('button', { name: /^log in$/i }).boundingBox();
+  expect(loginBox && Math.abs((loginBox.x + loginBox.width) - 366)).toBeLessThanOrEqual(1);
+  const heroBox = await guestHome.locator('.home-hero').boundingBox();
+  expect(heroBox && Math.abs((heroBox.y + heroBox.height / 2) - 390)).toBeLessThanOrEqual(80);
+  await guestHome.screenshot({ path: '/opt/cursor/artifacts/home-centered-login-390.png' });
+  await guestHome.close();
+
   const home = await openPlayer(browser, 'host', '/');
   await home.page.setViewportSize({ width: 390, height: 844 });
   await expect(home.page.getByText('transparent')).toBeVisible();
@@ -400,7 +413,6 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   const homeCreate = await home.page.getByRole('button', { name: /create game/i }).boundingBox();
   expect(homeJoin && Math.abs(homeJoin.x - 24)).toBeLessThanOrEqual(1);
   expect(homeCreate && Math.abs((homeCreate.x + homeCreate.width) - 366)).toBeLessThanOrEqual(1);
-  await home.page.screenshot({ path: '/opt/cursor/artifacts/home-aligned-390.png' });
 
   const host = await openPlayer(browser, 'host', '/create');
   const code = await createRoom(host.page, 'classic');

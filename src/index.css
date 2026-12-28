@@ -444,15 +444,64 @@ body::before {
   padding-right: 24px;
   padding-bottom: max(28px, env(safe-area-inset-bottom, 0px));
 }
-.home-shell .phase-body { justify-content: flex-end; padding-bottom: 46px; }
-.home-shell .center-group { margin-block: 0; gap: 0; }
+.home-shell .phase-body {
+  justify-content: center;
+  align-items: center;
+  text-align: center;
+  padding-bottom: 0;
+}
+.home-shell .center-group { margin-block: 0; gap: 0; align-items: center; }
+.home-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.home-account { position: relative; }
+.home-login {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.14);
+  background: rgba(255,255,255,0.06);
+  color: #f4f0ea;
+  font-family: 'Geist', sans-serif;
+  font-size: 13px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.home-login-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--acid);
+}
+.home-logout {
+  position: absolute;
+  top: 40px;
+  right: 0;
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid rgba(255,255,255,0.14);
+  background: rgba(12,12,16,0.92);
+  color: #f4f0ea;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
 .home-aura {
   position: absolute;
   inset: -8%;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 95% 52% at 88% 15%, #c4ff3c55 0%, #74b82522 43%, transparent 78%),
-    radial-gradient(ellipse 65% 40% at 0% 75%, #ff3b8b12, transparent);
+    radial-gradient(ellipse 88% 48% at 50% 34%, #c4ff3c44 0%, #74b8251e 48%, transparent 78%),
+    radial-gradient(ellipse 65% 38% at 50% 78%, #ff3b8b14, transparent);
   animation: homeDrift 14s ease-in-out infinite alternate;
 }
 @keyframes homeDrift {
@@ -462,7 +511,7 @@ body::before {
 .home-hero {
   margin: 0;
   color: #f4f0ea;
-  font-size: clamp(52px, 17.4vw, 76px);
+  font-size: clamp(52px, 16.5vw, 72px);
   line-height: 0.92;
   letter-spacing: -0.065em;
   font-weight: 800;
@@ -474,8 +523,8 @@ body::before {
   font-family: 'Instrument Serif', Georgia, serif;
   font-style: italic;
   font-weight: 400;
-  font-size: 48px;
-  line-height: 50px;
+  font-size: 46px;
+  line-height: 48px;
   letter-spacing: -0.02em;
 }
 .home-support {
