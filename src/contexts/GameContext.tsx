@@ -18,6 +18,8 @@ import {
   EXPOSER_WRITER_CREDITS,
   pickEscalatedQuestionIndex,
   pickStorytellerPrompt,
+  pickLiarPrompt,
+  canCastLiarVote,
   resolvedRoundCount,
   roundMultiplier,
   STARTER_PLAY_CREDITS,
@@ -56,6 +58,10 @@ import {
   getQuestionVotesForRound,
   putStorytellerSecret,
   getStorytellerChoice,
+  getLiarRole,
+  startLiarRound,
+  castLiarVote as castLiarVoteRpc,
+  revealAndScoreLiar,
   issuePlayerSession,
   newPlayerSessionToken,
   readPlayerSession,
@@ -130,6 +136,8 @@ interface GameContextType {
   requestLeave: () => void;
   storytellerChoose: (choice: 'truth' | 'fake') => Promise<void>;
   storytellerAdvance: () => Promise<void>;
+  castLiarVote: (targetWallet: string) => Promise<void>;
+  liarAdvance: () => Promise<void>;
   leaveRequests: string[];
   approveLeave: (playerWallet: string) => Promise<void>;
   refreshPlayers: () => Promise<void>;
@@ -660,9 +668,48 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     state: GameState,
     nextRound: number,
     nextPlayer: string | null,
-    nextMode: 'classic' | 'exposer' | 'storyteller',
+    nextMode: 'classic' | 'exposer' | 'storyteller' | 'liar',
     history: Record<string, string>,
   ) => {
+    if (nextMode === 'liar') {
+      const prompt = pickLiarPrompt(state.spice, state.usedLiarPrompts ?? []);
+      const usedPrompts = [...(state.usedLiarPrompts ?? []), prompt];
+      const deadline = phaseDeadlineIso('liar-discuss');
+      if (gid) {
+        const ok = await startLiarRound({
+          gameId: gid,
+          round: nextRound,
+          prompt,
+          deadline,
+          scores: state.scores ?? {},
+          ffaBag: state.ffaBag ?? [],
+          usedPrompts,
+          history,
+        });
+        if (!ok) {
+          setError('Could not start the liar round');
+          return;
+        }
+      }
+      setGameState(prev => prev ? {
+        ...prev,
+        currentRound: nextRound,
+        currentQuestion: prompt,
+        storytellerPrompt: prompt,
+        gamePhase: 'liar-discuss',
+        votes: {}, voteCount: 0,
+        currentRoundMode: 'liar',
+        hotSeatHistory: history,
+        phaseDeadlineAt: deadline,
+        usedLiarPrompts: usedPrompts,
+        liarIsMe: null,
+        liarWallet: null,
+        liarVotes: {},
+        lastRoundDeltas: {},
+      } : null);
+      return;
+    }
+
     if (nextMode === 'storyteller') {
       const prompt = pickStorytellerPrompt(state.spice, state.usedStorytellerPrompts ?? []);
       const usedPrompts = [...(state.usedStorytellerPrompts ?? []), prompt];
@@ -809,12 +856,45 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       const history = historyWith({}, 0, firstPlayer);
       const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
-      const dealt = questionMode === 'free-for-all' ? dealFromBag([]) : { mode: activeRoundMode(questionMode), bag: [] as Array<'classic' | 'exposer' | 'storyteller'> };
+      const dealt = questionMode === 'free-for-all' ? dealFromBag([]) : { mode: activeRoundMode(questionMode), bag: [] as Array<'classic' | 'exposer' | 'storyteller' | 'liar'> };
       const startMode = dealt.mode;
       const credits: Record<string, number> = {};
       for (const p of gameState.players) credits[p.id] = STARTER_PLAY_CREDITS;
 
-      if (startMode === 'storyteller') {
+      if (startMode === 'liar') {
+        const prompt = pickLiarPrompt(gameState.spice, []);
+        const deadline = phaseDeadlineIso('liar-discuss');
+        const ok = await startLiarRound({
+          gameId: gid,
+          round: 0,
+          prompt,
+          deadline,
+          ffaBag: dealt.bag,
+          usedPrompts: [prompt],
+          history,
+          numQuestions: totalRounds,
+          credits,
+          status: 'playing',
+        });
+        if (!ok) throw new Error('Could not start the liar round');
+        setGameState((prev) => prev ? {
+          ...prev,
+          gameStatus: 'playing',
+          currentQuestion: prompt,
+          gamePhase: 'liar-discuss',
+          currentRound: 0,
+          currentRoundMode: 'liar',
+          hotSeatHistory: history,
+          phaseDeadlineAt: deadline,
+          numQuestions: totalRounds,
+          ffaBag: dealt.bag,
+          usedLiarPrompts: [prompt],
+          playerCredits: credits,
+          liarIsMe: null,
+          liarWallet: null,
+          liarVotes: {},
+        } : null);
+      } else if (startMode === 'storyteller') {
         const prompt = pickStorytellerPrompt(gameState.spice, []);
         const deadline = phaseDeadlineIso('storyteller-prep');
         await updateGameStatus(gid, {
@@ -1482,6 +1562,73 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   }, [gameState]);
 
+  const castLiarVote = useCallback(async (targetWallet: string) => {
+    if (!gameState) return;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!canCastLiarVote(wallet, targetWallet)) return;
+    if (gameState.gamePhase !== 'liar-vote') return;
+    if (gameState.liarVotes?.[wallet]) return;
+    const gid = gameState.gameId;
+    let votes = { ...(gameState.liarVotes ?? {}), [wallet]: targetWallet };
+    if (gid) {
+      const saved = await castLiarVoteRpc(gid, targetWallet);
+      if (!saved) {
+        setError('Could not cast that vote');
+        return;
+      }
+      votes = saved;
+    }
+    setGameState((prev) => prev ? { ...prev, liarVotes: votes, voteCount: Object.keys(votes).length } : null);
+  }, [gameState]);
+
+  const liarAdvance = useCallback(async () => {
+    if (!gameState) return;
+    const gid = gameState.gameId;
+    const phase = gameState.gamePhase;
+    if (phase === 'liar-discuss') {
+      const deadline = phaseDeadlineIso('liar-vote');
+      setGameState((prev) => prev ? { ...prev, gamePhase: 'liar-vote', phaseDeadlineAt: deadline, liarVotes: {}, voteCount: 0 } : null);
+      if (gid) await updateGameStatus(gid, { game_phase: 'liar-vote', phase_deadline_at: deadline, liar_votes: {} });
+      return;
+    }
+    if (phase === 'liar-vote') {
+      const deadline = phaseDeadlineIso('liar-reveal');
+      if (gid) {
+        const revealed = await revealAndScoreLiar(gid);
+        if (!revealed) {
+          setError('Could not reveal the liar');
+          return;
+        }
+        setGameState((prev) => prev ? {
+          ...prev,
+          gamePhase: 'liar-reveal',
+          liarWallet: revealed.liar,
+          liarVotes: revealed.votes,
+          scores: revealed.scores,
+          lastRoundDeltas: revealed.deltas,
+          scoredRounds: revealed.scoredRounds,
+          phaseDeadlineAt: deadline,
+        } : null);
+      }
+      return;
+    }
+    if (phase === 'liar-reveal') {
+      const nextRound = (gameState.currentRound ?? 0) + 1;
+      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+      if (nextRound >= totalRounds) {
+        setGameState((prev) => prev ? { ...prev, gameStatus: 'gameover' } : null);
+        if (gid) await updateGameStatus(gid, { status: 'gameover' });
+        return;
+      }
+      const nextPlayer = nextHotSeatId(gameState.players, gameState.currentPlayerInHotSeat);
+      const history = historyWith(gameState.hotSeatHistory, nextRound, nextPlayer);
+      const dealt = gameState.questionMode === 'free-for-all'
+        ? dealFromBag(gameState.ffaBag)
+        : { mode: 'liar' as const, bag: gameState.ffaBag ?? [] };
+      await startRound(gid, { ...gameState, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
+    }
+  }, [gameState, startRound]);
+
   const storytellerAdvance = useCallback(async () => {
     if (!gameState) return;
     const gid = gameState.gameId;
@@ -1769,6 +1916,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ]);
       const myWallet = walletRef.current?.publicKey?.toBase58() ?? '';
       const secretChoice = await getStorytellerChoice(gameId, myWallet).catch(() => null);
+      const liarRole = game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal'
+        ? await getLiarRole(gameId).catch(() => null)
+        : null;
 
       if (!stillThisRoom()) return;
       setRefreshError(null);
@@ -1843,6 +1993,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           submittedQuestions: mapQuestions(questions),
           questionVotes,
           storytellerChoice,
+          liarIsMe: liarRole,
+          liarWallet: game.game_phase === 'liar-reveal' ? ((game.liar_wallet as string | null) ?? prev.liarWallet ?? null) : null,
+          liarVotes: (game.liar_votes as Record<string, string> | null) ?? prev.liarVotes ?? {},
           ...(roundChanged ? { votes: {}, voteCount: 0 } : { votes: voteMap, voteCount: votesRes.length }),
         };
       });
@@ -2359,6 +2512,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         endGameNow,
         storytellerChoose,
         storytellerAdvance,
+        castLiarVote,
+        liarAdvance,
         skipQuestion,
         bidOnQuestion,
         castStakeVote,

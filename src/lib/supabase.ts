@@ -20,7 +20,7 @@ export interface GameRow {
 
   current_question_index: number;
   current_hot_seat_player: string | null;
-  question_mode: 'classic' | 'exposer' | 'storyteller' | 'free-for-all' | 'custom' | 'hot-take' | 'ai';
+  question_mode: 'classic' | 'exposer' | 'storyteller' | 'liar' | 'free-for-all' | 'custom' | 'hot-take' | 'ai';
   spice?: 'mild' | 'spicy' | null;
   custom_questions: string[] | null;
   game_phase: string | null;
@@ -32,7 +32,10 @@ export interface GameRow {
   question_pick_votes?: Record<string, number> | null;
   storyteller_choice?: 'truth' | 'fake' | null;
   game_pda?: string | null;
-  current_round_mode?: 'classic' | 'exposer' | 'storyteller' | null;
+  current_round_mode?: 'classic' | 'exposer' | 'storyteller' | 'liar' | null;
+  liar_wallet?: string | null;
+  liar_votes?: Record<string, string> | null;
+  used_liar_prompts?: string[] | null;
   storyteller_prompt?: string | null;
   classic_sub_mode?: 'all-or-nothing' | 'chip-away' | null;
   current_question_text?: string | null;
@@ -384,6 +387,84 @@ export async function revealAndScoreStoryteller(gameId: string): Promise<{
     scores: row.scores ?? {},
     deltas: row.deltas ?? {},
     scoredRounds: row.scored_rounds ?? [],
+  };
+}
+
+export async function getLiarRole(gameId: string): Promise<boolean | null> {
+  const { data, error } = await supabase.rpc('get_liar_role', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  return Boolean((data as { isLiar?: boolean }).isLiar);
+}
+
+export async function startLiarRound(args: {
+  gameId: string;
+  round: number;
+  prompt: string;
+  deadline: string | null;
+  scores?: unknown;
+  ffaBag?: unknown;
+  usedPrompts?: string[];
+  history?: unknown;
+  numQuestions?: number;
+  credits?: unknown;
+  status?: string;
+}): Promise<boolean> {
+  const { error } = await supabase.rpc('start_liar_round', {
+    p_game_id: args.gameId,
+    p_token: readPlayerSession(args.gameId),
+    p_round: args.round,
+    p_prompt: args.prompt,
+    p_deadline: args.deadline,
+    p_scores: args.scores ?? null,
+    p_ffa_bag: args.ffaBag ?? null,
+    p_used_prompts: args.usedPrompts ?? null,
+    p_hot_seat_history: args.history ?? null,
+    p_num_questions: args.numQuestions ?? null,
+    p_player_credits: args.credits ?? null,
+    p_status: args.status ?? null,
+  });
+  return !error;
+}
+
+export async function castLiarVote(gameId: string, target: string): Promise<Record<string, string> | null> {
+  const { data, error } = await supabase.rpc('cast_liar_vote', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+    p_target: target,
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  return data as Record<string, string>;
+}
+
+export async function revealAndScoreLiar(gameId: string): Promise<{
+  liar: string;
+  scores: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+  deltas: Record<string, number>;
+  scoredRounds: number[];
+  votes: Record<string, string>;
+} | null> {
+  const { data, error } = await supabase.rpc('reveal_and_score_liar', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  const row = data as {
+    liar?: string;
+    scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+    deltas?: Record<string, number>;
+    scored_rounds?: number[];
+    votes?: Record<string, string>;
+  };
+  if (!row.liar) return null;
+  return {
+    liar: row.liar,
+    scores: row.scores ?? {},
+    deltas: row.deltas ?? {},
+    scoredRounds: row.scored_rounds ?? [],
+    votes: row.votes ?? {},
   };
 }
 

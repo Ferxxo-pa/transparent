@@ -11,6 +11,7 @@ import { RaisePot } from '../components/RaisePot';
 import { QUESTIONS } from '../types/game';
 import { questionIndices } from '../lib/spice';
 import { StorytellerPhase } from '../components/StorytellerPhase';
+import { LiarRound } from '../components/LiarRound';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
 import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
@@ -19,7 +20,7 @@ import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../componen
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, castVote, advanceHotTakePhase, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame, endGrilling, lockVotes, playDigDeeper, boostQuestion } = useGame();
+  const { gameState, castVote, advanceHotTakePhase, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, castLiarVote, liarAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame, endGrilling, lockVotes, playDigDeeper, boostQuestion } = useGame();
   const { publicKey } = usePrivyWallet();
 
   const isTestMode = gameState?.roomCode === '000-000';
@@ -135,6 +136,14 @@ export const GamePlayPage: React.FC = () => {
     const hotSeatWallet = gameState.currentPlayerInHotSeat;
     const eligible = eligibleVoterCount(gameState.players, gameState.currentRound ?? 0, hotSeatWallet);
     const needed = Math.max(eligible, 1);
+    const liarVotesIn = Object.keys(gameState.liarVotes ?? {}).length;
+    if (phase === 'liar-vote' && liarVotesIn >= gameState.players.length && gameState.players.length > 0) {
+      const t = setTimeout(() => {
+        setAutoAdvanced(currentRound);
+        liarAdvance();
+      }, 800);
+      return () => clearTimeout(t);
+    }
     if (gameState.voteCount >= needed && needed > 0) {
       const t = setTimeout(() => {
         setAutoAdvanced(currentRound);
@@ -143,11 +152,13 @@ export const GamePlayPage: React.FC = () => {
           storytellerAdvance();
         } else if (phase === 'voting-honesty') {
           advanceHotTakePhase();
+        } else if (phase === 'liar-vote') {
+          liarAdvance();
         }
       }, 2000);
       return () => clearTimeout(t);
     }
-  }, [gameState?.voteCount, gameState?.currentRound, gameState?.gamePhase, isHost, autoAdvanced, storytellerAdvance, advanceHotTakePhase]);
+  }, [gameState?.voteCount, gameState?.liarVotes, gameState?.currentRound, gameState?.gamePhase, isHost, autoAdvanced, storytellerAdvance, liarAdvance, advanceHotTakePhase]);
 
   const advance = useCallback(() => {
     if (isHost || isHotSeat) advanceHotTakePhase();
@@ -178,11 +189,12 @@ export const GamePlayPage: React.FC = () => {
       if (live.phase === 'storyteller-telling') storytellerAdvance();
       if (live.phase === 'cross-exam') endGrilling();
       if (live.phase === 'storyteller-reveal') storytellerAdvance();
+      if (live.phase === 'liar-discuss' || live.phase === 'liar-vote' || live.phase === 'liar-reveal') liarAdvance();
       if ((live.phase === 'voting-honesty' || live.phase === 'storyteller-voting') && live.voteCount >= 1) lockVotes();
     };
     const id = setInterval(tick, 500);
     return () => clearInterval(id);
-  }, [isHost, advanceHotTakePhase, storytellerAdvance, endGrilling, lockVotes]);
+  }, [isHost, advanceHotTakePhase, storytellerAdvance, liarAdvance, endGrilling, lockVotes]);
 
   if (!gameState) return null;
 
@@ -227,7 +239,7 @@ export const GamePlayPage: React.FC = () => {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
         <PillChip tone="gold">{round} / {total}</PillChip>
         <PillChip>{credits} cr</PillChip>
-        {phase !== 'storyteller-reveal' && <button
+        {phase !== 'storyteller-reveal' && phase !== 'liar-reveal' && <button
           type="button"
           aria-label="Scores"
           onClick={() => setShowScores(true)}
@@ -391,6 +403,23 @@ export const GamePlayPage: React.FC = () => {
       myWallet={myWallet}
     />
   );
+
+  const isLiarRound = phase === 'liar-discuss' || phase === 'liar-vote' || phase === 'liar-reveal';
+  if (isLiarRound) {
+    return (
+      <LiarRound
+        gameState={gameState}
+        myWallet={myWallet}
+        isHost={isHost}
+        round={round}
+        total={total}
+        onVote={castLiarVote}
+        onAdvance={liarAdvance}
+        topBar={<TopBar />}
+        scoreSheet={phase !== 'liar-reveal' ? <ScoreSheet /> : null}
+      />
+    );
+  }
 
   // ── Storyteller Mode (pure or free-for-all round) ────────────
   const isStorytellerRound = phase && phase.startsWith('storyteller-');

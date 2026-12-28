@@ -9,7 +9,7 @@ export interface Player {
   joinedRound?: number;
 }
 
-export type QuestionMode = 'classic' | 'exposer' | 'storyteller' | 'free-for-all';
+export type QuestionMode = 'classic' | 'exposer' | 'storyteller' | 'liar' | 'free-for-all';
 
 export type ClassicSubMode = 'all-or-nothing' | 'chip-away';
 
@@ -82,7 +82,10 @@ export type GamePhase =
   | 'storyteller-prep'      // Hot-seat player sees prompt + chooses truth/fake
   | 'storyteller-telling'   // Hot-seat player tells their story to the group
   | 'storyteller-voting'    // Group votes with their stake: real or cap?
-  | 'storyteller-reveal';   // Reveal if it was truth or fake + settle stakes
+  | 'storyteller-reveal'   // Reveal if it was truth or fake + settle stakes
+  | 'liar-discuss'
+  | 'liar-vote'
+  | 'liar-reveal';
 
 export interface SubmittedQuestion {
   id: string;
@@ -130,7 +133,13 @@ export interface GameState {
   /** Host is on the player roster and plays from their phone */
   hostPlays?: boolean;
   /** Remaining shuffled free-for-all modes */
-  ffaBag?: Array<'classic' | 'exposer' | 'storyteller'>;
+  ffaBag?: Array<'classic' | 'exposer' | 'storyteller' | 'liar'>;
+  usedLiarPrompts?: string[];
+  /** Private role for the local player. Never includes the liar wallet before reveal. */
+  liarIsMe?: boolean | null;
+  /** Published only during liar-reveal. */
+  liarWallet?: string | null;
+  liarVotes?: Record<string, string>;
   usedStorytellerPrompts?: string[];
   digDeeper?: {
     used?: string[];
@@ -174,7 +183,7 @@ export interface GameState {
   /** Storyteller mode: stake-based votes — wallet -> { vote, stakeAmount } */
   stakeVotes?: Record<string, { vote: 'transparent' | 'fake'; stake: number }>;
   /** Free-for-all: which mode is active for the current round */
-  currentRoundMode?: 'classic' | 'exposer' | 'storyteller';
+  currentRoundMode?: 'classic' | 'exposer' | 'storyteller' | 'liar';
   /** Whether the host controls question author visibility in exposer mode */
   exposerShowAuthors?: boolean;
   /** Shared phase deadline (ISO) so every device shows the same timer */

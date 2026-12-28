@@ -6,6 +6,9 @@ import {
   applyExposerWriterBonus,
   applyHighlightSpend,
   applyStorytellerScore,
+  applyLiarScore,
+  canCastLiarVote,
+  pickLiarWallet,
   canIssuePlayerSession,
   canLockVotes,
   canSubmitExposerQuestion,
@@ -67,14 +70,14 @@ test('auto rounds scale with the table and finale is 2x', () => {
 test('free-for-all bag deals every mode before repeating', () => {
   let bag: ReturnType<typeof shuffleBag> = [];
   const seen: string[] = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     const dealt = dealFromBag(bag, () => 0.1);
     seen.push(dealt.mode);
     bag = dealt.bag;
   }
-  assert.deepEqual([...seen].sort(), ['classic', 'exposer', 'storyteller']);
-  const fourth = dealFromBag(bag, () => 0.2);
-  assert.ok(['classic', 'exposer', 'storyteller'].includes(fourth.mode));
+  assert.deepEqual([...seen].sort(), ['classic', 'exposer', 'liar', 'storyteller']);
+  const fifth = dealFromBag(bag, () => 0.2);
+  assert.ok(['classic', 'exposer', 'storyteller', 'liar'].includes(fifth.mode));
 });
 
 test('classic honesty scoring uses stored points and fake rounds, not vote rebuilds', () => {
@@ -240,6 +243,26 @@ test('exposer highlight spend deducts 10 credits', () => {
   const blocked = applyHighlightSpend({ maya: 5 }, 'maya');
   assert.equal(blocked.ok, false);
   assert.equal(blocked.credits.maya, 5);
+});
+
+test('liar scoring rewards catches, a hidden liar, the finale, and blocks self votes', () => {
+  assert.equal(canCastLiarVote('alex', 'alex'), false);
+  assert.equal(canCastLiarVote('alex', 'sam'), true);
+  const caught = applyLiarScore({}, 'sam', { alex: 'sam', jordan: 'sam', sam: 'alex' }, 1);
+  assert.equal(caught.scores.alex?.points, 1);
+  assert.equal(caught.scores.jordan?.points, 1);
+  assert.equal(caught.scores.sam?.points ?? 0, 0);
+  const fooled = applyLiarScore({}, 'sam', { alex: 'jordan', jordan: 'alex', sam: 'alex' }, 1);
+  assert.equal(fooled.scores.sam?.points, 2);
+  const finale = applyLiarScore({}, 'sam', { alex: 'jordan', jordan: 'alex' }, 2);
+  assert.equal(finale.scores.sam?.points, 4);
+  const picks = new Set<string>();
+  for (let i = 0; i < 20; i++) {
+    const pick = pickLiarWallet(['a', 'b', 'c'], 'a', () => 0);
+    picks.add(pick ?? '');
+    assert.notEqual(pick, 'a');
+  }
+  assert.equal(picks.size, 1);
 });
 
 test('game over headline matches the mode', () => {

@@ -12,7 +12,7 @@ import {
   verifySun,
 } from '../supabase/functions/_shared/ntag424.ts';
 import { decideNtagTap, MAX_CARDS_PER_USER, STARTER_CREDITS } from '../supabase/functions/_shared/cards.ts';
-import { applyStorytellerScore, canIssuePlayerSession } from '../src/lib/gameDesign.ts';
+import { applyLiarScore, applyStorytellerScore, canCastLiarVote, canIssuePlayerSession, pickLiarWallet } from '../src/lib/gameDesign.ts';
 
 const PORT = Number(process.env.E2E_BACKEND_PORT || 54321);
 const META_KEY = new Uint8Array(16);
@@ -31,6 +31,8 @@ const db = {
   cards: [] as Row[],
   credits_ledger: [] as Row[],
   storyteller_secrets: [] as Row[],
+  liar_secrets: [] as Row[],
+  liar_votes: [] as Row[],
   player_sessions: [] as Row[],
   card_claim_rate: new Map<string, number>(),
 };
@@ -238,6 +240,122 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
       scores: scoredResult.scores,
       deltas: scoredResult.deltas,
       scored_rounds: scored,
+    });
+  }
+  if (name === 'start_liar_round') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game || !session || session.wallet !== game.host_wallet) {
+      return json(res, 403, { message: 'only the host may start a liar round' });
+    }
+    const round = Number(body.p_round ?? 0);
+    const prev = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === round - 1);
+    const seated = db.players
+      .filter((p) => p.game_id === body.p_game_id && Number(p.joined_round ?? 0) <= round)
+      .map((p) => String(p.wallet_address));
+    const liar = pickLiarWallet(seated, (prev?.liar_wallet as string | undefined) ?? null);
+    if (!liar) return json(res, 400, { message: 'no players' });
+    const existing = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === round);
+    if (existing) existing.liar_wallet = liar;
+    else db.liar_secrets.push({ game_id: body.p_game_id, round, liar_wallet: liar });
+    db.liar_votes = db.liar_votes.filter((v) => !(v.game_id === body.p_game_id && v.round === round));
+    Object.assign(game, {
+      status: body.p_status ?? game.status,
+      current_round: round,
+      game_phase: 'liar-discuss',
+      current_round_mode: 'liar',
+      current_question_text: body.p_prompt,
+      storyteller_prompt: body.p_prompt,
+      phase_deadline_at: body.p_deadline,
+      liar_wallet: null,
+      liar_votes: {},
+      scores: body.p_scores ?? game.scores,
+      ffa_bag: body.p_ffa_bag ?? game.ffa_bag,
+      used_liar_prompts: body.p_used_prompts ?? game.used_liar_prompts,
+      hot_seat_history: body.p_hot_seat_history ?? game.hot_seat_history,
+      num_questions: body.p_num_questions ?? game.num_questions,
+      player_credits: body.p_player_credits ?? game.player_credits,
+      last_round_deltas: {},
+      storyteller_choice: null,
+    });
+    return json(res, 200, null);
+  }
+  if (name === 'get_liar_role') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game || !session) return json(res, 200, null);
+    const secret = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
+    if (!secret) return json(res, 200, null);
+    return json(res, 200, { isLiar: session.wallet === secret.liar_wallet });
+  }
+  if (name === 'cast_liar_vote') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game || !session) return json(res, 401, { message: 'player session required' });
+    if (!canCastLiarVote(String(session.wallet), String(body.p_target ?? ''))) {
+      return json(res, 400, { message: 'cannot vote for yourself' });
+    }
+    if (game.game_phase !== 'liar-vote') return json(res, 400, { message: 'voting is closed' });
+    const round = Number(game.current_round ?? 0);
+    const existing = db.liar_votes.find((v) => v.game_id === body.p_game_id && v.round === round && v.voter_wallet === session.wallet);
+    if (!existing) {
+      db.liar_votes.push({ game_id: body.p_game_id, round, voter_wallet: session.wallet, target_wallet: body.p_target });
+    }
+    const votes: Record<string, string> = {};
+    for (const vote of db.liar_votes.filter((v) => v.game_id === body.p_game_id && v.round === round)) {
+      votes[String(vote.voter_wallet)] = String(vote.target_wallet);
+    }
+    game.liar_votes = votes;
+    return json(res, 200, votes);
+  }
+  if (name === 'reveal_and_score_liar') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game) return json(res, 404, { message: 'game not found' });
+    if (!session) return json(res, 401, { message: 'player session required' });
+    const round = Number(game.current_round ?? 0);
+    const secret = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === round);
+    if (!secret) return json(res, 400, { message: 'liar missing' });
+    const scored = Array.isArray(game.scored_rounds) ? [...(game.scored_rounds as number[])] : [];
+    if (scored.includes(round)) {
+      game.game_phase = 'liar-reveal';
+      game.liar_wallet = secret.liar_wallet;
+      return json(res, 200, {
+        liar: secret.liar_wallet,
+        scores: game.scores ?? {},
+        deltas: game.last_round_deltas ?? {},
+        scored_rounds: scored,
+        votes: game.liar_votes ?? {},
+      });
+    }
+    const votes: Record<string, string> = {};
+    for (const vote of db.liar_votes.filter((v) => v.game_id === body.p_game_id && v.round === round)) {
+      votes[String(vote.voter_wallet)] = String(vote.target_wallet);
+    }
+    const total = Number(game.num_questions ?? 0) > 0
+      ? Number(game.num_questions)
+      : db.players.filter((p) => p.game_id === body.p_game_id).length;
+    const multiplier = total > 0 && round === total - 1 ? 2 : 1;
+    const scoredResult = applyLiarScore(
+      (game.scores as Record<string, { transparent: number; fake: number; rounds: number; points?: number }>) ?? {},
+      String(secret.liar_wallet),
+      votes,
+      multiplier,
+    );
+    scored.push(round);
+    game.game_phase = 'liar-reveal';
+    game.liar_wallet = secret.liar_wallet;
+    game.liar_votes = votes;
+    game.scores = scoredResult.scores;
+    game.last_round_deltas = scoredResult.deltas;
+    game.scored_rounds = scored;
+    game.phase_deadline_at = new Date(Date.now() + 2000).toISOString();
+    return json(res, 200, {
+      liar: secret.liar_wallet,
+      scores: scoredResult.scores,
+      deltas: scoredResult.deltas,
+      scored_rounds: scored,
+      votes,
     });
   }
   if (name === 'get_storyteller_choice') {

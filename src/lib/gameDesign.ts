@@ -1,9 +1,9 @@
 import { QUESTIONS, STORYTELLER_PROMPTS, type PlayerScore } from '../types/game.ts';
 import { isMildQuestion, questionIndices, type SpiceSetting } from './spice.ts';
 
-export type RoundMode = 'classic' | 'exposer' | 'storyteller';
+export type RoundMode = 'classic' | 'exposer' | 'storyteller' | 'liar';
 
-export const FFA_BAG: RoundMode[] = ['classic', 'exposer', 'storyteller'];
+export const FFA_BAG: RoundMode[] = ['classic', 'exposer', 'storyteller', 'liar'];
 export const DIG_DEEPER_COST = 10;
 export const EXPOSER_WRITER_CREDITS = 10;
 export const STARTER_PLAY_CREDITS = 100;
@@ -139,6 +139,86 @@ export const MILD_STORYTELLER_PROMPTS: readonly string[] = [
 export function storytellerPromptPool(spice: SpiceSetting | undefined): string[] {
   if (spice === 'spicy') return [...STORYTELLER_PROMPTS, ...MILD_STORYTELLER_PROMPTS.filter((p) => !STORYTELLER_PROMPTS.includes(p))];
   return [...MILD_STORYTELLER_PROMPTS];
+}
+
+export const MILD_LIAR_PROMPTS: readonly string[] = [
+  'What is a small habit you hope nobody notices?',
+  'What is the last thing you pretended to understand?',
+  'What is a compliment you still remember?',
+  'What is the most ordinary thing that made your day?',
+  'What is a rule you quietly ignore?',
+  'What is the snack you would defend?',
+  'What is a song you know every word of?',
+  'What is the last excuse you used to leave early?',
+  'What is something you are weirdly proud of?',
+  'What is a place you go when you want quiet?',
+  'What is the chore you always put off?',
+  'What is a nickname you never asked for?',
+];
+
+export function liarPromptPool(spice: SpiceSetting | undefined): string[] {
+  if (spice === 'spicy') return [...MILD_LIAR_PROMPTS, ...STORYTELLER_PROMPTS];
+  return [...MILD_LIAR_PROMPTS];
+}
+
+export function pickLiarPrompt(
+  spice: SpiceSetting | undefined,
+  used: string[],
+  rng: () => number = Math.random,
+): string {
+  const pool = liarPromptPool(spice);
+  const unused = pool.filter((prompt) => !used.includes(prompt));
+  const source = unused.length > 0 ? unused : pool;
+  return source[Math.floor(rng() * source.length)] ?? pool[0]!;
+}
+
+export function pickLiarWallet(
+  playerIds: string[],
+  previousLiar: string | null | undefined,
+  rng: () => number = Math.random,
+): string | null {
+  if (playerIds.length === 0) return null;
+  const pool = playerIds.length >= 3 && previousLiar
+    ? playerIds.filter((id) => id !== previousLiar)
+    : playerIds;
+  const source = pool.length > 0 ? pool : playerIds;
+  return source[Math.floor(rng() * source.length)] ?? source[0] ?? null;
+}
+
+export function canCastLiarVote(voter: string, target: string): boolean {
+  return Boolean(voter && target && voter !== target);
+}
+
+export function applyLiarScore(
+  scores: Record<string, PlayerScore>,
+  liarWallet: string,
+  votes: Record<string, string>,
+  multiplier = 1,
+): { scores: Record<string, PlayerScore>; deltas: Record<string, number> } {
+  const next = { ...scores };
+  const deltas: Record<string, number> = {};
+  const entries = Object.entries(votes).filter(([voter, target]) => canCastLiarVote(voter, target));
+  let caught = 0;
+  for (const [voter, target] of entries) {
+    const existing = scoreOf(next, voter);
+    const delta = target === liarWallet ? multiplier : 0;
+    if (target === liarWallet) caught += 1;
+    next[voter] = {
+      ...existing,
+      rounds: existing.rounds + 1,
+      points: (existing.points ?? 0) + delta,
+    };
+    deltas[voter] = (deltas[voter] ?? 0) + delta;
+  }
+  const liarDelta = caught < entries.length / 2 ? 2 * multiplier : 0;
+  const liar = scoreOf(next, liarWallet);
+  next[liarWallet] = {
+    ...liar,
+    rounds: liar.rounds + (deltas[liarWallet] == null ? 1 : 0),
+    points: (liar.points ?? 0) + liarDelta,
+  };
+  deltas[liarWallet] = (deltas[liarWallet] ?? 0) + liarDelta;
+  return { scores: next, deltas };
 }
 
 export function pickStorytellerPrompt(

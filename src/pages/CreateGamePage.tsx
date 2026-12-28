@@ -13,12 +13,13 @@ import type { SpiceSetting } from '../lib/spice';
 
 /* ── Mode definitions ────────────────────────────────────── */
 
-const MODE_COLOR: Record<string, string> = { classic: 'var(--acid)', exposer: 'var(--pink)', storyteller: 'var(--tangerine)', 'free-for-all': 'var(--azure)' };
+const MODE_COLOR: Record<string, string> = { classic: 'var(--acid)', exposer: 'var(--pink)', storyteller: 'var(--tangerine)', liar: 'var(--coral)', 'free-for-all': 'var(--azure)' };
 
 const MODES: { id: QuestionMode; label: string; free: string; staked: string }[] = [
   { id: 'classic',      label: 'classic',      free: 'answer. room votes.', staked: 'answer or dodge.' },
   { id: 'exposer',      label: 'exposer',      free: 'friends write questions.', staked: 'friends write questions.' },
   { id: 'storyteller',  label: 'storyteller',  free: 'truth or bluff.', staked: 'truth or bluff.' },
+  { id: 'liar',         label: 'liar',         free: 'one person lies.', staked: 'one person lies.' },
   { id: 'free-for-all', label: 'free for all', free: 'modes mixed.', staked: 'modes mixed.' },
 ];
 
@@ -77,7 +78,7 @@ export const CreateGamePage: React.FC = () => {
     if (ok) navigate('/waiting');
   };
 
-  const label: React.CSSProperties = { fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.78)', margin: '10px 0 6px' };
+  const label: React.CSSProperties = { fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.78)', margin: '8px 0 4px' };
   const seg = (active: boolean): React.CSSProperties => ({
     flex: 1, height: 44, borderRadius: 22, cursor: 'pointer', fontFamily: 'inherit', fontSize: 15, fontWeight: 700,
     border: active ? 'none' : '1px solid rgba(255,255,255,0.12)', background: active ? 'linear-gradient(180deg, #d4ff52, #b5f522)' : 'rgba(255,255,255,0.08)', color: active ? '#0A0A0A' : 'rgba(255,255,255,0.85)', boxShadow: active ? 'inset 0 1px 0 rgba(255,255,255,0.55)' : 'inset 0 1px 0 rgba(255,255,255,0.12)',
@@ -93,7 +94,7 @@ export const CreateGamePage: React.FC = () => {
           {staked && <WalletChip />}
         </div>
       <div className="phase-body" style={{ paddingTop: 8 }}>
-        <h2 className="display" style={{ fontSize: 28, lineHeight: '32px', marginTop: 8, width: '100%', color: '#fff' }}>
+        <h2 className="display" style={{ fontSize: 26, lineHeight: '30px', marginTop: 4, width: '100%', color: '#fff' }}>
           set the <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--pink)' }}>vibe.</span>
         </h2>
         {fromCard && (
@@ -113,7 +114,7 @@ export const CreateGamePage: React.FC = () => {
                 role="radio"
                 aria-checked={active}
                 onClick={() => setMode(m.id)}
-                style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, padding: '4px 0', marginBottom: 4, background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', width: '100%' }}
+                style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 36, padding: '1px 0', marginBottom: 0, background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', width: '100%' }}
               >
                 <span style={{ width: 8, height: 8, borderRadius: 4, marginTop: 7, flexShrink: 0, background: active ? MODE_COLOR[m.id] : 'rgba(255,255,255,0.15)' }} />
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>

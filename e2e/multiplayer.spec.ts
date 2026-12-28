@@ -38,7 +38,9 @@ async function openPlayer(browser: Browser, label: string, path: string) {
 async function createRoom(page: Page, modeLabel: string) {
   await page.getByRole('radio', { name: new RegExp(modeLabel, 'i') }).click();
   await page.getByRole('button', { name: '3', exact: true }).click();
-  await page.getByRole('button', { name: /create room/i }).click();
+  const create = page.getByRole('button', { name: /create room/i });
+  await expect(create).toBeEnabled();
+  await create.click();
   await expect(page).toHaveURL(/\/waiting/, { timeout: 20_000 });
   const body = await page.locator('body').innerText();
   const match = body.match(/\b\d{3}\s*-?\s*\d{3}\b/);
@@ -247,8 +249,8 @@ test('free-for-all starts with a shared round mode', async ({ browser }) => {
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
-  await expect(host.page.getByText(/^(classic|exposer|storyteller)$/i)).toBeVisible({ timeout: 15_000 });
-  const mode = (await host.page.getByText(/^(classic|exposer|storyteller)$/i).innerText()).toLowerCase();
+  await expect(host.page.getByText(/^(classic|exposer|storyteller|liar)$/i)).toBeVisible({ timeout: 15_000 });
+  const mode = (await host.page.getByText(/^(classic|exposer|storyteller|liar)$/i).innerText()).toLowerCase();
   await expect(p1.page.getByText(new RegExp(`^${mode}$`, 'i'))).toBeVisible({ timeout: 15_000 });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
@@ -310,6 +312,65 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   await choice.click();
   await expect(voter.getByRole('button', { name: /boost · \+1 vote · 10 cr/i })).toBeVisible({ timeout: 10_000 });
   await closeAll(host, a, b);
+});
+
+test('liar mode hides the liar until reveal and scores the round', async ({ browser }) => {
+  const host = await openPlayer(browser, 'host', '/create');
+  await host.page.setViewportSize({ width: 390, height: 844 });
+  await expect(host.page.getByRole('radio', { name: /liar/i })).toBeVisible();
+  await expect(host.page.getByRole('radio', { name: /classic/i })).toBeVisible();
+  await expect(host.page.getByRole('radio', { name: /exposer/i })).toBeVisible();
+  await expect(host.page.getByRole('radio', { name: /storyteller/i })).toBeVisible();
+  await expect(host.page.getByRole('radio', { name: /free for all/i })).toBeVisible();
+  await host.page.waitForTimeout(500);
+  const createBox = await host.page.getByRole('button', { name: /create room/i }).boundingBox();
+  expect(createBox && createBox.y + createBox.height).toBeLessThanOrEqual(844 - 12);
+  expect(await host.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
+
+  const code = await createRoom(host.page, 'liar');
+  const digits = code.replace('-', '');
+  const p1 = await openPlayer(browser, 'maya', `/join/${digits}`);
+  const p2 = await openPlayer(browser, 'devon', `/join/${digits}`);
+  await hostReady(host.page);
+  await joinAndReady(p1.page);
+  await joinAndReady(p2.page);
+  await startGame(host.page, [p1.page, p2.page]);
+
+  const pages = [host.page, p1.page, p2.page];
+  await expect.poll(async () => {
+    let liars = 0;
+    let truth = 0;
+    for (const page of pages) {
+      if (await page.getByRole('button', { name: /you lie/i }).isVisible().catch(() => false)) liars += 1;
+      if (await page.getByRole('button', { name: /^truth$/i }).isVisible().catch(() => false)) truth += 1;
+    }
+    return liars === 1 && truth === 2;
+  }, { timeout: 15_000 }).toBeTruthy();
+
+  await host.page.screenshot({ path: '/opt/cursor/artifacts/liar-discuss-390.png' });
+  const shellBox = await host.page.locator('.phase-shell').boundingBox();
+  expect(shellBox?.height ?? 0).toBeGreaterThanOrEqual(840);
+  const dockBox = await host.page.locator('.phase-dock').boundingBox();
+  const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
+  expect(dockBottom).toBeGreaterThanOrEqual(800);
+  expect(dockBottom).toBeLessThanOrEqual(844);
+
+  await host.page.getByRole('button', { name: /vote now/i }).click();
+  await expect(p1.page.getByText(/who lied/i)).toBeVisible({ timeout: 10_000 });
+  await p1.page.screenshot({ path: '/opt/cursor/artifacts/liar-vote-390.png' });
+
+  for (const page of pages) {
+    const choice = page.locator('.phase-body button.question-card').first();
+    await expect(choice).toBeVisible({ timeout: 10_000 });
+    await choice.click();
+    await expect(page.getByText(/your vote/i)).toBeVisible({ timeout: 10_000 });
+  }
+
+  await expect(host.page.getByText(/was the liar|fooled the room/i)).toBeVisible({ timeout: 15_000 });
+  await expect(host.page.getByText(/caught them/i)).toBeVisible();
+  await host.page.screenshot({ path: '/opt/cursor/artifacts/liar-reveal-390.png' });
+  expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
+  await closeAll(host, p1, p2);
 });
 
 test('NTAG424 tap claim strips the query and rejects replay', async ({ browser }) => {

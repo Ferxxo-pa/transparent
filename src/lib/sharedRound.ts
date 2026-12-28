@@ -14,6 +14,9 @@ export const PHASE_SECONDS: Record<string, number> = E2E
       'cross-exam': 4,
       'voting-honesty': 5,
       'storyteller-voting': 5,
+      'liar-discuss': 4,
+      'liar-vote': 5,
+      'liar-reveal': 2,
     }
   : {
       'submitting-questions': 45,
@@ -24,6 +27,9 @@ export const PHASE_SECONDS: Record<string, number> = E2E
       'cross-exam': 35,
       'voting-honesty': 25,
       'storyteller-voting': 25,
+      'liar-discuss': 60,
+      'liar-vote': 15,
+      'liar-reveal': 12,
     };
 
 export function phaseDeadlineIso(phase?: string | null, extraSeconds = 0): string | null {
@@ -39,19 +45,19 @@ export function remainingSeconds(deadline?: string | null, fallback = 0): number
   return Math.max(0, Math.ceil(ms / 1000));
 }
 
-export type RoundMode = 'classic' | 'exposer' | 'storyteller';
+export type RoundMode = 'classic' | 'exposer' | 'storyteller' | 'liar';
 
 export function activeRoundMode(
   questionMode: QuestionMode,
   currentRoundMode?: RoundMode | null,
 ): RoundMode {
   if (questionMode === 'free-for-all') return currentRoundMode ?? 'classic';
-  if (questionMode === 'exposer' || questionMode === 'storyteller') return questionMode;
+  if (questionMode === 'exposer' || questionMode === 'storyteller' || questionMode === 'liar') return questionMode;
   return 'classic';
 }
 
 export function pickRoundMode(): RoundMode {
-  const modes: RoundMode[] = ['classic', 'exposer', 'storyteller'];
+  const modes: RoundMode[] = ['classic', 'exposer', 'storyteller', 'liar'];
   return modes[Math.floor(Math.random() * modes.length)]!;
 }
 
@@ -61,8 +67,8 @@ export function questionFromGameRow(game: GameRow, prev: GameState): string {
     (game.question_mode as QuestionMode) || prev.questionMode,
     (game.current_round_mode as RoundMode | null) ?? prev.currentRoundMode,
   );
-  if (mode === 'storyteller') {
-    return game.storyteller_prompt || prev.storytellerPrompt || prev.currentQuestion || '';
+  if (mode === 'storyteller' || mode === 'liar') {
+    return game.storyteller_prompt || game.current_question_text || prev.storytellerPrompt || prev.currentQuestion || '';
   }
   if (mode === 'exposer') {
     return prev.currentQuestion || '';
@@ -152,6 +158,10 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
     lastRoundDeltas: (game.last_round_deltas as Record<string, number> | null) ?? prev.lastRoundDeltas,
     playerCredits: (game.player_credits as Record<string, number> | null) ?? prev.playerCredits,
     scoredRounds: game.scored_rounds ?? prev.scoredRounds,
+    usedLiarPrompts: game.used_liar_prompts ?? prev.usedLiarPrompts,
+    liarVotes: (game.liar_votes as Record<string, string> | null) ?? prev.liarVotes ?? {},
+    liarWallet: game.game_phase === 'liar-reveal' ? (game.liar_wallet ?? prev.liarWallet ?? null) : null,
+    liarIsMe: roundChanged ? null : prev.liarIsMe,
     storytellerChoice: reveal
       ? (game.storyteller_choice ?? prev.storytellerChoice ?? null)
       : (prev.storytellerChoice ?? null),
