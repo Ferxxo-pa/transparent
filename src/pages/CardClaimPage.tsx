@@ -155,7 +155,7 @@ const CardClaimInner: React.FC<{
           nfc card
         </p>
         <h1 className="display" style={{ fontSize: 34, margin: '8px 0 12px' }}>
-          {result ? (genuineLaterTap ? 'genuine card' : role === 'host' ? 'host card' : 'player card') : ntagTap ? 'tap to claim' : 'claim this card'}
+          {result ? (genuineLaterTap ? 'genuine card' : role === 'host' ? 'host card' : 'player card') : 'claim this card'}
         </h1>
 
         {!canClaim && (
@@ -192,7 +192,7 @@ const CardClaimInner: React.FC<{
               </button>
             )}
             {authenticated && (
-              <button type="button" onClick={() => logout()} className="mono" style={{ marginTop: 12, background: 'none', border: 'none', color: 'var(--ink-faint)', cursor: 'pointer' }}>
+              <button type="button" onClick={() => logout()} className="mono" style={{ marginTop: 12, minHeight: 44, background: 'none', border: 'none', color: 'rgba(255,255,255,0.78)', cursor: 'pointer', textDecoration: 'underline' }}>
                 use a different email
               </button>
             )}

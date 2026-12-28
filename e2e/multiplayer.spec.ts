@@ -102,7 +102,7 @@ async function startGame(host: Page, players: Page[]) {
 }
 
 async function voteIfPossible(page: Page) {
-  const btn = page.getByRole('button', { name: /^(transparent|real)$/i }).first();
+  const btn = page.getByRole('button', { name: /^(transparent|truth)$/i }).first();
   if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
     await btn.click();
   }
@@ -134,15 +134,15 @@ test('classic multiplayer free-play reaches game over', async ({ browser }) => {
   for (let round = 0; round < 3; round++) {
     await expect(host.page.getByText(/in the hot seat/i)).toBeVisible({ timeout: 15_000 });
     await finishAnswerAndGrill([host.page, p1.page, p2.page]);
-    await host.page.waitForTimeout(500);
+    await expect(host.page.getByRole('button', { name: /lock votes|transparent/i }).first()).toBeVisible({ timeout: 15_000 });
     await expect.poll(async () => {
       await voteIfPossible(host.page);
       await voteIfPossible(p1.page);
       await voteIfPossible(p2.page);
       const lock = host.page.getByRole('button', { name: /next round|lock votes/i });
       const voted = await lock.isEnabled().catch(() => false);
-      const over = await host.page.getByText(/most transparent|master bluffer|ranked by honesty/i).first().isVisible().catch(() => false);
-      return voted || over;
+      const text = await host.page.locator('body').innerText();
+      return voted || /most transparent|master bluffer|done answering|end grilling/i.test(text);
     }, { timeout: 20_000 }).toBeTruthy();
     const next = host.page.getByRole('button', { name: /next round|lock votes/i });
     if (await next.isEnabled().catch(() => false)) await next.click();
@@ -209,23 +209,25 @@ test('storyteller multiplayer hides choice until reveal', async ({ browser }) =>
   await expect.poll(async () => {
     const pages = [host.page, p1.page, p2.page];
     for (const page of pages) {
-      if (await page.getByRole('button', { name: /truth/i }).isVisible().catch(() => false)) return true;
+      if (await page.getByRole('button', { name: /^truth$/i }).isVisible().catch(() => false)) return true;
     }
     return false;
   }, { timeout: 15_000 }).toBeTruthy();
   const pages = [host.page, p1.page, p2.page];
   let chooser = p1.page;
   for (const page of pages) {
-    if (await page.getByRole('button', { name: /truth/i }).isVisible().catch(() => false)) chooser = page;
+    if (await page.getByRole('button', { name: /^truth$/i }).isVisible().catch(() => false)) chooser = page;
   }
   const others = pages.filter((page) => page !== chooser);
-  await chooser.getByRole('button', { name: /truth/i }).click();
+  await expect(chooser.getByRole('button', { name: /ready now/i })).toHaveCount(0);
+  await chooser.getByRole('button', { name: /^truth$/i }).click();
   for (const other of others) await expect(other.getByText(/you chose/i)).toHaveCount(0);
   await chooser.getByRole('button', { name: /done telling/i }).click();
   await finishAnswerAndGrill(pages);
   for (const other of others) {
-    const real = other.getByRole('button', { name: /real/i });
-    if (await real.isVisible().catch(() => false)) await real.click();
+    const real = other.getByRole('button', { name: /^truth$/i });
+    await expect(real).toBeVisible({ timeout: 15_000 });
+    await real.click();
   }
   const reveal = host.page.getByRole('button', { name: /reveal|lock votes/i });
   await expect(reveal).toBeVisible({ timeout: 15_000 });
@@ -250,6 +252,56 @@ test('free-for-all starts with a shared round mode', async ({ browser }) => {
   await expect(p1.page.getByText(new RegExp(`^${mode}$`, 'i'))).toBeVisible({ timeout: 15_000 });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
+});
+
+test('mobile layout keeps primary actions on screen and gates highlight', async ({ browser }) => {
+  const create = await openPlayer(browser, 'host', '/create');
+  await create.page.setViewportSize({ width: 390, height: 844 });
+  await expect(create.page.getByRole('button', { name: /create room/i })).toBeVisible();
+  await create.page.waitForTimeout(500);
+  const createBox = await create.page.getByRole('button', { name: /create room/i }).boundingBox();
+  expect(createBox && createBox.y + createBox.height).toBeLessThanOrEqual(844 - 12);
+  expect(await create.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
+
+  const code = await createRoom(create.page, 'classic');
+  const digits = code.replace('-', '');
+  const p1 = await openPlayer(browser, 'maya', `/join/${digits}`);
+  const p2 = await openPlayer(browser, 'devon', `/join/${digits}`);
+  await hostReady(create.page);
+  await joinAndReady(p1.page);
+  await joinAndReady(p2.page);
+  await startGame(create.page, [p1.page, p2.page]);
+  await create.page.getByRole('button', { name: /done answering/i }).click();
+  const end = create.page.getByRole('button', { name: /end grilling/i });
+  await expect(end).toBeVisible({ timeout: 10_000 });
+  const endBox = await end.boundingBox();
+  expect(endBox && endBox.y + endBox.height).toBeLessThanOrEqual(844 - 12);
+  await closeAll(create, p1, p2);
+
+  const host = await openPlayer(browser, 'host', '/create');
+  const exposerCode = await createRoom(host.page, 'exposer');
+  const exposerDigits = exposerCode.replace('-', '');
+  const a = await openPlayer(browser, 'maya', `/join/${exposerDigits}`);
+  const b = await openPlayer(browser, 'kai', `/join/${exposerDigits}`);
+  await hostReady(host.page);
+  await joinAndReady(a.page);
+  await joinAndReady(b.page);
+  await startGame(host.page, [a.page, b.page]);
+  await expect(a.page.getByRole('button', { name: /highlight/i })).toHaveCount(0);
+  for (const player of [host.page, a.page, b.page]) {
+    const box = player.locator('textarea');
+    if (await box.isVisible().catch(() => false)) {
+      await box.fill(`only this question ${Math.random()}`);
+      await player.getByRole('button', { name: /^submit$/i }).click();
+    }
+  }
+  const voter = a.page;
+  await expect(voter.getByRole('button', { name: /highlight/i })).toHaveCount(0);
+  const choice = voter.locator('button').filter({ hasText: /only this question/i }).first();
+  await expect(choice).toBeVisible({ timeout: 15_000 });
+  await choice.click();
+  await expect(voter.getByRole('button', { name: /highlight · \+1 vote · 10 cr/i })).toBeVisible({ timeout: 10_000 });
+  await closeAll(host, a, b);
 });
 
 test('NTAG424 tap claim strips the query and rejects replay', async ({ browser }) => {

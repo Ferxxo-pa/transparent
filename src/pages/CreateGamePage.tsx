@@ -77,24 +77,23 @@ export const CreateGamePage: React.FC = () => {
     if (ok) navigate('/waiting');
   };
 
-  const label: React.CSSProperties = { fontSize: 13, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.55)', margin: '32px 0 8px' };
+  const label: React.CSSProperties = { fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.78)', margin: '10px 0 6px' };
   const seg = (active: boolean): React.CSSProperties => ({
     flex: 1, height: 44, borderRadius: 22, cursor: 'pointer', fontFamily: 'inherit', fontSize: 15, fontWeight: 700,
     border: 'none', background: active ? 'var(--acid)' : 'rgba(255,255,255,0.06)', color: active ? '#0A0A0A' : 'rgba(255,255,255,0.75)',
   });
 
   return (
-    <div style={{ width: '100%', minHeight: '100dvh', position: 'relative' }}>
+    <div style={{ width: '100%', height: '100dvh', position: 'relative', overflow: 'hidden' }}>
+      {/* viewport shell */}
       <Blobs palette="create" />
-      <div className="page page--form scroll-no-bar" style={{ position: 'relative', zIndex: 1, overflowY: 'auto', padding: '0 24px 140px' }}>
-
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%', flexShrink: 0, paddingTop: 16 }}>
+      <div className="phase-shell" style={{ position: 'relative', zIndex: 1, height: '100dvh', paddingBottom: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
           <BackButton onClick={() => navigate('/')} />
           {staked && <WalletChip />}
         </div>
-
-        <h2 className="display" style={{ fontSize: 28, lineHeight: '32px', marginTop: 24, width: '100%', color: '#fff' }}>
+      <div className="phase-body" style={{ paddingTop: 8 }}>
+        <h2 className="display" style={{ fontSize: 28, lineHeight: '32px', marginTop: 8, width: '100%', color: '#fff' }}>
           set the <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--pink)' }}>vibe.</span>
         </h2>
         {fromCard && (
@@ -114,12 +113,12 @@ export const CreateGamePage: React.FC = () => {
                 role="radio"
                 aria-checked={active}
                 onClick={() => setMode(m.id)}
-                style={{ display: 'flex', alignItems: 'flex-start', gap: 12, padding: '12px 0', background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', width: '100%' }}
+                style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, padding: '4px 0', marginBottom: 4, background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', width: '100%' }}
               >
                 <span style={{ width: 8, height: 8, borderRadius: 4, marginTop: 7, flexShrink: 0, background: active ? MODE_COLOR[m.id] : 'rgba(255,255,255,0.15)' }} />
                 <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                   <span style={{ fontSize: 16, fontWeight: 700, color: active ? MODE_COLOR[m.id] : 'rgba(255,255,255,0.75)' }}>{m.label}</span>
-                  <span style={{ fontSize: 14, color: 'rgba(255,255,255,0.55)' }}>{staked ? m.staked : m.free}</span>
+                  {active && <span style={{ fontSize: 14, color: 'rgba(255,255,255,0.78)' }}>{staked ? m.staked : m.free}</span>}
                 </span>
               </button>
             );
@@ -128,18 +127,18 @@ export const CreateGamePage: React.FC = () => {
 
         {/* Host role */}
         <p className="mono" style={label}>host</p>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
-          <button type="button" onClick={() => setHostPlays(true)} style={seg(hostPlays)}>host plays too</button>
-          <button type="button" onClick={() => setHostPlays(false)} style={seg(!hostPlays)}>screen-only host (tv mode)</button>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, width: '100%' }}>
+          <button type="button" onClick={() => setHostPlays(true)} style={{ ...seg(hostPlays), height: 48 }}>host plays</button>
+          <button type="button" onClick={() => setHostPlays(false)} style={{ ...seg(!hostPlays), height: 48 }}>host only</button>
         </div>
 
         {/* Rounds */}
         <p className="mono" style={label}>rounds</p>
-        <div style={{ display: 'flex', gap: 8, width: '100%', flexWrap: 'wrap' }}>
-          <button type="button" onClick={() => setRoundsMode('auto')} style={{ ...seg(roundsMode === 'auto'), minWidth: 88 }}>auto</button>
-          <button type="button" onClick={() => setRoundsMode('auto2')} style={{ ...seg(roundsMode === 'auto2'), minWidth: 88 }}>2x</button>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 8, width: '100%' }}>
+          <button type="button" onClick={() => setRoundsMode('auto')} style={{ ...seg(roundsMode === 'auto'), minHeight: 44, minWidth: 0 }}>auto</button>
+          <button type="button" onClick={() => setRoundsMode('auto2')} style={{ ...seg(roundsMode === 'auto2'), minHeight: 44, minWidth: 0 }}>2x</button>
           {ROUND_PRESETS.map(n => (
-            <button key={n} onClick={() => { setRoundsMode('fixed'); setRounds(n); }} style={seg(roundsMode === 'fixed' && rounds === n)}>{n}</button>
+            <button key={n} onClick={() => { setRoundsMode('fixed'); setRounds(n); }} style={{ ...seg(roundsMode === 'fixed' && rounds === n), minHeight: 44, minWidth: 0 }}>{n}</button>
           ))}
         </div>
         <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 8 }}>
@@ -148,11 +147,11 @@ export const CreateGamePage: React.FC = () => {
 
         {/* Spice */}
         <p className="mono" style={label}>spice</p>
-        <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, width: '100%' }}>
           {(['mild', 'spicy'] as SpiceSetting[]).map((level) => {
             const locked = level === 'spicy' && !hasAgeConfirmation();
             return (
-              <button key={level} type="button" disabled={locked} onClick={() => setSpice(level)} style={{ ...seg(spice === level), cursor: locked ? 'not-allowed' : 'pointer', opacity: locked ? 0.4 : 1 }}>
+              <button key={level} type="button" disabled={locked} onClick={() => setSpice(level)} style={{ ...seg(spice === level), height: 48, cursor: locked ? 'not-allowed' : 'pointer', opacity: locked ? 0.4 : 1 }}>
                 {level === 'mild' ? 'mild' : '18+'}
               </button>
             );
@@ -211,10 +210,7 @@ export const CreateGamePage: React.FC = () => {
         )}
       </div>
 
-      {/* Sticky bottom bar — primary always visible */}
-      <div style={{ position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 20, pointerEvents: 'none' }}>
-        <div style={{ height: 16, background: 'linear-gradient(to bottom, rgba(10,10,10,0), rgba(10,10,10,0.9))' }} />
-        <div style={{ background: 'rgba(10,10,10,0.9)', padding: '16px 24px', pointerEvents: 'auto', maxWidth: 480, margin: '0 auto' }}>
+      <div className="phase-dock" style={{ paddingTop: 0 }}>
           {!connected && (
             <p role="status" style={{ fontSize: 13, lineHeight: '18px', color: 'rgba(255,255,255,0.55)', margin: '0 0 12px' }}>
               creating a room needs a quick email sign-in for now, even for free play. no money needed.
@@ -248,7 +244,7 @@ export const CreateGamePage: React.FC = () => {
               dev · test room · {MODES.find(m => m.id === mode)?.label ?? mode}
             </button>
           )}
-        </div>
+      </div>
       </div>
     </div>
   );

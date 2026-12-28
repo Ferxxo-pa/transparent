@@ -35,13 +35,21 @@ export const StandingsCard: React.FC<{
   deltas?: Record<string, number>;
   myWallet?: string;
   title?: string;
-}> = ({ players, scores, deltas, myWallet, title = 'standings' }) => (
+}> = ({ players, scores, deltas, myWallet, title = 'standings' }) => {
+  const [showAll, setShowAll] = React.useState(false);
+  return (
   <div className="glass" style={{ width: '100%', padding: '14px 16px', borderRadius: 22, textAlign: 'left' }}>
     <p className="mono" style={{ fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
       {title}
     </p>
     <div style={{ display: 'flex', flexDirection: 'column' }}>
-      {players.map((p, i) => {
+      {(() => {
+        const ranked = [...players].sort((a, b) => (scores?.[b.id]?.points ?? 0) - (scores?.[a.id]?.points ?? 0));
+        const visible = ranked.length > 4 && !showAll
+          ? [...ranked.slice(0, 3), ...ranked.filter((p) => p.id === myWallet && !ranked.slice(0, 3).some((top) => top.id === p.id))]
+          : ranked;
+        return visible;
+      })().map((p, i, list) => {
         const points = scores?.[p.id]?.points ?? 0;
         const delta = deltas?.[p.id] ?? 0;
         return (
@@ -54,7 +62,7 @@ export const StandingsCard: React.FC<{
               gap: 12,
               minHeight: 44,
               padding: '0 2px',
-              borderBottom: i === players.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.08)',
+              borderBottom: i === list.length - 1 ? 'none' : '1px solid rgba(255,255,255,0.08)',
             }}
           >
             <span style={{ fontSize: 15, fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>
@@ -86,9 +94,15 @@ export const StandingsCard: React.FC<{
           </div>
         );
       })}
+      {players.length > 4 && (
+        <button type="button" onClick={() => setShowAll((v) => !v)} className="mono" style={{ marginTop: 8, background: 'none', border: 'none', color: 'rgba(255,255,255,0.78)', cursor: 'pointer', textAlign: 'left', padding: 0 }}>
+          {showAll ? 'show less' : `all ${players.length} players`}
+        </button>
+      )}
     </div>
   </div>
-);
+  );
+};
 
 export const ScoresDrawer: React.FC<{
   open: boolean;
@@ -125,8 +139,7 @@ export const ActionDock: React.FC<{ children: React.ReactNode }> = ({ children }
     <div
       style={{
         width: '100%',
-        marginTop: 'auto',
-        paddingTop: 12,
+        paddingTop: 0,
         paddingBottom: 8,
         display: 'flex',
         flexDirection: 'column',

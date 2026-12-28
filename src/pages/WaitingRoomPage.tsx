@@ -270,11 +270,7 @@ export const WaitingRoomPage: React.FC = () => {
       <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 16, marginBottom: 20 }}>
         <BackButton onClick={() => setShowLeaveConfirm(true)} />
         <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="chip chip-acid" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--acid)', display: 'inline-block' }} />
-            {readyCount} ready
-          </span>
-          <span className="chip">{gameState.players.length} players</span>
+          <span className="chip chip-acid">{readyCount}/{gameState.players.length} ready</span>
           {gameState.buyInAmount > 0 && <WalletChip />}
         </div>
       </div>
@@ -284,7 +280,7 @@ export const WaitingRoomPage: React.FC = () => {
         {/* ─── room code hero ─── */}
         <motion.div
           className="glass glass-strong"
-          style={{ width: '100%', padding: '30px 24px', borderRadius: 30, textAlign: 'center', cursor: 'pointer' }}
+          style={{ width: '100%', padding: '20px', borderRadius: 30, textAlign: 'center', cursor: 'pointer' }}
           onClick={copy}
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -292,13 +288,13 @@ export const WaitingRoomPage: React.FC = () => {
           whileTap={{ scale: 0.98 }}
         >
           <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.18em', textTransform: 'uppercase', marginBottom: 12 }}>
-            tap to copy
+            room code
           </p>
           <div className="display" style={{ fontSize: 'clamp(48px, 14vw, 76px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1, color: 'var(--ink)', marginBottom: 8 }}>
             {formattedCode}
           </div>
           <p className="mono" style={{ fontSize: 12, fontWeight: 600, color: copied ? 'var(--acid)' : 'var(--ink-faint)', transition: 'color 0.3s' }}>
-            {copied ? '✓ copied' : 'tap to copy code'}
+            {copied ? '✓ copied' : 'tap to copy'}
           </p>
         </motion.div>
 

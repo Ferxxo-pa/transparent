@@ -81,12 +81,11 @@ const CountdownRing = ({ seconds, total }: { seconds: number; total: number }) =
 };
 
 export const StorytellerPhase: React.FC<Props> = ({
-  phase, prompt, isHotSeat, isHost, playerName, storytellerChoice,
+  phase, prompt, isHotSeat, playerName, storytellerChoice,
   votes, voteCount, voterCount, myVote, buyInAmount, stakeVotes,
-  onChoose, onStakeVote, onAdvance, phaseDeadlineAt, spice = 'mild', scoreDeltas, onLockVotes, canLock, players = [], scores, myWallet,
+  onAdvance, phaseDeadlineAt, scoreDeltas, players = [], scores, myWallet,
 }) => {
   const [doneTelling, setDoneTelling] = useState(false);
-  const [recording, setRecording] = useState(false);
   const [stakeAmount, setStakeAmount] = useState(buyInAmount > 0 ? buyInAmount * 0.25 : 0);
 
   // Timer state
@@ -133,79 +132,17 @@ export const StorytellerPhase: React.FC<Props> = ({
         <motion.div
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          style={{ display: 'flex', flexDirection: 'column', gap: 20, width: '100%', alignItems: 'center', textAlign: 'center' }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', alignItems: 'center', textAlign: 'center' }}
         >
-          {/* header */}
-          <span className="chip chip-pink" style={{ fontSize: 11 }}>you're in the chair 🪑</span>
-
-          {/* prompt card */}
-          <div className="glass glass-strong" style={{ padding: 28, borderRadius: 28, textAlign: 'center', width: '100%' }}>
-            <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginBottom: 16 }}>
-              <span className="sticker sticker-pink">prompt</span>
-              <span className="sticker sticker-tangerine" style={{ transform: 'rotate(2deg)' }}>{spice === 'spicy' ? 'spicy' : 'mild'}</span>
-            </div>
-            <p className="display" style={{ fontSize: 30, lineHeight: 1.3 }}>
-              {renderPrompt(prompt)}
-            </p>
-            <p style={{ color: 'var(--ink-soft)', fontSize: 13, marginTop: 14, maxWidth: 300, margin: '14px auto 0' }}>
-              tell the table out loud. truth or made up — your call.
-            </p>
-          </div>
-
-          {/* premium toggle */}
-          <button
-            className="glass-flat"
-            onClick={() => setRecording(!recording)}
-            style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '14px 16px', cursor: 'pointer', textAlign: 'left' }}
-          >
-            <div style={{
-              width: 20, height: 20, borderRadius: '50%',
-              background: recording ? 'var(--pink)' : 'transparent',
-              border: recording ? 'none' : '2px solid var(--glass-stroke-hi)',
-              boxShadow: recording ? '0 0 16px var(--pink-glow)' : 'none',
-              animation: recording ? 'pulseDot 2s ease infinite' : 'none',
-              flexShrink: 0,
-            }} />
-            <div style={{ flex: 1 }}>
-              <p className="mono" style={{ fontSize: 11, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'var(--ink)' }}>record this round</p>
-              <p className="mono" style={{ fontSize: 9, color: 'var(--ink-faint)', marginTop: 2 }}>save the receipt to share later</p>
-            </div>
-            <span className="sticker sticker-acid" style={{ fontSize: 9 }}>premium ✦</span>
-          </button>
-
-          {/* choice buttons */}
-          <div style={{ display: 'flex', gap: 12, width: '100%' }}>
-            <motion.button
-              whileTap={{ scale: 0.95 }}
-              onClick={() => onChoose('truth')}
-              className="vote-btn is-truth"
-              style={{ flex: 1, padding: '18px' }}
-            >
-              <span style={{ fontSize: 24 }}>😇</span>
-              <span style={{ fontSize: 14, fontWeight: 800 }}>truth</span>
-            </motion.button>
-            <motion.button
-              whileTap={{ scale: 0.95 }}
-              onClick={() => onChoose('fake')}
-              className="vote-btn is-bluff"
-              style={{ flex: 1, padding: '18px' }}
-            >
-              <span style={{ fontSize: 24 }}>🤥</span>
-              <span style={{ fontSize: 14, fontWeight: 800 }}>bluff</span>
-            </motion.button>
-          </div>
-
+          <p className="mono" style={{ fontSize: 12, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--pink)', margin: 0 }}>your turn</p>
+          <p className="display" style={{ fontSize: 32, lineHeight: '38px', margin: 0 }}>
+            {renderPrompt(prompt)}
+          </p>
           {phaseDeadlineAt && (
-            <p className="mono" style={{ fontSize: 12, color: 'var(--acid)' }}>
+            <p className="mono" style={{ fontSize: 14, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums' }}>
               {remainingSeconds(phaseDeadlineAt, 20)}s to choose
             </p>
           )}
-          <button className="btn-degen" onClick={() => onChoose('truth')} style={{ width: '100%' }}>ready now</button>
-
-          {/* footer */}
-          <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textAlign: 'center' }}>
-            the table votes truth or bluff next
-          </p>
         </motion.div>
       );
     }
@@ -218,8 +155,8 @@ export const StorytellerPhase: React.FC<Props> = ({
         style={{ textAlign: 'center', padding: 40 }}
       >
         <p className="display" style={{ fontSize: 18, marginBottom: 8 }}>{playerName.toLowerCase()} is preparing...</p>
-        <p style={{ color: 'var(--ink-soft)', fontSize: 13, marginTop: 8 }}>
-          they're about to tell a story. your job: figure out if it's real or fake.
+        <p style={{ color: 'rgba(255,255,255,0.78)', fontSize: 13, marginTop: 8 }}>
+          they're about to tell a story. truth or bluff.
         </p>
         <div className="loading-dots" style={{ marginTop: 20 }}>
           <span>•</span><span>•</span><span>•</span>
@@ -239,18 +176,8 @@ export const StorytellerPhase: React.FC<Props> = ({
         {/* Timer */}
         <CountdownRing seconds={timeLeft} total={totalTime} />
 
-        {/* prompt card */}
-        <div className="glass glass-strong" style={{ padding: 28, borderRadius: 28, textAlign: 'center', width: '100%' }}>
-          <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginBottom: 16 }}>
-            <span className="sticker sticker-pink">prompt</span>
-          </div>
-          <p className="display" style={{ fontSize: 26, lineHeight: 1.35 }}>
-            {renderPrompt(prompt)}
-          </p>
-        </div>
-
-        <p className="display" style={{ fontSize: 18, color: 'var(--ink)' }}>
-          {isHotSeat ? "you're telling your story!" : `${playerName.toLowerCase()} is telling their story...`}
+        <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '24px 0 0' }}>
+          {renderPrompt(prompt)}
         </p>
 
         {isHotSeat && storytellerChoice && (
@@ -263,26 +190,6 @@ export const StorytellerPhase: React.FC<Props> = ({
           </span>
         )}
 
-        {/* done button for hot seat player or host */}
-        {(isHotSeat || isHost) && (
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={() => { setDoneTelling(true); if (timerRef.current) clearInterval(timerRef.current); onAdvance(); }}
-            className="btn-degen"
-            style={{
-              width: '100%', padding: '16px', marginTop: 8,
-              background: doneTelling ? 'var(--ink)' : undefined,
-              color: doneTelling ? 'var(--bg)' : undefined,
-            }}
-          >
-            {doneTelling ? 'locked in ✓' : 'done telling 🎤'}
-          </motion.button>
-        )}
-
-        {/* footer */}
-        <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textAlign: 'center' }}>
-          {timeLeft <= 10 && timeLeft > 0 ? 'time is running out...' : 'the table votes truth or bluff next'}
-        </p>
       </motion.div>
     );
   }
@@ -314,7 +221,7 @@ export const StorytellerPhase: React.FC<Props> = ({
         ) : myVote ? (
           <div className="glass glass-strong" style={{ padding: 24, borderRadius: 28, width: '100%' }}>
             <p style={{ fontSize: 16, fontWeight: 600 }}>
-              you voted: {myVote === 'transparent' ? '😇 real' : '🤥 cap'}
+              you voted: {myVote === 'transparent' ? 'truth' : 'bluff'}
             </p>
             <p className="mono" style={{ color: 'var(--ink-faint)', fontSize: 10, marginTop: 8, textTransform: 'uppercase' }}>
               {voteCount}/{voterCount} voted
@@ -348,38 +255,7 @@ export const StorytellerPhase: React.FC<Props> = ({
                 </div>
               </div>
             )}
-            <div className="vote-wrap">
-              <motion.button
-                whileTap={{ scale: 0.93 }}
-                onClick={() => onStakeVote('transparent', stakeAmount)}
-                className="vote-btn is-truth"
-                style={{ flex: 1, padding: '24px 16px' }}
-              >
-                <span style={{ fontSize: 28 }}>😇</span>
-                <span style={{ fontSize: 14, fontWeight: 800 }}>real</span>
-              </motion.button>
-              <motion.button
-                whileTap={{ scale: 0.93 }}
-                onClick={() => onStakeVote('fake', stakeAmount)}
-                className="vote-btn is-bluff"
-                style={{ flex: 1, padding: '24px 16px' }}
-              >
-                <span style={{ fontSize: 28 }}>🧢</span>
-                <span style={{ fontSize: 14, fontWeight: 800 }}>cap</span>
-              </motion.button>
-            </div>
           </div>
-        )}
-
-        {isHost && (canLock || voteCount >= 1) && (
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={onLockVotes ?? onAdvance}
-            className="btn-degen"
-            style={{ padding: '14px 32px', marginTop: 12, width: '100%' }}
-          >
-            {voteCount >= voterCount ? 'reveal answer' : 'lock votes & continue'}
-          </motion.button>
         )}
       </motion.div>
     );
@@ -403,17 +279,20 @@ export const StorytellerPhase: React.FC<Props> = ({
         <motion.div
           animate={{ rotate: [0, -10, 10, -10, 0] }}
           transition={{ duration: 0.5 }}
-          style={{ fontSize: 60 }}
+          style={{ fontSize: 56 }}
         >
           {isTruth ? '😇' : '🤥'}
         </motion.div>
 
-        <p className="display" style={{ fontSize: 28, color: isTruth ? 'var(--azure)' : 'var(--tangerine)' }}>
+        <p className="display" style={{ fontSize: 32, lineHeight: '38px', color: isTruth ? 'var(--azure)' : 'var(--tangerine)' }}>
           {isTruth ? 'it was the truth!' : 'they faked it!'}
         </p>
 
         <p style={{ color: 'var(--ink-soft)', fontSize: 14 }}>
-          {correctVoters}/{totalVoters} guessed correctly
+          {totalVoters === 0 ? 'no votes cast' : `${correctVoters}/${totalVoters} guessed correctly`}
+        </p>
+        <p className="mono" style={{ fontSize: 14, color: 'rgba(255,255,255,0.78)' }}>
+          {Object.values(votes).filter(v => v === 'transparent').length} truth · {Object.values(votes).filter(v => v === 'fake').length} bluff
         </p>
         {players.length > 0 && (
           <StandingsCard
@@ -446,37 +325,6 @@ export const StorytellerPhase: React.FC<Props> = ({
           </div>
         )}
 
-        {/* Vote breakdown */}
-        <div style={{ display: 'flex', gap: 20, padding: '12px 0' }}>
-          <div>
-            <span className="money" style={{ fontSize: 24, color: 'var(--azure)' }}>
-              {Object.values(votes).filter(v => v === 'transparent').length}
-            </span>
-            <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textTransform: 'uppercase' }}>voted truth</p>
-          </div>
-          <div>
-            <span className="money" style={{ fontSize: 24, color: 'var(--tangerine)' }}>
-              {Object.values(votes).filter(v => v === 'fake').length}
-            </span>
-            <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', textTransform: 'uppercase' }}>voted bluff</p>
-          </div>
-        </div>
-
-        {phaseDeadlineAt && (
-          <p className="mono" style={{ fontSize: 12, color: 'var(--acid)' }}>
-            next round in {remainingSeconds(phaseDeadlineAt, 12)}s
-          </p>
-        )}
-        {isHost && (
-          <motion.button
-            whileTap={{ scale: 0.95 }}
-            onClick={onAdvance}
-            className="btn-degen"
-            style={{ padding: '14px 32px', marginTop: 12, width: '100%' }}
-          >
-            next round →
-          </motion.button>
-        )}
       </motion.div>
     );
   }

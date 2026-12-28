@@ -192,7 +192,7 @@ export function applySkipScore(
       rounds: existing.rounds + 1,
       fakeRounds: (existing.fakeRounds ?? 0) + 1,
       skipped: true,
-      points: existing.points ?? 0,
+      points: Math.max(0, (existing.points ?? 0) - 1),
     },
   };
 }

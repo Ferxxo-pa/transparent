@@ -114,7 +114,7 @@ interface GameContextType {
   startGame: () => Promise<void>;
   castVote: (vote: 'transparent' | 'fake') => Promise<void>;
   submitQuestion: (text: string) => Promise<void>;
-  voteForQuestion: (questionId: string) => Promise<void>;
+  voteForQuestion: (questionId: string) => Promise<boolean>;
   advanceHotTakePhase: () => Promise<void>;
   selectWinner: (playerId: string) => void;
   distributeWinnings: (winnerWallet: string) => Promise<void>;
@@ -1045,11 +1045,11 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const voteForQuestion = useCallback(
     async (questionId: string) => {
-      if (!gameState) return;
+      if (!gameState) return false;
       const wallet = walletRef.current;
       const isTestMode = gameState.roomCode === '000-000';
       const myWalletId = isTestMode ? 'test-host' : wallet?.publicKey?.toBase58();
-      if (!myWalletId) return;
+      if (!myWalletId) return false;
 
       const gid = gameState.gameId;
 
@@ -1063,7 +1063,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         } catch (err) {
           console.error('Vote for question error:', err);
           setError(errorMessage(err, 'Failed to vote for question'));
-          return;
+          return false;
         }
       }
 
@@ -1082,6 +1082,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           },
         };
       });
+      return true;
     },
     [gameState],
   );
@@ -2309,6 +2310,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!state) return;
     const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
     if (!wallet) return;
+    if (state.gamePhase !== 'voting-question') return;
+    if (remainingSeconds(state.phaseDeadlineAt, 0) <= 0) return;
+    if ((state.questionVotes ?? {})[wallet] !== questionId) return;
+    if (!(state.submittedQuestions ?? []).some((q) => q.id === questionId)) return;
     const spent = applyHighlightSpend(state.playerCredits, wallet);
     if (!spent.ok) {
       setError('Need 10 credits to highlight a question');

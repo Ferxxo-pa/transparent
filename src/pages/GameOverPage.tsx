@@ -4,8 +4,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
-import { gameOverHeadline, gameOverLabel, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
-import { Blobs, BackButton, SolMark, usdEstimate, WalletChip } from '../components';
+import { gameOverHeadline, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
+import { Blobs, SolMark, usdEstimate, WalletChip } from '../components';
 import { isStakedRoom } from '../lib/ui';
 import { useSolPrice } from '../hooks/useSolPrice';
 import { errorMessage } from '../lib/errors';
@@ -157,7 +157,7 @@ export const GameOverPage: React.FC = () => {
       <div className="page page--game fade-in" style={{ position: 'relative', zIndex: 1 }}>
         {/* ── header row ── */}
         <div className="navbar" style={{ marginBottom: 16 }}>
-          <BackButton onClick={() => { resetGame(); navigate('/'); }} />
+          <span />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             {staked && <WalletChip />}
           </div>
@@ -172,7 +172,7 @@ export const GameOverPage: React.FC = () => {
             animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
           >
-            <p className="display" style={{ fontSize: 40, lineHeight: '44px', color: '#fff', marginBottom: 12 }}>
+            <p className="display" style={{ fontSize: 36, lineHeight: '40px', color: '#fff', marginBottom: 12 }}>
               <span style={{ color: 'var(--acid)' }}>{(winnerPlayer?.name ?? 'nobody').toLowerCase()}</span>
               {staked
                 ? <> takes {(isSplitPot ? Math.max(winnerNet + gameState.buyInAmount, 0) : gameState.currentPot).toFixed(2)} SOL.</>
@@ -181,7 +181,7 @@ export const GameOverPage: React.FC = () => {
             <p style={{ fontSize: 16, lineHeight: '24px', color: 'rgba(255,255,255,0.55)' }}>
               {staked
                 ? (isSplitPot ? `${gameState.currentPot.toFixed(2)} SOL split by honesty score.` : FLAVOR[Math.abs((winnerPlayer?.name ?? '').charCodeAt(0)) % FLAVOR.length])
-                : 'ranked by points.'}
+                : ''}
             </p>
             {staked && usdWinner && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 4 }}>≈ {usdWinner}</p>}
           </motion.div>
@@ -199,7 +199,7 @@ export const GameOverPage: React.FC = () => {
                   onClick={() => canSelect && setSelected(p.id)}
                   style={{
                     display: 'flex', alignItems: 'center', gap: 12,
-                    height: 48, padding: '0 12px', borderBottom: '1px solid rgba(255,255,255,0.08)',
+                    height: 56, padding: '0 12px', borderBottom: '1px solid rgba(255,255,255,0.08)',
                     cursor: canSelect ? 'pointer' : 'default',
                   }}
                   initial={{ opacity: 0, x: -16 }}
@@ -215,7 +215,7 @@ export const GameOverPage: React.FC = () => {
                   <span className="mono" style={{ fontSize: 13, color: staked && netGain >= 0.001 ? 'var(--acid)' : 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap' }}>
                     {staked
                       ? `${netGain >= 0 ? '+' : ''}${netGain.toFixed(3)} SOL`
-                      : gameOverLabel(s)}
+                      : `${s.points ?? 0} pts`}
                   </span>
                 </motion.div>
               );
@@ -296,12 +296,9 @@ export const GameOverPage: React.FC = () => {
                 whileTap={{ scale: 0.96 }}
                 style={{ height: 56, borderRadius: 28 }}
               >
-                run it back
+                play again
               </motion.button>
-              <button
-                onClick={shareResult}
-                style={{ background: 'none', border: 'none', color: '#fff', fontSize: 16, padding: '16px 0', cursor: 'pointer', fontFamily: 'inherit' }}
-              >
+              <button className="btn btn-ghost" onClick={shareResult} style={{ width: '100%', height: 48, borderRadius: 100 }}>
                 share on x
               </button>
             </>

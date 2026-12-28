@@ -10,7 +10,7 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     headless: true,
-    viewport: { width: 420, height: 860 },
+    viewport: { width: 390, height: 844 },
   },
   webServer: [
     {

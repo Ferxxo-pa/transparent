@@ -8,18 +8,21 @@ interface Props {
   onTimerEnd: () => void;
   phaseDeadlineAt?: string | null;
   credits?: number;
-  onHighlight?: (questionId: string) => void;
+  onHighlight?: (questionId: string) => Promise<void>;
 }
 
-export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerEnd, phaseDeadlineAt, credits = 0, onHighlight }) => {
+export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerEnd, phaseDeadlineAt }) => {
   const { gameState, voteForQuestion } = useGame();
   const { publicKey } = usePrivyWallet();
   const [timeLeft, setTimeLeft] = useState(() => remainingSeconds(phaseDeadlineAt, 15));
-  const [votedId,  setVotedId]  = useState<string | null>(null);
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [voteError, setVoteError] = useState<string | null>(null);
   const [revealed, setRevealed] = useState(false);
 
-  const myWallet    = publicKey?.toBase58() ?? '';
-  const alreadyVoted = votedId !== null || !!(gameState?.questionVotes?.[myWallet]);
+  const myWallet = publicKey?.toBase58() ?? '';
+  const confirmedId = gameState?.questionVotes?.[myWallet] ?? null;
+  const confirmed = Boolean(confirmedId);
+  const sending = pendingId !== null && !confirmed;
 
   useEffect(() => {
     const sync = () => setTimeLeft(remainingSeconds(phaseDeadlineAt, 15));
@@ -37,92 +40,69 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
   }, [timeLeft, revealed, onTimerEnd]);
 
   const vote = useCallback(async (id: string) => {
-    if (alreadyVoted) return;
-    setVotedId(id);
-    await voteForQuestion(id);
-  }, [alreadyVoted, voteForQuestion]);
+    if (confirmed || sending || revealed || timeLeft <= 0) return;
+    setPendingId(id);
+    setVoteError(null);
+    const ok = await voteForQuestion(id);
+    if (!ok) {
+      setPendingId(null);
+      setVoteError('vote failed. tap again to retry.');
+    }
+  }, [confirmed, sending, revealed, timeLeft, voteForQuestion]);
 
   const questions = gameState?.submittedQuestions ?? [];
-  const winner    = questions.length > 0
-    ? questions.reduce((b, q) => (q.votes > (b?.votes ?? -1) ? q : b), questions[0])
-    : null;
 
   return (
-    <div className="card fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, width: '100%' }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
         <div>
-          <p className="label-sm" style={{ marginBottom: 2 }}>
-            {revealed ? 'Winning question' : 'Vote for best question'}
+          <p className="display" style={{ fontSize: 28, lineHeight: '32px', margin: 0 }}>
+            what should we ask <span className="italic-serif" style={{ color: 'var(--pink)', fontWeight: 400 }}>{hotSeatPlayerName.toLowerCase()}</span>?
           </p>
-          <p style={{ fontWeight: 700, fontSize: 16, color: 'var(--acid)', letterSpacing: '-0.02em' }}>
-            for {hotSeatPlayerName}
-          </p>
+          <p style={{ fontSize: 14, lineHeight: '20px', color: 'rgba(255,255,255,0.78)', margin: '8px 0 0' }}>tap a question to vote</p>
         </div>
-        {revealed
-          ? <span style={{ fontSize: 28 }}>🔥</span>
-          : <div className={`timer ${timeLeft <= 5 ? 'urgent' : ''}`}>{timeLeft}</div>
-        }
+        <span className="mono" style={{ fontSize: 24, fontVariantNumeric: 'tabular-nums', color: timeLeft <= 5 ? 'var(--coral)' : 'var(--acid)' }}>
+          {timeLeft}s
+        </span>
       </div>
 
-      {/* Options */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {questions.map(q => {
-          const isMyVote = votedId === q.id || gameState?.questionVotes?.[myWallet] === q.id;
-          const isWinner = revealed && q.id === winner?.id;
-
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {questions.map((q) => {
+          const mine = confirmedId === q.id || pendingId === q.id;
           return (
             <button
               key={q.id}
-              onClick={() => vote(q.id)}
-              disabled={alreadyVoted && !revealed}
+              type="button"
+              onClick={() => { void vote(q.id); }}
+              disabled={(confirmed || sending) && !revealed}
               style={{
                 textAlign: 'left',
-                padding: '14px 16px',
-                borderRadius: '16px',
-                border: `1.5px solid ${isWinner ? 'rgba(196,255,60,0.28)' : isMyVote ? 'var(--glass-stroke-hi)' : 'var(--glass-stroke)'}`,
-                background: isWinner ? 'rgba(196,255,60,0.10)' : isMyVote ? 'var(--glass-bg-hi)' : 'var(--glass-bg)',
-                cursor: alreadyVoted && !revealed ? 'default' : 'pointer',
-                transition: 'border-color 0.1s, background 0.1s',
+                padding: 16,
+                borderRadius: 16,
+                border: mine ? '1.5px solid var(--acid)' : '1.5px solid var(--glass-stroke)',
+                boxShadow: mine && confirmed ? 'inset 0 0 0 1px var(--acid)' : 'none',
+                background: mine ? 'rgba(196,255,60,0.08)' : 'var(--glass-bg)',
+                cursor: confirmed || sending ? 'default' : 'pointer',
                 width: '100%',
               }}
             >
-              <p style={{ color: 'var(--ink)', fontSize: 14, fontWeight: 500, marginBottom: 6 }}>
-                "{q.text}"
-              </p>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 11, color: 'var(--ink-faint)' }}>Anonymous</span>
-                <span style={{ fontSize: 12, fontWeight: 700, color: isWinner ? 'var(--acid)' : 'var(--ink-faint)' }}>
-                  {q.votes} vote{q.votes !== 1 ? 's' : ''}
-                </span>
-              </div>
+              <p style={{ color: 'var(--ink)', fontSize: 17, lineHeight: '24px', fontWeight: 500, margin: 0 }}>{q.text}</p>
+              {q.votes > 0 && (
+                <p className="mono" style={{ fontSize: 13, lineHeight: '18px', color: 'rgba(255,255,255,0.78)', margin: '8px 0 0' }}>
+                  {q.votes} vote{q.votes === 1 ? '' : 's'}
+                </p>
+              )}
             </button>
           );
         })}
-
         {questions.length === 0 && (
-          <p style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 14, padding: '16px 0' }}>
-            No questions submitted…
-          </p>
+          <p style={{ textAlign: 'center', color: 'rgba(255,255,255,0.78)', fontSize: 14 }}>no questions submitted</p>
         )}
       </div>
 
-      {alreadyVoted && !revealed && (
-        <p style={{ textAlign: 'center', fontSize: 13, color: 'var(--ink-faint)' }}>
-          ✓ Vote cast — waiting for timer
-        </p>
-      )}
-      {onHighlight && !revealed && questions.length > 0 && (
-        <button
-          type="button"
-          className="btn btn-ghost"
-          disabled={credits < 10}
-          onClick={() => onHighlight((votedId ?? gameState?.questionVotes?.[myWallet] ?? questions[0]?.id) as string)}
-          style={{ width: '100%', height: 48, borderRadius: 100, fontSize: 15 }}
-        >
-          highlight question · 10 cr
-        </button>
-      )}
+      {sending && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.78)' }}>sending...</p>}
+      {confirmed && !revealed && <p className="mono" style={{ fontSize: 13, color: 'var(--acid)' }}>✓ your vote</p>}
+      {voteError && <p role="alert" style={{ fontSize: 13, color: 'var(--coral)' }}>{voteError}</p>}
     </div>
   );
 };

@@ -9,4 +9,4 @@ export function isStakedRoom(buyInAmount: number | null | undefined): boolean {
 }
 
 // TODO(Ezven): placeholder free-mode skip penalty copy — confirm wording/rule.
-export const FREE_SKIP_COPY = 'costs you a point';
+export const FREE_SKIP_COPY = '-1 pt';
