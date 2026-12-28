@@ -107,8 +107,10 @@ export const JoinGamePage: React.FC = () => {
           style={{ position: 'relative', zIndex: 1, overflowY: 'auto' }}
         >
           {/* header */}
-          <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+          <div className="top-bar" style={{ flexShrink: 0 }}>
             <BackButton onClick={() => navigate('/')} />
+            <div className="top-bar-meta" />
+            <span />
           </div>
 
           {/* main card — centered vertically */}

@@ -396,7 +396,11 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   const createHome = await home.page.getByRole('button', { name: /create game/i }).boundingBox();
   expect(createHome && createHome.y + createHome.height).toBeLessThanOrEqual(844);
   expect(await home.page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).toBeTruthy();
-  await home.page.screenshot({ path: '/opt/cursor/artifacts/home-editorial-390.png' });
+  const homeJoin = await home.page.getByRole('button', { name: /join game/i }).boundingBox();
+  const homeCreate = await home.page.getByRole('button', { name: /create game/i }).boundingBox();
+  expect(homeJoin && Math.abs(homeJoin.x - 24)).toBeLessThanOrEqual(1);
+  expect(homeCreate && Math.abs((homeCreate.x + homeCreate.width) - 366)).toBeLessThanOrEqual(1);
+  await home.page.screenshot({ path: '/opt/cursor/artifacts/home-aligned-390.png' });
 
   const host = await openPlayer(browser, 'host', '/create');
   const code = await createRoom(host.page, 'classic');
@@ -413,8 +417,15 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await expect(host.page.getByText(/go deeper\./i)).toBeVisible({ timeout: 5_000 });
   await expect(host.page.locator('.prompt-follow')).toBeVisible();
   await expect(host.page.getByText(/hot seat/i)).toHaveCount(1);
-  await host.page.waitForTimeout(600);
-  await host.page.screenshot({ path: '/opt/cursor/artifacts/classic-godeeper-390.png' });
+  await host.page.waitForTimeout(700);
+  const classicCard = await host.page.locator('.spotlight-card').boundingBox();
+  const classicDock = await host.page.getByRole('button', { name: /vote now/i }).boundingBox();
+  const classicMeta = await host.page.locator('.top-bar-meta').boundingBox();
+  expect(classicCard && classicDock && Math.abs(classicCard.x - classicDock.x)).toBeLessThanOrEqual(1);
+  expect(classicCard && classicDock && Math.abs((classicCard.x + classicCard.width) - (classicDock.x + classicDock.width))).toBeLessThanOrEqual(1);
+  expect(classicCard && Math.abs(classicCard.x - 24)).toBeLessThanOrEqual(1);
+  expect(classicMeta && Math.abs((classicMeta.x + classicMeta.width / 2) - 195)).toBeLessThanOrEqual(4);
+  await host.page.screenshot({ path: '/opt/cursor/artifacts/classic-godeeper-aligned-390.png' });
   await host.page.getByRole('button', { name: /vote now/i }).click();
   await expect(p1.page.getByText(/voted/i)).toHaveCount(1);
   await closeAll(host, p1, p2);
@@ -443,7 +454,11 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await liarHost.page.waitForTimeout(700);
   const voteBox = await liarHost.page.getByRole('button', { name: /vote now/i }).boundingBox();
   expect(voteBox && voteBox.y + voteBox.height).toBeLessThanOrEqual(844);
-  await a.page.screenshot({ path: '/opt/cursor/artifacts/liar-hold-reveal-390.png' });
+  const liarCard = await a.page.locator('.spotlight-card').boundingBox();
+  const liarDock = await a.page.getByRole('button', { name: /crack the glass/i }).boundingBox();
+  expect(liarCard && liarDock && Math.abs(liarCard.x - liarDock.x)).toBeLessThanOrEqual(1);
+  expect(liarCard && Math.abs(liarCard.x - 24)).toBeLessThanOrEqual(1);
+  await a.page.screenshot({ path: '/opt/cursor/artifacts/liar-hold-aligned-390.png' });
   await a.page.keyboard.up(' ');
   await liarHost.page.getByRole('button', { name: /vote now/i }).click();
   for (const page of [liarHost.page, a.page, b.page]) {
@@ -453,7 +468,7 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await expect(liarHost.page.getByText(/the liar was|caught\./i)).toBeVisible({ timeout: 10_000 });
   await expect(liarHost.page.getByText(/caught them/i)).toBeVisible({ timeout: 10_000 });
   await expect(liarHost.page.locator('.standings-card')).not.toContainText('...');
-  await liarHost.page.screenshot({ path: '/opt/cursor/artifacts/liar-reveal-390.png' });
+  await liarHost.page.screenshot({ path: '/opt/cursor/artifacts/liar-reveal-aligned-390.png' });
   await closeAll(liarHost, a, b, home);
 });
 

@@ -11,9 +11,9 @@ export const BackButton: React.FC<BackButtonProps> = ({ onClick }) => (
     className="glass-flat"
     aria-label="Go back"
     style={{
-      width: 44,
-      height: 44,
-      borderRadius: 22,
+      width: 40,
+      height: 40,
+      borderRadius: 20,
       cursor: 'pointer',
       display: 'grid',
       placeItems: 'center',

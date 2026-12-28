@@ -127,10 +127,10 @@ export const ActionDock: React.FC<{ children: React.ReactNode }> = ({ children }
       style={{
         width: '100%',
         paddingTop: 0,
-        paddingBottom: 8,
+        paddingBottom: 0,
         display: 'flex',
         flexDirection: 'column',
-        gap: 10,
+        gap: 12,
         pointerEvents: armed ? 'auto' : 'none',
       }}
     >

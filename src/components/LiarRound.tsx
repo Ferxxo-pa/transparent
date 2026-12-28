@@ -155,7 +155,7 @@ export const LiarRound: React.FC<{
         )}
         {phase === 'liar-reveal' && beat >= 3 && (
           <>
-            <p className="mono" style={{ textAlign: 'center', fontSize: 13, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums', margin: 0 }}>
+            <p className="mono" style={{ textAlign: 'center', fontSize: 13, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums', margin: '0 0 12px' }}>
               {finalRound ? 'results' : 'next'} · {seconds}s
             </p>
             {isHost && (

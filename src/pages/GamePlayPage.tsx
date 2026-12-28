@@ -235,7 +235,7 @@ export const GamePlayPage: React.FC = () => {
       deadline={interruptionActive(gameState.digDeeper?.crackedAt) ? interruptionDeadline(gameState.digDeeper?.crackedAt) : gameState.phaseDeadlineAt}
       totalSeconds={interruptionActive(gameState.digDeeper?.crackedAt) ? 10 : undefined}
     />
-    <div style={{ width: '100%', paddingTop: 8, marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'relative' }}>
+    <div className="top-bar">
       <BackButton onClick={() => setShowMenu(m => !m)} />
       {showMenu && (
         <div role="menu" style={{ position: 'absolute', top: 64, left: 0, zIndex: 50, background: '#141414', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 16, padding: 6, display: 'flex', flexDirection: 'column', minWidth: 160 }}>
@@ -245,7 +245,7 @@ export const GamePlayPage: React.FC = () => {
           )}
         </div>
       )}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+      <div className="top-bar-meta">
         <PillChip tone="gold">{round} / {total}</PillChip>
         <PillChip>{credits} cr</PillChip>
         {phase !== 'storyteller-reveal' && phase !== 'liar-reveal' && <button
@@ -257,13 +257,13 @@ export const GamePlayPage: React.FC = () => {
         >
           standings
         </button>}
-        <MuteButton />
         {finale && <PillChip tone="acid">2x finale</PillChip>}
         {gameState.questionMode === 'free-for-all' && gameState.currentRoundMode && (
           <PillChip tone="pink">{gameState.currentRoundMode}</PillChip>
         )}
         {staked && <WalletChip />}
       </div>
+      <MuteButton />
     </div>
     </>
   );
@@ -287,13 +287,11 @@ export const GamePlayPage: React.FC = () => {
 
   // ── Subject card ────────────────────────────────────────────
   const SubjectCard = () => (
-    <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 12, padding: '0 4px' }}>
+    <div className="hot-seat-row">
       <Avatar emoji="🔥" color="var(--pink)" size={40} />
-      <div style={{ flex: 1 }}>
-        <p className="display" style={{ fontSize: 20, lineHeight: 1.2, color: '#fff' }}>
-          {(player?.name ?? 'unknown').toLowerCase()} · hot seat
-        </p>
-      </div>
+      <p className="display" style={{ fontSize: 20, lineHeight: 1.2, color: '#fff' }}>
+        {(player?.name ?? 'unknown').toLowerCase()}<span className="hot-seat-dot">·</span>hot seat
+      </p>
     </div>
   );
 
@@ -327,7 +325,7 @@ export const GamePlayPage: React.FC = () => {
         accent={accent}
       >
         <PromptStage followUp={crack ? gameState.digDeeper?.prompt : null} crackedAt={crack ? gameState.digDeeper?.crackedAt : null}>
-          <p className="display" style={{ fontSize: 30, lineHeight: '36px', fontWeight: 800, color: '#fff', margin: 0 }}>
+          <p className="display" style={{ fontSize: 30, lineHeight: '36px', fontWeight: 800, color: '#fff', margin: 0, textAlign: 'center' }}>
             {renderQuestion(question)}
           </p>
           {answer && (

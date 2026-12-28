@@ -177,7 +177,7 @@ export const StorytellerPhase: React.FC<Props> = ({
         <CountdownRing seconds={timeLeft} total={totalTime} />
 
         <PromptStage followUp={crackPrompt} crackedAt={crackedAt}>
-          <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '24px 0 0' }}>
+          <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '24px 0 0', textAlign: 'center' }}>
             {renderPrompt(prompt)}
           </p>
         </PromptStage>

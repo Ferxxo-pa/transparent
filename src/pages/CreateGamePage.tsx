@@ -89,9 +89,10 @@ export const CreateGamePage: React.FC = () => {
       {/* viewport shell */}
       <Blobs palette="create" />
       <div className="phase-shell" style={{ position: 'relative', zIndex: 1, height: '100dvh', paddingBottom: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+        <div className="top-bar">
           <BackButton onClick={() => navigate('/')} />
-          {staked && <WalletChip />}
+          <div className="top-bar-meta">{staked && <WalletChip />}</div>
+          <span />
         </div>
       <div className="phase-body" style={{ paddingTop: 8 }}>
         <h2 className="display" style={{ fontSize: 26, lineHeight: '30px', marginTop: 4, width: '100%', color: '#fff' }}>

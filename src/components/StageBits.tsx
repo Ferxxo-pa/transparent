@@ -46,7 +46,10 @@ export const MuteButton: React.FC = () => {
       }}
       className="mute-btn"
     >
-      {muted ? '🔇' : '🔊'}
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M4 10v4h3l4 3V7L7 10H4z" />
+        {muted ? <path d="M16 9l5 6M21 9l-5 6" /> : <path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7 7 0 0 1 0 10" />}
+      </svg>
     </button>
   );
 };

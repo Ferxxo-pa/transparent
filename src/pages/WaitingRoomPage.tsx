@@ -267,12 +267,13 @@ export const WaitingRoomPage: React.FC = () => {
       )}
 
       {/* ─── header ─── */}
-      <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 16, marginBottom: 20 }}>
+      <div className="top-bar" style={{ marginBottom: 20 }}>
         <BackButton onClick={() => setShowLeaveConfirm(true)} />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div className="top-bar-meta">
           <span className="chip chip-acid">{readyCount}/{gameState.players.length} ready</span>
           {gameState.buyInAmount > 0 && <WalletChip />}
         </div>
+        <span />
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', flex: 1 }}>
