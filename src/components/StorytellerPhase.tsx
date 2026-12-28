@@ -274,8 +274,9 @@ export const StorytellerPhase: React.FC<Props> = ({
         style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', alignItems: 'center', textAlign: 'center' }}
       >
         <motion.div
-          animate={{ rotate: [0, -10, 10, -10, 0] }}
-          transition={{ duration: 0.5 }}
+          initial={{ scale: 0.4, opacity: 0 }}
+          animate={{ scale: 1, opacity: 1, rotate: [0, -8, 8, 0] }}
+          transition={{ type: 'spring', stiffness: 280, damping: 16 }}
           style={{ fontSize: 56 }}
         >
           {isTruth ? '😇' : '🤥'}

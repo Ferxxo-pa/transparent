@@ -66,7 +66,7 @@ export const StandingsCard: React.FC<{
             }}
           >
             <span style={{ fontSize: 15, fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>
-              {(p.name || `p${i + 1}`).toLowerCase()}{p.id === myWallet ? ' · you' : ''}
+              {i === 0 ? '♛ ' : ''}{(p.name || `p${i + 1}`).toLowerCase()}{p.id === myWallet ? ' · you' : ''}
             </span>
             <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', fontVariantNumeric: 'tabular-nums' }}>
@@ -74,7 +74,7 @@ export const StandingsCard: React.FC<{
               </span>
               {deltas && (
                 <span
-                  className="mono"
+                  className={`mono${delta > 0 ? ' delta-pop' : ''}`}
                   style={{
                     minWidth: 32,
                     textAlign: 'center',

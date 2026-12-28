@@ -4,6 +4,7 @@ import { usePrivy } from '@privy-io/react-auth';
 import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
 import { parseCardToken } from '../../supabase/functions/_shared/cards';
 import { isE2EAuth, readE2ESession } from '../lib/e2eAuth';
+import { ConfettiBurst } from '../components/StageBits';
 
 const TAP_KEY = 'transparent_ntag_tap';
 const ROOM_KEY = 'transparent_active_room';
@@ -149,8 +150,9 @@ const CardClaimInner: React.FC<{
   const genuineLaterTap = result?.result === 'owner_tap' || result?.result === 'other_owner_tap';
 
   return (
-    <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24 }}>
-      <div className="glass glass-strong" style={{ width: '100%', maxWidth: 440, padding: '28px 24px', borderRadius: 28 }}>
+    <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24, position: 'relative' }}>
+      <ConfettiBurst active={Boolean(result?.ok && !genuineLaterTap)} />
+      <div className="glass glass-strong claim-shimmer" style={{ width: '100%', maxWidth: 440, padding: '28px 24px', borderRadius: 28 }}>
         <p className="mono" style={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'var(--acid)' }}>
           nfc card
         </p>

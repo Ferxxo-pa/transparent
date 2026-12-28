@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect } from 'react';
 import type { GameState } from '../types/game';
 import { remainingSeconds } from '../lib/sharedRound';
 import { Blobs } from './Blobs';
 import { StandingsCard } from './GameChrome';
+import { ConfettiBurst, RoleFlip, SpotlightCard, VoterDots } from './StageBits';
+import { revealFeedback, successFeedback, tapFeedback } from '../utils/feedback';
 
 export const LiarRound: React.FC<{
   gameState: GameState;
@@ -15,7 +17,6 @@ export const LiarRound: React.FC<{
   topBar: React.ReactNode;
   scoreSheet: React.ReactNode;
 }> = ({ gameState, myWallet, isHost, round, total, onVote, onAdvance, topBar, scoreSheet }) => {
-  const [hidden, setHidden] = useState(false);
   const phase = gameState.gamePhase;
   const seconds = remainingSeconds(gameState.phaseDeadlineAt, 0);
   const votes = gameState.liarVotes ?? {};
@@ -27,30 +28,27 @@ export const LiarRound: React.FC<{
   const voters = Object.keys(votes).length;
   const fooled = voters > 0 && caught < voters / 2;
   const finalRound = round >= total;
+  useEffect(() => {
+    if (phase !== 'liar-reveal') return;
+    if ((gameState.liarIsMe && fooled) || (!gameState.liarIsMe && myVote === gameState.liarWallet)) successFeedback();
+    else revealFeedback();
+  }, [phase, gameState.liarIsMe, fooled, myVote, gameState.liarWallet]);
 
   return (
     <div className="page page--game phase-shell fade-in">
       <Blobs palette="story" />
+      <ConfettiBurst active={phase === 'liar-reveal' && ((Boolean(gameState.liarIsMe) && fooled) || (!gameState.liarIsMe && myVote === gameState.liarWallet))} />
       <div>{topBar}</div>
       <div className="phase-body">
         <div className="center-group" style={{ alignItems: 'center', textAlign: 'center' }}>
           {phase === 'liar-discuss' && (
             <>
-              <button
-                type="button"
-                onClick={() => setHidden((v) => !v)}
-                className="chip"
-                style={{
-                  background: gameState.liarIsMe ? 'rgba(255,92,140,0.18)' : 'rgba(77,196,255,0.18)',
-                  color: gameState.liarIsMe ? '#ff8aa8' : '#7ad4ff',
-                  borderColor: gameState.liarIsMe ? 'rgba(255,138,168,0.4)' : 'rgba(122,212,255,0.4)',
-                }}
-              >
-                {hidden ? 'tap to peek' : gameState.liarIsMe ? 'you lie' : 'truth'}
-              </button>
-              <p className="display" style={{ fontSize: 32, lineHeight: '38px', margin: 0 }}>
-                {gameState.currentQuestion}
-              </p>
+              <SpotlightCard accent="#ff8a4a" chip="liar">
+                <RoleFlip liar={Boolean(gameState.liarIsMe)} />
+                <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '14px 0 0' }}>
+                  {gameState.currentQuestion}
+                </p>
+              </SpotlightCard>
             </>
           )}
           {phase === 'liar-vote' && (
@@ -69,7 +67,7 @@ export const LiarRound: React.FC<{
                       type="button"
                       className="question-card"
                       disabled={Boolean(myVote)}
-                      onClick={() => onVote(p.id)}
+                      onClick={() => { tapFeedback(); onVote(p.id); }}
                       style={{
                         width: '100%',
                         minHeight: 52,
@@ -110,6 +108,9 @@ export const LiarRound: React.FC<{
         </div>
       </div>
       <div className="phase-dock">
+        {phase === 'liar-vote' && (
+          <VoterDots players={seated} votedIds={Object.keys(votes)} label={`${voted}/${seated.length} voted`} />
+        )}
         {phase === 'liar-discuss' && (
           <div style={{ height: 56, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 16px', borderRadius: 999, border: '1px solid rgba(255,255,255,0.12)' }}>
             <span className="mono" style={{ fontSize: 13 }}>table talk</span>
@@ -117,7 +118,7 @@ export const LiarRound: React.FC<{
           </div>
         )}
         {phase === 'liar-discuss' && isHost && (
-          <button type="button" className="btn btn-degen" onClick={onAdvance}>vote now</button>
+          <button type="button" className="btn btn-degen cta-breathe" onClick={onAdvance}>vote now</button>
         )}
         {phase === 'liar-reveal' && (
           <>

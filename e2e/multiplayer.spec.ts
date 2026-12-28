@@ -42,6 +42,7 @@ async function createRoom(page: Page, modeLabel: string) {
   await expect(create).toBeEnabled();
   await create.click();
   await expect(page).toHaveURL(/\/waiting/, { timeout: 20_000 });
+  await expect(page.getByText(/room code/i)).toBeVisible({ timeout: 10_000 });
   const body = await page.locator('body').innerText();
   const match = body.match(/\b\d{3}\s*-?\s*\d{3}\b/);
   if (!match) throw new Error(`room code not found in: ${body}`);
@@ -134,7 +135,7 @@ test('classic multiplayer free-play reaches game over', async ({ browser }) => {
   await startGame(host.page, [p1.page, p2.page]);
 
   for (let round = 0; round < 3; round++) {
-    await expect(host.page.getByText(/hot seat/i)).toBeVisible({ timeout: 15_000 });
+    await expect(host.page.getByText(/hot seat/i).first()).toBeVisible({ timeout: 15_000 });
     await finishAnswerAndGrill([host.page, p1.page, p2.page]);
     await expect(host.page.getByRole('button', { name: /^lock$|transparent/i }).first()).toBeVisible({ timeout: 15_000 });
     await expect.poll(async () => {
@@ -249,9 +250,9 @@ test('free-for-all starts with a shared round mode', async ({ browser }) => {
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
-  await expect(host.page.getByText(/^(classic|exposer|storyteller|liar)$/i)).toBeVisible({ timeout: 15_000 });
-  const mode = (await host.page.getByText(/^(classic|exposer|storyteller|liar)$/i).innerText()).toLowerCase();
-  await expect(p1.page.getByText(new RegExp(`^${mode}$`, 'i'))).toBeVisible({ timeout: 15_000 });
+  await expect(host.page.getByText(/^(classic|exposer|storyteller|liar)$/i).first()).toBeVisible({ timeout: 15_000 });
+  const mode = (await host.page.getByText(/^(classic|exposer|storyteller|liar)$/i).first().innerText()).toLowerCase();
+  await expect(p1.page.getByText(new RegExp(`^${mode}$`, 'i')).first()).toBeVisible({ timeout: 15_000 });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
 });

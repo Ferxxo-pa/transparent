@@ -6,6 +6,7 @@ import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
 import { gameOverHeadline, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
 import { Blobs, SolMark, usdEstimate, WalletChip } from '../components';
+import { ConfettiBurst } from '../components/StageBits';
 import { isStakedRoom } from '../lib/ui';
 import { useSolPrice } from '../hooks/useSolPrice';
 import { errorMessage } from '../lib/errors';
@@ -153,6 +154,7 @@ export const GameOverPage: React.FC = () => {
   return (
     <>
       <Blobs palette="win" />
+      <ConfettiBurst active={activeWinner === myWallet} />
 
       <div className="page page--game fade-in" style={{ position: 'relative', zIndex: 1 }}>
         {/* ── header row ── */}
@@ -173,6 +175,7 @@ export const GameOverPage: React.FC = () => {
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
           >
             <p className="display" style={{ fontSize: 36, lineHeight: '40px', color: '#fff', marginBottom: 12 }}>
+              <span aria-hidden="true">♛ </span>
               <span style={{ color: 'var(--acid)' }}>{(winnerPlayer?.name ?? 'nobody').toLowerCase()}</span>
               {staked
                 ? <> takes {(isSplitPot ? Math.max(winnerNet + gameState.buyInAmount, 0) : gameState.currentPot).toFixed(2)} SOL.</>
@@ -207,7 +210,7 @@ export const GameOverPage: React.FC = () => {
                   transition={{ delay: i * 0.06 }}
                   whileTap={canSelect ? { scale: 0.98 } : {}}
                 >
-                  <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', width: 20, flexShrink: 0 }}>{i + 1}</span>
+                  <span className="mono" style={{ fontSize: 13, color: i === 0 ? '#ffd166' : i === 1 ? '#d0d5dd' : i === 2 ? '#d08a4c' : 'rgba(255,255,255,0.55)', width: 20, flexShrink: 0 }}>{i + 1}</span>
                   <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
                     {isMe && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--pink)' }} />}
                     <span style={{ fontWeight: 700, fontSize: 16, color: p.id === activeWinner ? 'var(--acid)' : '#fff' }}>{(p.name || 'anon').toLowerCase()}</span>
@@ -290,7 +293,7 @@ export const GameOverPage: React.FC = () => {
           {(!staked || confirmed || !isHost) && (
             <>
               <motion.button
-                className="btn btn-degen"
+                className="btn btn-degen cta-breathe"
                 onClick={() => { resetGame(); navigate('/'); }}
                 initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                 whileTap={{ scale: 0.96 }}

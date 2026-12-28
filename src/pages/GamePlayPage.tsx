@@ -17,6 +17,8 @@ import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
 import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, resolvedRoundCount, showModeCue } from '../lib/gameDesign';
 import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../components/GameChrome';
+import { MuteButton, SpotlightCard, TensionBar, VoterDots } from '../components/StageBits';
+import { tapFeedback } from '../utils/feedback';
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
@@ -226,7 +228,9 @@ export const GamePlayPage: React.FC = () => {
 
   // ── Top bar ────────────────────────────────────────────────
   const TopBar = () => (
-    <div style={{ width: '100%', paddingTop: 16, marginBottom: 20, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'relative' }}>
+    <>
+    <TensionBar phase={phase} deadline={gameState.phaseDeadlineAt} />
+    <div style={{ width: '100%', paddingTop: 8, marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'relative' }}>
       <BackButton onClick={() => setShowMenu(m => !m)} />
       {showMenu && (
         <div role="menu" style={{ position: 'absolute', top: 64, left: 0, zIndex: 50, background: '#141414', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 16, padding: 6, display: 'flex', flexDirection: 'column', minWidth: 160 }}>
@@ -248,6 +252,7 @@ export const GamePlayPage: React.FC = () => {
         >
           standings
         </button>}
+        <MuteButton />
         {finale && <PillChip tone="acid">2x finale</PillChip>}
         {gameState.questionMode === 'free-for-all' && gameState.currentRoundMode && (
           <PillChip tone="pink">{gameState.currentRoundMode}</PillChip>
@@ -255,6 +260,7 @@ export const GamePlayPage: React.FC = () => {
         {staked && <WalletChip />}
       </div>
     </div>
+    </>
   );
 
   const modeNow = gameState.currentRoundMode ?? gameState.questionMode;
@@ -304,15 +310,19 @@ export const GamePlayPage: React.FC = () => {
       );
     };
 
+    const accent = gameState.currentRoundMode === 'exposer' || gameState.questionMode === 'exposer'
+      ? '#a968ff'
+      : gameState.currentRoundMode === 'storyteller' || gameState.questionMode === 'storyteller'
+        ? '#ff3b8b'
+        : gameState.currentRoundMode === 'liar' || gameState.questionMode === 'liar'
+          ? '#ff8a4a'
+          : '#4dc4ff';
     return (
-      <motion.div
-        style={{ padding: '8px 4px', textAlign: 'left', width: '100%' }}
-        key={question}
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ type: 'spring', stiffness: 320, damping: 26 }}
+      <SpotlightCard
+        accent={accent}
+        chip={`${(player?.name ?? 'table').toLowerCase()} · hot seat`}
       >
-        <p className="display" style={{ fontSize: 32, lineHeight: '38px', fontWeight: 800, color: '#fff' }}>
+        <p className="display" style={{ fontSize: 30, lineHeight: '36px', fontWeight: 800, color: '#fff', margin: 0 }}>
           {renderQuestion(question)}
         </p>
         {answer && (
@@ -322,7 +332,7 @@ export const GamePlayPage: React.FC = () => {
             <p className="italic-serif" style={{ fontSize: 22, color: 'var(--ink)', lineHeight: 1.3 }}>{answer.toLowerCase()}</p>
           </>
         )}
-      </motion.div>
+      </SpotlightCard>
     );
   };
 
@@ -350,13 +360,10 @@ export const GamePlayPage: React.FC = () => {
   // ── Vote buttons ───────────────────────────────────────────
   const VoteButtons = () => (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10, width: '100%' }}>
-      <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.78)', textAlign: 'center', margin: 0 }}>
-        {votesIn}/{voterCount} voted
-      </p>
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
         <motion.button
           className={`vote-btn is-truth ${myVote === 'transparent' ? 'selected' : ''}`}
-          onClick={() => castVote('transparent')}
+          onClick={() => { tapFeedback(); castVote('transparent'); }}
           disabled={hasVoted}
           whileTap={{ scale: 0.93 }}
           style={{ height: 72, borderColor: myVote === 'transparent' ? 'var(--acid)' : undefined }}
@@ -365,7 +372,7 @@ export const GamePlayPage: React.FC = () => {
         </motion.button>
         <motion.button
           className={`vote-btn is-bluff ${myVote === 'fake' ? 'selected' : ''}`}
-          onClick={() => castVote('fake')}
+          onClick={() => { tapFeedback(); castVote('fake'); }}
           disabled={hasVoted}
           whileTap={{ scale: 0.93 }}
           style={{ height: 72, borderColor: myVote === 'fake' ? 'var(--tangerine)' : undefined }}
@@ -628,8 +635,13 @@ export const GamePlayPage: React.FC = () => {
             credits={credits}
           />
         </div>
+        <div className="phase-dock">
+          <VoterDots
+            players={gameState.players}
+            votedIds={Object.keys(gameState.questionVotes ?? {})}
+            label={`${Object.keys(gameState.questionVotes ?? {}).length}/${Math.max(gameState.players.length - 1, 1)} voted`}
+          />
         {gameState.questionVotes?.[myWallet] && gameState.gamePhase === 'voting-question' && remainingSeconds(gameState.phaseDeadlineAt, 0) > 0 && (
-          <div className="phase-dock">
             <button
               type="button"
               className="btn btn-ghost"
@@ -648,8 +660,8 @@ export const GamePlayPage: React.FC = () => {
             >
               boost · +1 vote · 10 cr
             </button>
-          </div>
         )}
+          </div>
         <ScoreSheet />
       </div>
     );
@@ -826,6 +838,11 @@ export const GamePlayPage: React.FC = () => {
         <ScoreSheet />
       </div>
       <div className="phase-dock">
+        <VoterDots
+          players={gameState.players}
+          votedIds={Object.keys(gameState.votes ?? {})}
+          label={`${votesIn}/${voterCount} voted`}
+        />
         {!isHotSeat && <VoteButtons />}
         {isHost && (
           <button className="btn-degen" onClick={() => lockVotes()} disabled={!canLockVotes(votesIn, remainingSeconds(gameState.phaseDeadlineAt, 1) <= 0) && !isDev} style={{ width: '100%', height: 56 }}>
