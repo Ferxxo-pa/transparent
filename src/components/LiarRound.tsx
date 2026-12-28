@@ -1,10 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { GameState } from '../types/game';
-import { remainingSeconds } from '../lib/sharedRound';
+import { PHASE_SECONDS, interruptionActive, remainingSeconds } from '../lib/sharedRound';
 import { Blobs } from './Blobs';
 import { StandingsCard } from './GameChrome';
-import { ConfettiBurst, CrackOverlay, RoleGlass, SpotlightCard, VoterDots } from './StageBits';
-import { revealFeedback, shimmerFeedback, successFeedback, tapFeedback } from '../utils/feedback';
+import { PromptStage, RoleGlass, SpotlightCard, VoterDots } from './StageBits';
+import { revealFeedback, successFeedback, tapFeedback } from '../utils/feedback';
 
 export const LiarRound: React.FC<{
   gameState: GameState;
@@ -32,24 +32,26 @@ export const LiarRound: React.FC<{
   const finalRound = round >= total;
   const payoff = useRef({ liarIsMe: gameState.liarIsMe, fooled, myVote, liarWallet: gameState.liarWallet });
   payoff.current = { liarIsMe: gameState.liarIsMe, fooled, myVote, liarWallet: gameState.liarWallet };
-  const revealKey = `${gameState.gameId ?? 'local'}:${round}`;
+  const revealStart = useRef<number | null>(null);
   useEffect(() => {
     if (phase !== 'liar-reveal') {
+      revealStart.current = null;
       setBeat(0);
       return;
     }
-    const started = revealStartedAt(revealKey);
-    let chimed = false;
+    const duration = (PHASE_SECONDS['liar-reveal'] ?? 12) * 1000;
+    const end = gameState.phaseDeadlineAt ? Date.parse(gameState.phaseDeadlineAt) : NaN;
+    const remaining = end - Date.now();
+    const shared = Number.isFinite(end) && remaining > duration - 1500 && remaining <= duration + 500;
+    if (shared) revealStart.current = end - duration;
+    else if (revealStart.current == null) revealStart.current = Date.now();
+    const started = revealStart.current;
     let paid = false;
     const sync = () => {
       const elapsed = Date.now() - started;
-      const next = elapsed >= 1600 ? 3 : elapsed >= 1200 ? 2 : elapsed >= 900 ? 1 : 0;
+      const next = elapsed >= 1700 ? 3 : elapsed >= 1150 ? 2 : elapsed >= 900 ? 1 : 0;
       setBeat(next);
-      if (next >= 1 && !chimed) {
-        chimed = true;
-        shimmerFeedback();
-      }
-      if (next >= 3 && !paid) {
+      if (elapsed >= 1450 && !paid) {
         paid = true;
         const now = payoff.current;
         if ((now.liarIsMe && now.fooled) || (!now.liarIsMe && now.myVote === now.liarWallet)) successFeedback();
@@ -59,23 +61,26 @@ export const LiarRound: React.FC<{
     sync();
     const id = window.setInterval(sync, 80);
     return () => window.clearInterval(id);
-  }, [phase, revealKey]);
+  }, [phase, gameState.phaseDeadlineAt]);
+
+  const deeper = interruptionActive(gameState.digDeeper?.crackedAt);
 
   return (
-    <div className="page page--game phase-shell fade-in">
+    <div className={`page page--game phase-shell fade-in${deeper ? ' is-deeper' : ''}`}>
       <Blobs palette="story" />
-      <ConfettiBurst active={phase === 'liar-reveal' && beat >= 2 && !fooled} />
       <div>{topBar}</div>
       <div className="phase-body">
         <div className="center-group" style={{ alignItems: 'center', textAlign: 'center' }}>
           {phase === 'liar-discuss' && (
             <>
-              <SpotlightCard accent="#ff8a4a" chip="liar">
-                <RoleGlass liar={Boolean(gameState.liarIsMe)} />
-                <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '14px 0 0' }}>
-                  {gameState.currentQuestion}
-                </p>
-                <CrackOverlay prompt={gameState.digDeeper?.prompt} crackedAt={gameState.digDeeper?.crackedAt} />
+              <SpotlightCard accent="#ff8a4a">
+                <PromptStage followUp={gameState.digDeeper?.prompt} crackedAt={gameState.digDeeper?.crackedAt}>
+                  <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: 0 }}>
+                    {gameState.currentQuestion}
+                  </p>
+                  <hr className="role-hairline" />
+                  <RoleGlass liar={gameState.liarIsMe ?? null} />
+                </PromptStage>
               </SpotlightCard>
             </>
           )}
@@ -145,7 +150,7 @@ export const LiarRound: React.FC<{
           <button type="button" className="btn btn-ghost" onClick={onCrack}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 cr' : 'crack the glass · free'}</button>
         )}
         {phase === 'liar-discuss' && isHost && (
-          <button type="button" className="btn btn-degen cta-breathe" onClick={onAdvance}>vote now</button>
+          <button type="button" className="btn btn-degen" onClick={onAdvance}>vote now</button>
         )}
         {phase === 'liar-reveal' && beat >= 3 && (
           <>
@@ -153,7 +158,7 @@ export const LiarRound: React.FC<{
               {finalRound ? 'results' : 'next'} · {seconds}s
             </p>
             {isHost && (
-              <button type="button" className="btn btn-degen" onClick={onAdvance}>
+              <button type="button" className="btn btn-degen" style={{ height: 56 }} onClick={onAdvance}>
                 {finalRound ? 'see results' : 'next'}
               </button>
             )}
@@ -164,15 +169,6 @@ export const LiarRound: React.FC<{
     </div>
   );
 };
-
-const revealClocks = new Map<string, number>();
-function revealStartedAt(key: string): number {
-  const existing = revealClocks.get(key);
-  if (existing) return existing;
-  const now = Date.now();
-  revealClocks.set(key, now);
-  return now;
-}
 
 const DoubleExposure: React.FC<{
   beat: number;
@@ -192,23 +188,27 @@ const DoubleExposure: React.FC<{
   const top = ranked[0];
   const tied = Boolean(top && ranked[1] && ranked[1][1] === top[1]);
   const accused = top ? (players.find((p) => p.id === top[0])?.name || 'someone').toLowerCase() : '';
-  const tableLine = voters === 0 ? 'no votes cast.' : tied ? 'the room was split.' : `the table chose ${accused}.`;
+  const showLiar = beat >= 2;
+  const name = showLiar ? liarName : accused;
+  const kicker = voters === 0
+    ? 'no votes cast.'
+    : tied && !showLiar
+      ? 'the room was split.'
+      : showLiar
+        ? (fooled ? 'the liar was' : 'caught.')
+        : 'the table chose';
   return (
-    <div style={{ position: 'relative', width: '100%' }}>
-      {beat === 1 && <div className="exposure-wipe" />}
-      {beat < 2 ? (
-        <p className="display" style={{ fontSize: 28, lineHeight: '34px', margin: 0 }}>{tableLine}</p>
-      ) : (
-        <p className={fooled ? 'italic-serif' : 'display'} style={{ fontSize: 32, lineHeight: '38px', margin: 0, color: fooled ? 'var(--pink)' : 'var(--acid)' }}>
-          {fooled ? `the liar was ${liarName}.` : 'caught!'}
-        </p>
-      )}
+    <div className={`reveal-stage${beat === 1 ? ' is-exit' : ''}${beat === 2 ? ' is-enter' : ''}`}>
+      <p className="reveal-kicker">{kicker}</p>
+      {name ? <p className={`display reveal-name${name.length > 8 ? ' is-long' : ''}`}>{name}.</p> : null}
       {beat >= 3 && (
         <>
-          <p className="mono" style={{ fontSize: 14, color: 'rgba(255,255,255,0.78)', margin: '12px 0' }}>
+          <p className="reveal-summary">
             {caught}/{Math.max(voters, 1)} caught them
           </p>
-          <StandingsCard players={players.map((p) => ({ id: p.id, name: p.name || 'player', balance: 0 }))} scores={scores} deltas={deltas} myWallet={myWallet} />
+          <div style={{ width: '100%', marginTop: 28 }}>
+            <StandingsCard players={players.map((p) => ({ id: p.id, name: p.name || 'player', balance: 0 }))} scores={scores} deltas={deltas} myWallet={myWallet} />
+          </div>
         </>
       )}
     </div>

@@ -421,6 +421,29 @@ export function applyHighlightSpend(
   return { ok: true, credits: addCredits(credits, wallet, -cost) };
 }
 
+const TABLE_ALIASES = ['ruby', 'ace', 'nova', 'blue', 'maya', 'devon', 'lux', 'rio', 'kit', 'sol', 'ivy', 'jules', 'nico', 'remy', 'ash', 'quin', 'fern', 'moss'];
+
+export function isGenericPlayerName(name?: string | null): boolean {
+  const value = (name ?? '').trim();
+  if (!value) return true;
+  if (value.includes('...')) return true;
+  return /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(value);
+}
+
+export function assignTableAlias(wallet: string, takenNames: string[]): string {
+  const taken = new Set(takenNames.map((name) => name.trim().toLowerCase()).filter(Boolean));
+  let hash = 2166136261;
+  for (let i = 0; i < wallet.length; i += 1) hash = Math.imul(hash ^ wallet.charCodeAt(i), 16777619);
+  const start = Math.abs(hash) % TABLE_ALIASES.length;
+  for (let i = 0; i < TABLE_ALIASES.length; i += 1) {
+    const alias = TABLE_ALIASES[(start + i) % TABLE_ALIASES.length]!;
+    if (!taken.has(alias)) return alias;
+  }
+  let n = 2;
+  while (taken.has(`guest${n}`)) n += 1;
+  return `guest${n}`;
+}
+
 export function displayNameFor(
   players: { id: string; name?: string }[],
   wallet: string,

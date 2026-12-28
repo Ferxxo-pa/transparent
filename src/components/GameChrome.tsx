@@ -38,7 +38,7 @@ export const StandingsCard: React.FC<{
 }> = ({ players, scores, deltas, myWallet, title = 'standings' }) => {
   const [showAll, setShowAll] = React.useState(false);
   return (
-  <div className="glass" style={{ width: '100%', padding: '14px 16px', borderRadius: 22, textAlign: 'left' }}>
+  <div className="standings-card">
     <p className="mono" style={{ fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 8 }}>
       {title}
     </p>
@@ -66,27 +66,14 @@ export const StandingsCard: React.FC<{
             }}
           >
             <span style={{ fontSize: 15, fontWeight: 600, color: '#fff', overflow: 'hidden', textOverflow: 'ellipsis', textAlign: 'left' }}>
-              {i === 0 ? '♛ ' : ''}{(p.name || `p${i + 1}`).toLowerCase()}{p.id === myWallet ? ' · you' : ''}
+              {(p.name || `p${i + 1}`).toLowerCase()}{p.id === myWallet ? ' · you' : ''}
             </span>
             <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-              <span className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.7)', fontVariantNumeric: 'tabular-nums' }}>
+              <span className="mono" style={{ fontSize: 13, color: '#fff', fontVariantNumeric: 'tabular-nums' }}>
                 {points} pts
               </span>
-              {deltas && (
-                <span
-                  className={`mono${delta > 0 ? ' delta-pop' : ''}`}
-                  style={{
-                    minWidth: 32,
-                    textAlign: 'center',
-                    fontSize: 12,
-                    fontWeight: 700,
-                    color: delta > 0 ? '#5BE584' : 'rgba(255,255,255,0.45)',
-                    background: delta > 0 ? 'rgba(91,229,132,0.12)' : 'rgba(255,255,255,0.06)',
-                    borderRadius: 999,
-                    padding: '2px 8px',
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
-                >
+              {deltas && delta > 0 && (
+                <span className="mono" style={{ fontSize: 13, fontWeight: 700, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums' }}>
                   +{delta}
                 </span>
               )}

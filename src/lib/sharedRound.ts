@@ -16,7 +16,7 @@ export const PHASE_SECONDS: Record<string, number> = E2E
       'storyteller-voting': 5,
       'liar-discuss': 12,
       'liar-vote': 5,
-      'liar-reveal': 6,
+      'liar-reveal': 10,
     }
   : {
       'submitting-questions': 45,
@@ -36,6 +36,15 @@ export function phaseDeadlineIso(phase?: string | null, extraSeconds = 0): strin
   const secs = phase ? PHASE_SECONDS[phase] : undefined;
   if (!secs) return null;
   return new Date(Date.now() + (secs + extraSeconds) * 1000).toISOString();
+}
+
+export function interruptionActive(crackedAt?: number | null, now = Date.now()): boolean {
+  return Boolean(crackedAt && now - crackedAt < 10_000);
+}
+
+export function interruptionDeadline(crackedAt?: number | null): string | null {
+  if (!crackedAt) return null;
+  return new Date(crackedAt + 10_000).toISOString();
 }
 
 export function remainingSeconds(deadline?: string | null, fallback = 0): number {

@@ -293,7 +293,7 @@ export const GameOverPage: React.FC = () => {
           {(!staked || confirmed || !isHost) && (
             <>
               <motion.button
-                className="btn btn-degen cta-breathe"
+                className="btn btn-degen"
                 onClick={() => { resetGame(); navigate('/'); }}
                 initial={{ opacity: 0 }} animate={{ opacity: 1 }}
                 whileTap={{ scale: 0.96 }}

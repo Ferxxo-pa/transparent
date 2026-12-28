@@ -2,8 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { PHASE_SECONDS, remainingSeconds } from '../lib/sharedRound';
 import { crackFeedback, isMuted, setMuted, tickFeedback, unlockFeedback } from '../utils/feedback';
 
-export const TensionBar: React.FC<{ phase?: string | null; deadline?: string | null }> = ({ phase, deadline }) => {
-  const total = phase ? PHASE_SECONDS[phase] : undefined;
+export const TensionBar: React.FC<{ phase?: string | null; deadline?: string | null; totalSeconds?: number }> = ({ phase, deadline, totalSeconds }) => {
+  const total = totalSeconds ?? (phase ? PHASE_SECONDS[phase] : undefined);
   const [left, setLeft] = useState(() => remainingSeconds(deadline, total ?? 0));
   const ticked = useRef<number | null>(null);
 
@@ -118,23 +118,28 @@ export const ConfettiBurst: React.FC<{ active: boolean }> = ({ active }) => {
   return <canvas ref={ref} className="confetti" aria-hidden="true" />;
 };
 
-export const RoleGlass: React.FC<{ liar: boolean }> = ({ liar }) => {
+export const RoleGlass: React.FC<{ liar: boolean | null }> = ({ liar }) => {
   const [peek, setPeek] = useState(false);
   const release = () => setPeek(false);
+  const resolved = liar !== null;
   useEffect(() => {
     window.addEventListener('blur', release);
     return () => window.removeEventListener('blur', release);
   }, []);
+  const begin = () => {
+    if (!resolved) return;
+    setPeek(true);
+    unlockFeedback();
+    navigator.vibrate?.(10);
+  };
   return (
     <button
       type="button"
-      className={`role-glass${peek ? ' is-peek' : ''}`}
-      aria-label="hold to peek"
+      className={`role-reveal${peek && resolved ? ' is-peek' : ''}`}
+      aria-label="hold to reveal"
       onPointerDown={(e) => {
         e.currentTarget.setPointerCapture(e.pointerId);
-        setPeek(true);
-        unlockFeedback();
-        navigator.vibrate?.(12);
+        begin();
       }}
       onPointerUp={release}
       onPointerCancel={release}
@@ -142,44 +147,49 @@ export const RoleGlass: React.FC<{ liar: boolean }> = ({ liar }) => {
       onKeyDown={(e) => {
         if (e.key === ' ' || e.key === 'Enter') {
           e.preventDefault();
-          setPeek(true);
+          begin();
         }
       }}
       onKeyUp={(e) => {
         if (e.key === ' ' || e.key === 'Enter') release();
       }}
     >
-      <span className="role-glass-frost">hold to peek</span>
-      <span className={`role-glass-secret${liar ? ' is-liar' : ' is-truth'}`}>
-        {liar ? 'you lie' : 'truth'}
+      <span className="role-reveal-idle">{resolved ? 'hold to reveal' : 'loading'}</span>
+      <span className={`role-reveal-secret${liar ? ' is-liar' : ' is-truth'}`}>
+        {resolved ? (liar ? 'you lie.' : 'truth.') : ''}
       </span>
     </button>
   );
 };
 
-export const CrackOverlay: React.FC<{ prompt?: string | null; crackedAt?: number | null }> = ({ prompt, crackedAt }) => {
-  const [left, setLeft] = useState(10);
+export const PromptStage: React.FC<{
+  children: React.ReactNode;
+  followUp?: string | null;
+  crackedAt?: number | null;
+}> = ({ children, followUp, crackedAt }) => {
+  const [now, setNow] = useState(() => Date.now());
+  const sounded = useRef<number | null>(null);
   useEffect(() => {
-    if (!crackedAt || !prompt) return;
-    crackFeedback();
-  }, [crackedAt, prompt]);
-  useEffect(() => {
-    if (!crackedAt || !prompt) return;
-    const sync = () => setLeft(Math.max(0, 10 - Math.floor((Date.now() - crackedAt) / 1000)));
-    sync();
-    const id = window.setInterval(sync, 250);
+    if (!crackedAt || !followUp) return;
+    if (sounded.current !== crackedAt) {
+      sounded.current = crackedAt;
+      crackFeedback();
+    }
+    const id = window.setInterval(() => setNow(Date.now()), 80);
     return () => window.clearInterval(id);
-  }, [crackedAt, prompt]);
-  if (!prompt || !crackedAt || left <= 0) return null;
+  }, [crackedAt, followUp]);
+  const elapsed = crackedAt ? now - crackedAt : 0;
+  const active = Boolean(followUp && crackedAt && elapsed < 10_000);
+  if (!active) return <div className="prompt-stage">{children}</div>;
+  const leaving = elapsed < 320;
+  const sharp = elapsed >= 200;
   return (
-    <div className="crack-layer" aria-live="polite">
-      <svg className="crack-lines" viewBox="0 0 200 120" aria-hidden="true">
-        <path d="M20 10 L70 48 L48 90" />
-        <path d="M110 8 L96 52 L140 78" />
-        <path d="M160 18 L132 60 L178 104" />
-      </svg>
-      <p className="italic-serif crack-prompt">{prompt}</p>
-      <span className="mono crack-badge">cracked · {left}s</span>
+    <div className={`prompt-stage${leaving ? ' is-leaving' : ''}${sharp ? ' is-sharp' : ''}`} aria-live="polite">
+      {elapsed < 140 ? <div className="prompt-original">{children}</div> : null}
+      <div className="prompt-deeper">
+        <p className="prompt-eyebrow">go deeper.</p>
+        <p className="display prompt-follow">{followUp}</p>
+      </div>
     </div>
   );
 };

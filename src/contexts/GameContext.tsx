@@ -25,6 +25,8 @@ import {
   STARTER_PLAY_CREDITS,
   eligibleVoterCount,
   lateJoinRound,
+  assignTableAlias,
+  isGenericPlayerName,
 } from '../lib/gameDesign';
 import { canApplyRoomRefresh } from '../lib/roomRefresh';
 import { solStakesAllowed } from '../lib/config';
@@ -172,15 +174,21 @@ const generateRoomCode = (): string => {
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 function playerRowsToPlayers(rows: PlayerRow[], hostWallet: string): Player[] {
-  return rows.map((r) => ({
-    id: r.wallet_address,
-    name: r.display_name,
-    balance: 0,
-    isHost: r.wallet_address === hostWallet,
-    walletAddress: r.wallet_address,
-    isReady: r.is_ready ?? false,
-    joinedRound: r.joined_round ?? 0,
-  }));
+  const taken: string[] = [];
+  return rows.map((r) => {
+    const raw = r.display_name;
+    const name = isGenericPlayerName(raw) ? assignTableAlias(r.wallet_address, taken) : raw;
+    taken.push(name);
+    return {
+      id: r.wallet_address,
+      name,
+      balance: 0,
+      isHost: r.wallet_address === hostWallet,
+      walletAddress: r.wallet_address,
+      isReady: r.is_ready ?? false,
+      joinedRound: r.joined_round ?? 0,
+    };
+  });
 }
 
 function derivePotAmount(
@@ -579,7 +587,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             setLoading(false);
             return false;
           }
-          const joinerDisplayName = playerName?.trim() || `${walletAddr.slice(0, 4)}...${walletAddr.slice(-4)}`;
+          const customName = playerName?.trim() ?? '';
+          const joinerDisplayName = customName && !isGenericPlayerName(customName)
+            ? customName
+            : assignTableAlias(walletAddr, existingPlayers.map((p) => p.display_name));
           await addPlayerToDB({
             game_id: game.id,
             wallet_address: walletAddr,
@@ -2450,11 +2461,11 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
     const prompts = [
       'tell it backwards.',
-      'what were you wearing?',
-      'who else was there?',
-      'what did they say word for word?',
+      'say it in one sentence.',
+      'what happened right before?',
+      'who else knows?',
       'look someone in the eye and repeat it.',
-      'how much did it cost?',
+      'say the part you left out.',
     ];
     const name = state.players.find((p) => p.id === wallet)?.name ?? 'someone';
     const digDeeper = {

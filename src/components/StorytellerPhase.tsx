@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { remainingSeconds } from '../lib/sharedRound';
 import { StandingsCard } from './GameChrome';
-import { CrackOverlay } from './StageBits';
+import { PromptStage } from './StageBits';
 interface Props {
   phase: 'storyteller-prep' | 'storyteller-telling' | 'storyteller-voting' | 'storyteller-reveal';
   prompt: string;
@@ -176,10 +176,11 @@ export const StorytellerPhase: React.FC<Props> = ({
         {/* Timer */}
         <CountdownRing seconds={timeLeft} total={totalTime} />
 
-        <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '24px 0 0' }}>
-          {renderPrompt(prompt)}
-        </p>
-        <CrackOverlay prompt={crackPrompt} crackedAt={crackedAt} />
+        <PromptStage followUp={crackPrompt} crackedAt={crackedAt}>
+          <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '24px 0 0' }}>
+            {renderPrompt(prompt)}
+          </p>
+        </PromptStage>
 
         {isHotSeat && storytellerChoice && (
           <span className="chip" style={{

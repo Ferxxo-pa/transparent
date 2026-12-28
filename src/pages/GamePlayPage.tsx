@@ -17,7 +17,8 @@ import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
 import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, resolvedRoundCount, showModeCue } from '../lib/gameDesign';
 import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../components/GameChrome';
-import { CrackOverlay, MuteButton, SpotlightCard, TensionBar, VoterDots } from '../components/StageBits';
+import { MuteButton, PromptStage, SpotlightCard, TensionBar, VoterDots } from '../components/StageBits';
+import { interruptionActive, interruptionDeadline } from '../lib/sharedRound';
 import { tapFeedback } from '../utils/feedback';
 
 export const GamePlayPage: React.FC = () => {
@@ -229,7 +230,11 @@ export const GamePlayPage: React.FC = () => {
   // ── Top bar ────────────────────────────────────────────────
   const TopBar = () => (
     <>
-    <TensionBar phase={phase} deadline={gameState.phaseDeadlineAt} />
+    <TensionBar
+      phase={phase}
+      deadline={interruptionActive(gameState.digDeeper?.crackedAt) ? interruptionDeadline(gameState.digDeeper?.crackedAt) : gameState.phaseDeadlineAt}
+      totalSeconds={interruptionActive(gameState.digDeeper?.crackedAt) ? 10 : undefined}
+    />
     <div style={{ width: '100%', paddingTop: 8, marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', position: 'relative' }}>
       <BackButton onClick={() => setShowMenu(m => !m)} />
       {showMenu && (
@@ -321,17 +326,18 @@ export const GamePlayPage: React.FC = () => {
       <SpotlightCard
         accent={accent}
       >
-        <p className="display" style={{ fontSize: 30, lineHeight: '36px', fontWeight: 800, color: '#fff', margin: 0 }}>
-          {renderQuestion(question)}
-        </p>
-        {answer && (
-          <>
-            <div style={{ width: '100%', borderTop: '1px solid rgba(255,255,255,0.08)', margin: '20px 0' }} />
-            <p className="mono" style={{ fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 10 }}>their answer</p>
-            <p className="italic-serif" style={{ fontSize: 22, color: 'var(--ink)', lineHeight: 1.3 }}>{answer.toLowerCase()}</p>
-          </>
-        )}
-        {crack && <CrackOverlay prompt={gameState.digDeeper?.prompt} crackedAt={gameState.digDeeper?.crackedAt} />}
+        <PromptStage followUp={crack ? gameState.digDeeper?.prompt : null} crackedAt={crack ? gameState.digDeeper?.crackedAt : null}>
+          <p className="display" style={{ fontSize: 30, lineHeight: '36px', fontWeight: 800, color: '#fff', margin: 0 }}>
+            {renderQuestion(question)}
+          </p>
+          {answer && (
+            <>
+              <div style={{ width: '100%', borderTop: '1px solid rgba(255,255,255,0.08)', margin: '20px 0' }} />
+              <p className="mono" style={{ fontSize: 10, letterSpacing: '0.14em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 10 }}>their answer</p>
+              <p className="italic-serif" style={{ fontSize: 22, color: 'var(--ink)', lineHeight: 1.3 }}>{answer.toLowerCase()}</p>
+            </>
+          )}
+        </PromptStage>
       </SpotlightCard>
     );
   };
@@ -432,7 +438,7 @@ export const GamePlayPage: React.FC = () => {
   const isStorytellerRound = phase && phase.startsWith('storyteller-');
   if (isStorytellerRound) {
     return (
-      <div className="page page--game phase-shell fade-in">
+      <div className={`page page--game phase-shell fade-in${interruptionActive(gameState.digDeeper?.crackedAt) ? ' is-deeper' : ''}`}>
         <Blobs palette="story" />
         <div style={{ position: 'relative', zIndex: 1 }}>
           <TopBar />
@@ -743,7 +749,7 @@ export const GamePlayPage: React.FC = () => {
   if (phase === 'cross-exam') {
     const seconds = remainingSeconds(gameState.phaseDeadlineAt, 35);
     return (
-      <div className="page page--game phase-shell fade-in">
+      <div className={`page page--game phase-shell fade-in${interruptionActive(gameState.digDeeper?.crackedAt) ? ' is-deeper' : ''}`}>
         <Blobs palette="vote" />
         <div>
           <TopBar />

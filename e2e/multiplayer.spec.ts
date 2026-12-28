@@ -342,12 +342,12 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
     let liars = 0;
     let truth = 0;
     for (const page of pages) {
-      const glass = page.getByRole('button', { name: /hold to peek/i });
+      const glass = page.getByRole('button', { name: /hold to reveal/i });
       if (!(await glass.isVisible().catch(() => false))) continue;
       await glass.focus();
       await page.keyboard.down(' ');
-      if (await page.getByText(/you lie/i).isVisible().catch(() => false)) liars += 1;
-      if (await page.getByText(/^truth$/i).isVisible().catch(() => false)) truth += 1;
+      if (await page.getByText(/you lie\./i).isVisible().catch(() => false)) liars += 1;
+      if (await page.getByText(/^truth\.$/i).isVisible().catch(() => false)) truth += 1;
       await page.keyboard.up(' ');
     }
     return liars === 1 && truth === 2;
@@ -373,8 +373,14 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
   }
 
   await expect(host.page.getByText(/the table chose|the room was split|no votes cast/i)).toBeVisible({ timeout: 10_000 });
-  await expect(host.page.getByText(/the liar was|caught!/i)).toBeVisible({ timeout: 10_000 });
+  await host.page.waitForTimeout(200);
+  const revealBox = await host.page.locator('.reveal-stage').boundingBox();
+  await expect(host.page.getByText(/the liar was|caught\./i)).toBeVisible({ timeout: 10_000 });
+  const revealBoxAfter = await host.page.locator('.reveal-stage').boundingBox();
+  expect(Math.abs((revealBox?.height ?? 0) - (revealBoxAfter?.height ?? 0))).toBeLessThan(8);
   await expect(host.page.getByText(/caught them/i)).toBeVisible({ timeout: 10_000 });
+  await expect(host.page.getByText(/caught!/i)).toHaveCount(0);
+  await expect(host.page.locator('.standings-card')).not.toContainText('...');
   await host.page.screenshot({ path: '/opt/cursor/artifacts/liar-reveal-390.png' });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
@@ -384,11 +390,13 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   const home = await openPlayer(browser, 'host', '/');
   await home.page.setViewportSize({ width: 390, height: 844 });
   await expect(home.page.getByText('transparent')).toBeVisible();
-  await expect(home.page.locator('.nfc-hero')).toBeVisible();
+  await expect(home.page.getByRole('heading', { name: /answer honestly/i })).toBeVisible();
+  await expect(home.page.locator('.nfc-hero')).toHaveCount(0);
   await home.page.waitForTimeout(700);
   const createHome = await home.page.getByRole('button', { name: /create game/i }).boundingBox();
   expect(createHome && createHome.y + createHome.height).toBeLessThanOrEqual(844);
-  await home.page.screenshot({ path: '/opt/cursor/artifacts/home-refracted-390.png' });
+  expect(await home.page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).toBeTruthy();
+  await home.page.screenshot({ path: '/opt/cursor/artifacts/home-editorial-390.png' });
 
   const host = await openPlayer(browser, 'host', '/create');
   const code = await createRoom(host.page, 'classic');
@@ -402,11 +410,11 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await host.page.getByRole('button', { name: /^done$/i }).click();
   await expect(host.page.getByRole('button', { name: /crack the glass/i })).toBeVisible({ timeout: 10_000 });
   await host.page.getByRole('button', { name: /crack the glass/i }).click();
-  await expect(host.page.getByText(/cracked ·/i)).toBeVisible({ timeout: 5_000 });
-  await expect(host.page.locator('.crack-prompt')).toBeVisible();
+  await expect(host.page.getByText(/go deeper\./i)).toBeVisible({ timeout: 5_000 });
+  await expect(host.page.locator('.prompt-follow')).toBeVisible();
   await expect(host.page.getByText(/hot seat/i)).toHaveCount(1);
   await host.page.waitForTimeout(600);
-  await host.page.screenshot({ path: '/opt/cursor/artifacts/classic-cracked-390.png' });
+  await host.page.screenshot({ path: '/opt/cursor/artifacts/classic-godeeper-390.png' });
   await host.page.getByRole('button', { name: /vote now/i }).click();
   await expect(p1.page.getByText(/voted/i)).toHaveCount(1);
   await closeAll(host, p1, p2);
@@ -420,27 +428,32 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await joinAndReady(a.page);
   await joinAndReady(b.page);
   await startGame(liarHost.page, [a.page, b.page]);
-  const glassA = a.page.getByRole('button', { name: /hold to peek/i });
-  const glassB = b.page.getByRole('button', { name: /hold to peek/i });
+  const glassA = a.page.getByRole('button', { name: /hold to reveal/i });
+  const glassB = b.page.getByRole('button', { name: /hold to reveal/i });
   await expect(glassA).toBeVisible({ timeout: 10_000 });
-  const styleA = await glassA.evaluate((el) => getComputedStyle(el).borderColor + getComputedStyle(el).backgroundColor);
-  const styleB = await glassB.evaluate((el) => getComputedStyle(el).borderColor + getComputedStyle(el).backgroundColor);
+  await a.page.waitForFunction(() => (document.querySelector('.role-reveal-secret')?.textContent || '').length > 0);
+  await expect(a.page.locator('.spotlight-chip')).toHaveCount(0);
+  const styleA = await a.page.locator('.spotlight-card').evaluate((el) => getComputedStyle(el).boxShadow + getComputedStyle(el).backgroundColor + getComputedStyle(el).borderColor);
+  const styleB = await b.page.locator('.spotlight-card').evaluate((el) => getComputedStyle(el).boxShadow + getComputedStyle(el).backgroundColor + getComputedStyle(el).borderColor);
   expect(styleA).toBe(styleB);
   await glassA.focus();
   await a.page.keyboard.down(' ');
-  await expect(a.page.getByText(/you lie|^truth$/i)).toBeVisible();
+  await expect(a.page.getByText(/you lie\.|truth\./i)).toBeVisible();
+  await expect(a.page.locator('.role-reveal')).toHaveCSS('outline-style', 'none');
   await liarHost.page.waitForTimeout(700);
   const voteBox = await liarHost.page.getByRole('button', { name: /vote now/i }).boundingBox();
   expect(voteBox && voteBox.y + voteBox.height).toBeLessThanOrEqual(844);
-  await a.page.screenshot({ path: '/opt/cursor/artifacts/liar-underglass-390.png' });
+  await a.page.screenshot({ path: '/opt/cursor/artifacts/liar-hold-reveal-390.png' });
   await a.page.keyboard.up(' ');
   await liarHost.page.getByRole('button', { name: /vote now/i }).click();
   for (const page of [liarHost.page, a.page, b.page]) {
     await page.locator('.phase-body button.question-card').first().click();
   }
-  await expect(liarHost.page.getByText(/the liar was|caught!/i)).toBeVisible({ timeout: 10_000 });
+  await expect(liarHost.page.locator('.reveal-stage')).toBeVisible({ timeout: 10_000 });
+  await expect(liarHost.page.getByText(/the liar was|caught\./i)).toBeVisible({ timeout: 10_000 });
   await expect(liarHost.page.getByText(/caught them/i)).toBeVisible({ timeout: 10_000 });
-  await liarHost.page.screenshot({ path: '/opt/cursor/artifacts/liar-double-exposure-390.png' });
+  await expect(liarHost.page.locator('.standings-card')).not.toContainText('...');
+  await liarHost.page.screenshot({ path: '/opt/cursor/artifacts/liar-reveal-390.png' });
   await closeAll(liarHost, a, b, home);
 });
 
