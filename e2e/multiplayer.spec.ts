@@ -431,7 +431,7 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   const glassA = a.page.getByRole('button', { name: /hold to reveal/i });
   const glassB = b.page.getByRole('button', { name: /hold to reveal/i });
   await expect(glassA).toBeVisible({ timeout: 10_000 });
-  await a.page.waitForFunction(() => (document.querySelector('.role-reveal-secret')?.textContent || '').length > 0);
+  await expect(glassA).toContainText(/hold to reveal/i, { timeout: 10_000 });
   await expect(a.page.locator('.spotlight-chip')).toHaveCount(0);
   const styleA = await a.page.locator('.spotlight-card').evaluate((el) => getComputedStyle(el).boxShadow + getComputedStyle(el).backgroundColor + getComputedStyle(el).borderColor);
   const styleB = await b.page.locator('.spotlight-card').evaluate((el) => getComputedStyle(el).boxShadow + getComputedStyle(el).backgroundColor + getComputedStyle(el).borderColor);

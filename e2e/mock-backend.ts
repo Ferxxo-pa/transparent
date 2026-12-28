@@ -350,7 +350,7 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     game.scores = scoredResult.scores;
     game.last_round_deltas = scoredResult.deltas;
     game.scored_rounds = scored;
-    game.phase_deadline_at = new Date(Date.now() + 2000).toISOString();
+    game.phase_deadline_at = new Date(Date.now() + 10000).toISOString();
     return json(res, 200, {
       liar: secret.liar_wallet,
       scores: scoredResult.scores,

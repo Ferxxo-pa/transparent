@@ -33,6 +33,8 @@ export const LiarRound: React.FC<{
   const payoff = useRef({ liarIsMe: gameState.liarIsMe, fooled, myVote, liarWallet: gameState.liarWallet });
   payoff.current = { liarIsMe: gameState.liarIsMe, fooled, myVote, liarWallet: gameState.liarWallet };
   const revealStart = useRef<number | null>(null);
+  const revealDeadline = useRef(gameState.phaseDeadlineAt);
+  revealDeadline.current = gameState.phaseDeadlineAt;
   useEffect(() => {
     if (phase !== 'liar-reveal') {
       revealStart.current = null;
@@ -40,17 +42,16 @@ export const LiarRound: React.FC<{
       return;
     }
     const duration = (PHASE_SECONDS['liar-reveal'] ?? 12) * 1000;
-    const end = gameState.phaseDeadlineAt ? Date.parse(gameState.phaseDeadlineAt) : NaN;
-    const remaining = end - Date.now();
-    const shared = Number.isFinite(end) && remaining > duration - 1500 && remaining <= duration + 500;
-    if (shared) revealStart.current = end - duration;
-    else if (revealStart.current == null) revealStart.current = Date.now();
-    const started = revealStart.current;
     let paid = false;
     const sync = () => {
-      const elapsed = Date.now() - started;
+      const end = revealDeadline.current ? Date.parse(revealDeadline.current) : NaN;
+      const remaining = end - Date.now();
+      const shared = Number.isFinite(end) && remaining > duration - 1500 && remaining <= duration + 500;
+      if (revealStart.current == null) revealStart.current = shared ? end - duration : Date.now();
+      else if (shared) revealStart.current = Math.min(revealStart.current, end - duration);
+      const elapsed = Date.now() - revealStart.current;
       const next = elapsed >= 1700 ? 3 : elapsed >= 1150 ? 2 : elapsed >= 900 ? 1 : 0;
-      setBeat(next);
+      setBeat((prev) => Math.max(prev, next));
       if (elapsed >= 1450 && !paid) {
         paid = true;
         const now = payoff.current;
@@ -61,7 +62,7 @@ export const LiarRound: React.FC<{
     sync();
     const id = window.setInterval(sync, 80);
     return () => window.clearInterval(id);
-  }, [phase, gameState.phaseDeadlineAt]);
+  }, [phase]);
 
   const deeper = interruptionActive(gameState.digDeeper?.crackedAt);
 

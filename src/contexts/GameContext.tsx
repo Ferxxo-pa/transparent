@@ -1612,6 +1612,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           setError('Could not reveal the liar');
           return;
         }
+        await updateGameStatus(gid, { phase_deadline_at: deadline });
         setGameState((prev) => prev ? {
           ...prev,
           gamePhase: 'liar-reveal',

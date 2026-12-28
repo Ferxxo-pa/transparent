@@ -155,8 +155,8 @@ export const RoleGlass: React.FC<{ liar: boolean | null }> = ({ liar }) => {
       }}
     >
       <span className="role-reveal-idle">{resolved ? 'hold to reveal' : 'loading'}</span>
-      <span className={`role-reveal-secret${liar ? ' is-liar' : ' is-truth'}`}>
-        {resolved ? (liar ? 'you lie.' : 'truth.') : ''}
+      <span className={`role-reveal-secret${liar ? ' is-liar' : ' is-truth'}`} aria-hidden={!peek || !resolved}>
+        {peek && resolved ? (liar ? 'you lie.' : 'truth.') : ''}
       </span>
     </button>
   );
