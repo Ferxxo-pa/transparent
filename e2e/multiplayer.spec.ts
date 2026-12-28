@@ -342,8 +342,13 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
     let liars = 0;
     let truth = 0;
     for (const page of pages) {
-      if (await page.getByRole('button', { name: /you lie/i }).isVisible().catch(() => false)) liars += 1;
-      if (await page.getByRole('button', { name: /^truth$/i }).isVisible().catch(() => false)) truth += 1;
+      const glass = page.getByRole('button', { name: /hold to peek/i });
+      if (!(await glass.isVisible().catch(() => false))) continue;
+      await glass.focus();
+      await page.keyboard.down(' ');
+      if (await page.getByText(/you lie/i).isVisible().catch(() => false)) liars += 1;
+      if (await page.getByText(/^truth$/i).isVisible().catch(() => false)) truth += 1;
+      await page.keyboard.up(' ');
     }
     return liars === 1 && truth === 2;
   }, { timeout: 15_000 }).toBeTruthy();
@@ -367,11 +372,76 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
     await expect(page.getByText(/your vote/i)).toBeVisible({ timeout: 10_000 });
   }
 
-  await expect(host.page.getByText(/was the liar|fooled the room/i)).toBeVisible({ timeout: 15_000 });
-  await expect(host.page.getByText(/caught them/i)).toBeVisible();
+  await expect(host.page.getByText(/the table chose|the room was split|no votes cast/i)).toBeVisible({ timeout: 10_000 });
+  await expect(host.page.getByText(/the liar was|caught!/i)).toBeVisible({ timeout: 10_000 });
+  await expect(host.page.getByText(/caught them/i)).toBeVisible({ timeout: 10_000 });
   await host.page.screenshot({ path: '/opt/cursor/artifacts/liar-reveal-390.png' });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
+});
+
+test('logo, under glass, crack the glass, and classic vote labels', async ({ browser }) => {
+  const home = await openPlayer(browser, 'host', '/');
+  await home.page.setViewportSize({ width: 390, height: 844 });
+  await expect(home.page.getByText('transparent')).toBeVisible();
+  await expect(home.page.locator('.nfc-hero')).toBeVisible();
+  await home.page.waitForTimeout(700);
+  const createHome = await home.page.getByRole('button', { name: /create game/i }).boundingBox();
+  expect(createHome && createHome.y + createHome.height).toBeLessThanOrEqual(844);
+  await home.page.screenshot({ path: '/opt/cursor/artifacts/home-refracted-390.png' });
+
+  const host = await openPlayer(browser, 'host', '/create');
+  const code = await createRoom(host.page, 'classic');
+  const digits = code.replace('-', '');
+  const p1 = await openPlayer(browser, 'maya', `/join/${digits}`);
+  const p2 = await openPlayer(browser, 'devon', `/join/${digits}`);
+  await hostReady(host.page);
+  await joinAndReady(p1.page);
+  await joinAndReady(p2.page);
+  await startGame(host.page, [p1.page, p2.page]);
+  await host.page.getByRole('button', { name: /^done$/i }).click();
+  await expect(host.page.getByRole('button', { name: /crack the glass/i })).toBeVisible({ timeout: 10_000 });
+  await host.page.getByRole('button', { name: /crack the glass/i }).click();
+  await expect(host.page.getByText(/cracked ·/i)).toBeVisible({ timeout: 5_000 });
+  await expect(host.page.locator('.crack-prompt')).toBeVisible();
+  await expect(host.page.getByText(/hot seat/i)).toHaveCount(1);
+  await host.page.waitForTimeout(600);
+  await host.page.screenshot({ path: '/opt/cursor/artifacts/classic-cracked-390.png' });
+  await host.page.getByRole('button', { name: /vote now/i }).click();
+  await expect(p1.page.getByText(/voted/i)).toHaveCount(1);
+  await closeAll(host, p1, p2);
+
+  const liarHost = await openPlayer(browser, 'host', '/create');
+  const liarCode = await createRoom(liarHost.page, 'liar');
+  const liarDigits = liarCode.replace('-', '');
+  const a = await openPlayer(browser, 'maya', `/join/${liarDigits}`);
+  const b = await openPlayer(browser, 'devon', `/join/${liarDigits}`);
+  await hostReady(liarHost.page);
+  await joinAndReady(a.page);
+  await joinAndReady(b.page);
+  await startGame(liarHost.page, [a.page, b.page]);
+  const glassA = a.page.getByRole('button', { name: /hold to peek/i });
+  const glassB = b.page.getByRole('button', { name: /hold to peek/i });
+  await expect(glassA).toBeVisible({ timeout: 10_000 });
+  const styleA = await glassA.evaluate((el) => getComputedStyle(el).borderColor + getComputedStyle(el).backgroundColor);
+  const styleB = await glassB.evaluate((el) => getComputedStyle(el).borderColor + getComputedStyle(el).backgroundColor);
+  expect(styleA).toBe(styleB);
+  await glassA.focus();
+  await a.page.keyboard.down(' ');
+  await expect(a.page.getByText(/you lie|^truth$/i)).toBeVisible();
+  await liarHost.page.waitForTimeout(700);
+  const voteBox = await liarHost.page.getByRole('button', { name: /vote now/i }).boundingBox();
+  expect(voteBox && voteBox.y + voteBox.height).toBeLessThanOrEqual(844);
+  await a.page.screenshot({ path: '/opt/cursor/artifacts/liar-underglass-390.png' });
+  await a.page.keyboard.up(' ');
+  await liarHost.page.getByRole('button', { name: /vote now/i }).click();
+  for (const page of [liarHost.page, a.page, b.page]) {
+    await page.locator('.phase-body button.question-card').first().click();
+  }
+  await expect(liarHost.page.getByText(/the liar was|caught!/i)).toBeVisible({ timeout: 10_000 });
+  await expect(liarHost.page.getByText(/caught them/i)).toBeVisible({ timeout: 10_000 });
+  await liarHost.page.screenshot({ path: '/opt/cursor/artifacts/liar-double-exposure-390.png' });
+  await closeAll(liarHost, a, b, home);
 });
 
 test('NTAG424 tap claim strips the query and rejects replay', async ({ browser }) => {

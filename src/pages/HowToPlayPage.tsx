@@ -76,7 +76,7 @@ const FAQ = [
   },
   {
     q: 'what tokens can i use?',
-    a: 'free play uses in-game credits. starter credits can highlight an exposer question or buy a second dig deeper. they cannot be sent or cashed out.',
+    a: 'free play uses in-game credits. starter credits can highlight an exposer question or buy a later crack the glass. they cannot be sent or cashed out.',
   },
   {
     q: 'how do predictions work?',

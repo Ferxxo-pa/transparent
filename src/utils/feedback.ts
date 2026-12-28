@@ -87,3 +87,15 @@ export function revealFeedback(): void {
   tone(140, 0.22, 'sawtooth', 0.05);
   buzz(25);
 }
+
+export function crackFeedback(): void {
+  unlockFeedback();
+  tone(1800, 0.05, 'square', 0.05);
+  tone(420, 0.12, 'sawtooth', 0.04, 0.03);
+  buzz([20, 20, 40]);
+}
+
+export function shimmerFeedback(): void {
+  unlockFeedback();
+  tone(920, 0.16, 'sine', 0.03);
+}

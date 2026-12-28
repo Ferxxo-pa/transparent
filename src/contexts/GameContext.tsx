@@ -701,6 +701,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         currentRoundMode: 'liar',
         hotSeatHistory: history,
         phaseDeadlineAt: deadline,
+        digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
         usedLiarPrompts: usedPrompts,
         liarIsMe: null,
         liarWallet: null,
@@ -728,7 +729,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           scores: state.scores ?? {},
           used_storyteller_prompts: usedPrompts,
           ffa_bag: state.ffaBag ?? [],
-          dig_deeper: {},
+          dig_deeper: { lifetime: state.digDeeper?.lifetime ?? 0 },
           winning_question_author: null,
           last_round_deltas: {},
         });
@@ -748,7 +749,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         submittedQuestions: [],
         questionVotes: {},
         usedStorytellerPrompts: usedPrompts,
-        digDeeper: {},
+        digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
         winningQuestionAuthor: null,
         lastRoundDeltas: {},
       } : null);
@@ -769,7 +770,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           phase_deadline_at: deadline,
           scores: state.scores ?? {},
           ffa_bag: state.ffaBag ?? [],
-          dig_deeper: {},
+          dig_deeper: { lifetime: state.digDeeper?.lifetime ?? 0 },
           winning_question_author: null,
         });
       }
@@ -779,7 +780,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         currentPlayerInHotSeat: nextPlayer,
         currentQuestion: '',
         gamePhase: 'submitting-questions',
-        digDeeper: {},
+        digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
         winningQuestionAuthor: null,
         votes: {}, voteCount: 0,
         submittedQuestions: [],
@@ -812,7 +813,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         phase_deadline_at: null,
         scores: state.scores ?? {},
         ffa_bag: state.ffaBag ?? [],
-        dig_deeper: {},
+        dig_deeper: { lifetime: state.digDeeper?.lifetime ?? 0 },
         winning_question_author: null,
       });
     }
@@ -822,7 +823,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       currentPlayerInHotSeat: nextPlayer,
       currentQuestion: text,
       gamePhase: 'answering',
-      digDeeper: {},
+      digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
       winningQuestionAuthor: null,
       votes: {}, voteCount: 0,
       usedQuestionIndices: used,
@@ -1209,9 +1210,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         );
       } else if (currentPhase === 'answering') {
         const deadline = phaseDeadlineIso('cross-exam');
-        if (gid) await updateGameStatus(gid, { game_phase: 'cross-exam', phase_deadline_at: deadline, dig_deeper: {} });
+        if (gid) await updateGameStatus(gid, { game_phase: 'cross-exam', phase_deadline_at: deadline, dig_deeper: { lifetime: gameState.digDeeper?.lifetime ?? 0 } });
         setGameState((prev) =>
-          prev ? { ...prev, gamePhase: 'cross-exam', phaseDeadlineAt: deadline, digDeeper: {} } : null,
+          prev ? { ...prev, gamePhase: 'cross-exam', phaseDeadlineAt: deadline, digDeeper: { lifetime: prev.digDeeper?.lifetime ?? 0 } } : null,
         );
       } else if (currentPhase === 'cross-exam') {
         const deadline = phaseDeadlineIso('voting-honesty');
@@ -1543,7 +1544,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const gid = gameState.gameId;
 
     const deadline = phaseDeadlineIso('storyteller-telling');
-    setGameState(prev => prev ? { ...prev, storytellerChoice: choice, gamePhase: 'storyteller-telling', phaseDeadlineAt: deadline } : null);
+    setGameState(prev => prev ? { ...prev, storytellerChoice: choice, gamePhase: 'storyteller-telling', phaseDeadlineAt: deadline, digDeeper: { lifetime: prev.digDeeper?.lifetime ?? 0 } } : null);
 
     if (gid) {
       const wallet = walletRef.current?.publicKey?.toBase58() ?? gameState.currentPlayerInHotSeat ?? '';
@@ -1556,6 +1557,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         game_phase: 'storyteller-telling',
         storyteller_choice: null,
         phase_deadline_at: deadline,
+        dig_deeper: { lifetime: gameState.digDeeper?.lifetime ?? 0 },
         storyteller_prompt: gameState.storytellerPrompt ?? gameState.currentQuestion,
         current_question_text: gameState.storytellerPrompt ?? gameState.currentQuestion,
       });
@@ -1638,8 +1640,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return;
     } else if (currentPhase === 'storyteller-telling') {
       const deadline = phaseDeadlineIso('cross-exam');
-      setGameState(prev => prev ? { ...prev, gamePhase: 'cross-exam', phaseDeadlineAt: deadline, digDeeper: {} } : null);
-      if (gid) await updateGameStatus(gid, { game_phase: 'cross-exam', phase_deadline_at: deadline, dig_deeper: {} });
+      setGameState(prev => prev ? { ...prev, gamePhase: 'cross-exam', phaseDeadlineAt: deadline, digDeeper: { lifetime: prev.digDeeper?.lifetime ?? 0 } } : null);
+      if (gid) await updateGameStatus(gid, { game_phase: 'cross-exam', phase_deadline_at: deadline, dig_deeper: { lifetime: gameState.digDeeper?.lifetime ?? 0 } });
 
     } else if (currentPhase === 'cross-exam') {
       const deadline = phaseDeadlineIso('storyteller-voting');
@@ -2429,30 +2431,44 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const playDigDeeper = useCallback(async () => {
     const state = gameStateRef.current;
-    if (!state || state.gamePhase !== 'cross-exam') return;
+    if (!state || !['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(state.gamePhase ?? '')) return;
+    if ((state.digDeeper?.used ?? []).length > 0) return;
+    const lifetime = state.digDeeper?.lifetime ?? 0;
     const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
     if (!wallet) return;
     const used = state.digDeeper?.used ?? [];
     const extra = state.digDeeper?.extra ?? {};
-    const already = used.includes(wallet);
+    const already = used.length > 0;
     let credits = state.playerCredits ?? {};
-    if (already) {
+    if (already) return;
+    if (lifetime > 0) {
       if (creditsOf(credits, wallet) < DIG_DEEPER_COST) {
-        setError('Need 10 credits for another Dig Deeper');
+        setError('Need 10 credits to crack the glass');
         return;
       }
       credits = addCredits(credits, wallet, -DIG_DEEPER_COST);
     }
+    const prompts = [
+      'tell it backwards.',
+      'what were you wearing?',
+      'who else was there?',
+      'what did they say word for word?',
+      'look someone in the eye and repeat it.',
+      'how much did it cost?',
+    ];
     const name = state.players.find((p) => p.id === wallet)?.name ?? 'someone';
     const digDeeper = {
-      used: already ? used : [...used, wallet],
-      extra: { ...extra, [wallet]: (extra[wallet] ?? 0) + (already ? 1 : 0) },
+      used: [...used, wallet],
+      extra,
       callout: { wallet, name },
+      prompt: prompts[Math.floor(Math.random() * prompts.length)] ?? prompts[0],
+      crackedAt: Date.now(),
+      lifetime: lifetime + 1,
     };
-    const extraSeconds = 15;
+    const extraSeconds = 10;
     const deadline = state.phaseDeadlineAt
       ? new Date(Date.parse(state.phaseDeadlineAt) + extraSeconds * 1000).toISOString()
-      : phaseDeadlineIso('cross-exam', extraSeconds);
+      : phaseDeadlineIso(state.gamePhase, extraSeconds);
     const gid = state.gameId;
     if (gid) await updateGameStatus(gid, { dig_deeper: digDeeper, phase_deadline_at: deadline, player_credits: credits });
     setGameState((prev) => prev ? { ...prev, digDeeper, phaseDeadlineAt: deadline, playerCredits: credits } : null);

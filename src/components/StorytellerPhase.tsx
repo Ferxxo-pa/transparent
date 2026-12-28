@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { remainingSeconds } from '../lib/sharedRound';
 import { StandingsCard } from './GameChrome';
+import { CrackOverlay } from './StageBits';
 interface Props {
   phase: 'storyteller-prep' | 'storyteller-telling' | 'storyteller-voting' | 'storyteller-reveal';
   prompt: string;
@@ -27,6 +28,8 @@ interface Props {
   players?: { id: string; name?: string }[];
   scores?: Record<string, { points?: number }>;
   myWallet?: string;
+  crackPrompt?: string | null;
+  crackedAt?: number | null;
 }
 
 const STORYTELLER_TIME_LIMIT = 60; // seconds
@@ -83,7 +86,7 @@ const CountdownRing = ({ seconds, total }: { seconds: number; total: number }) =
 export const StorytellerPhase: React.FC<Props> = ({
   phase, prompt, isHotSeat, playerName, storytellerChoice,
   votes, voteCount, voterCount, myVote, buyInAmount, stakeVotes,
-  onAdvance, phaseDeadlineAt, scoreDeltas, players = [], scores, myWallet,
+  onAdvance, phaseDeadlineAt, scoreDeltas, players = [], scores, myWallet, crackPrompt, crackedAt,
 }) => {
   const [doneTelling, setDoneTelling] = useState(false);
   const [stakeAmount, setStakeAmount] = useState(buyInAmount > 0 ? buyInAmount * 0.25 : 0);
@@ -176,6 +179,7 @@ export const StorytellerPhase: React.FC<Props> = ({
         <p className="display" style={{ fontSize: 30, lineHeight: '36px', margin: '24px 0 0' }}>
           {renderPrompt(prompt)}
         </p>
+        <CrackOverlay prompt={crackPrompt} crackedAt={crackedAt} />
 
         {isHotSeat && storytellerChoice && (
           <span className="chip" style={{

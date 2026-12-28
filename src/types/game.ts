@@ -145,6 +145,9 @@ export interface GameState {
     used?: string[];
     extra?: Record<string, number>;
     callout?: { wallet: string; name: string } | null;
+    prompt?: string | null;
+    crackedAt?: number | null;
+    lifetime?: number;
   };
   winningQuestionAuthor?: string | null;
   lastRoundDeltas?: Record<string, number>;

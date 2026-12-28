@@ -1,35 +1,22 @@
 import React from 'react';
 
-interface TransparentLogoProps {
-  className?: string;
-  size?: number;
-}
-
-/**
- * 4-point concave-pinch sparkle mark.
- * Uses --acid (#C4FF3C) fill on --ink (#0D0D0D) backgrounds.
- */
-export const TransparentLogo: React.FC<TransparentLogoProps> = ({
-  className = '',
-  size = 48,
-}) => (
-  <div
-    className={className}
-    style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}
+export const RefractedT: React.FC<{ size?: number; snap?: boolean }> = ({ size = 28, snap = false }) => (
+  <svg
+    className={snap ? 'refract-snap' : undefined}
+    width={size}
+    height={size}
+    viewBox="0 0 32 32"
+    fill="currentColor"
+    aria-hidden="true"
   >
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 100 100"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      style={{ display: 'block' }}
-    >
-      {/* 4-point concave-pinch sparkle */}
-      <path
-        d="M50 0 C52 38, 62 48, 100 50 C62 52, 52 62, 50 100 C48 62, 38 52, 0 50 C38 48, 48 38, 50 0Z"
-        fill="var(--acid, #C4FF3C)"
-      />
-    </svg>
-  </div>
+    <path d="M10 3H17V8H26V14H17V16L10 18V14H4V8H10Z" />
+    <path className="refract-snap-lower" d="M13 20L20 18V22Q20 24 23 24H27V30H22Q13 30 13 22Z" />
+  </svg>
+);
+
+export const TransparentLogo: React.FC<{ snap?: boolean }> = ({ snap = true }) => (
+  <span className="brand-lockup">
+    <RefractedT size={22} snap={snap} />
+    <span>transparent</span>
+  </span>
 );

@@ -118,7 +118,8 @@ begin
          num_questions = coalesce(p_num_questions, num_questions),
          player_credits = coalesce(p_player_credits, player_credits),
          last_round_deltas = '{}'::jsonb,
-         storyteller_choice = null
+         storyteller_choice = null,
+         dig_deeper = jsonb_build_object('lifetime', coalesce((dig_deeper->>'lifetime')::int, 0))
    where id = p_game_id;
 end;
 $$;

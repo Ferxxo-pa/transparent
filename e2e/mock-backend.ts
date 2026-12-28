@@ -277,6 +277,7 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
       player_credits: body.p_player_credits ?? game.player_credits,
       last_round_deltas: {},
       storyteller_choice: null,
+      dig_deeper: { lifetime: Number((game.dig_deeper as { lifetime?: number } | undefined)?.lifetime ?? 0) },
     });
     return json(res, 200, null);
   }

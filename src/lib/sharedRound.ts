@@ -11,12 +11,12 @@ export const PHASE_SECONDS: Record<string, number> = E2E
       'storyteller-prep': 4,
       'storyteller-telling': 6,
       'storyteller-reveal': 2,
-      'cross-exam': 4,
+      'cross-exam': 10,
       'voting-honesty': 5,
       'storyteller-voting': 5,
-      'liar-discuss': 4,
+      'liar-discuss': 12,
       'liar-vote': 5,
-      'liar-reveal': 2,
+      'liar-reveal': 6,
     }
   : {
       'submitting-questions': 45,

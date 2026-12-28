@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { PHASE_SECONDS, remainingSeconds } from '../lib/sharedRound';
-import { isMuted, setMuted, tickFeedback, unlockFeedback } from '../utils/feedback';
+import { crackFeedback, isMuted, setMuted, tickFeedback, unlockFeedback } from '../utils/feedback';
 
 export const TensionBar: React.FC<{ phase?: string | null; deadline?: string | null }> = ({ phase, deadline }) => {
   const total = phase ? PHASE_SECONDS[phase] : undefined;
@@ -116,6 +116,72 @@ export const ConfettiBurst: React.FC<{ active: boolean }> = ({ active }) => {
   }, [active]);
   if (!active) return null;
   return <canvas ref={ref} className="confetti" aria-hidden="true" />;
+};
+
+export const RoleGlass: React.FC<{ liar: boolean }> = ({ liar }) => {
+  const [peek, setPeek] = useState(false);
+  const release = () => setPeek(false);
+  useEffect(() => {
+    window.addEventListener('blur', release);
+    return () => window.removeEventListener('blur', release);
+  }, []);
+  return (
+    <button
+      type="button"
+      className={`role-glass${peek ? ' is-peek' : ''}`}
+      aria-label="hold to peek"
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        setPeek(true);
+        unlockFeedback();
+        navigator.vibrate?.(12);
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onLostPointerCapture={release}
+      onKeyDown={(e) => {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          setPeek(true);
+        }
+      }}
+      onKeyUp={(e) => {
+        if (e.key === ' ' || e.key === 'Enter') release();
+      }}
+    >
+      <span className="role-glass-frost">hold to peek</span>
+      <span className={`role-glass-secret${liar ? ' is-liar' : ' is-truth'}`}>
+        {liar ? 'you lie' : 'truth'}
+      </span>
+    </button>
+  );
+};
+
+export const CrackOverlay: React.FC<{ prompt?: string | null; crackedAt?: number | null }> = ({ prompt, crackedAt }) => {
+  const [left, setLeft] = useState(10);
+  useEffect(() => {
+    if (!crackedAt || !prompt) return;
+    crackFeedback();
+  }, [crackedAt, prompt]);
+  useEffect(() => {
+    if (!crackedAt || !prompt) return;
+    const sync = () => setLeft(Math.max(0, 10 - Math.floor((Date.now() - crackedAt) / 1000)));
+    sync();
+    const id = window.setInterval(sync, 250);
+    return () => window.clearInterval(id);
+  }, [crackedAt, prompt]);
+  if (!prompt || !crackedAt || left <= 0) return null;
+  return (
+    <div className="crack-layer" aria-live="polite">
+      <svg className="crack-lines" viewBox="0 0 200 120" aria-hidden="true">
+        <path d="M20 10 L70 48 L48 90" />
+        <path d="M110 8 L96 52 L140 78" />
+        <path d="M160 18 L132 60 L178 104" />
+      </svg>
+      <p className="italic-serif crack-prompt">{prompt}</p>
+      <span className="mono crack-badge">cracked · {left}s</span>
+    </div>
+  );
 };
 
 export const RoleFlip: React.FC<{ liar: boolean }> = ({ liar }) => {

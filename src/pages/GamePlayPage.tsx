@@ -17,7 +17,7 @@ import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
 import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, resolvedRoundCount, showModeCue } from '../lib/gameDesign';
 import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../components/GameChrome';
-import { MuteButton, SpotlightCard, TensionBar, VoterDots } from '../components/StageBits';
+import { CrackOverlay, MuteButton, SpotlightCard, TensionBar, VoterDots } from '../components/StageBits';
 import { tapFeedback } from '../utils/feedback';
 
 export const GamePlayPage: React.FC = () => {
@@ -293,7 +293,7 @@ export const GamePlayPage: React.FC = () => {
   );
 
   // ── Question card ──────────────────────────────────────────
-  const QuestionCard = ({ question, answer }: { question: string; answer?: string }) => {
+  const QuestionCard = ({ question, answer, crack }: { question: string; answer?: string; crack?: boolean }) => {
     // highlight a phrase in pink italic-serif
     const renderQuestion = (text: string) => {
       const words = text.split(' ');
@@ -320,7 +320,6 @@ export const GamePlayPage: React.FC = () => {
     return (
       <SpotlightCard
         accent={accent}
-        chip={`${(player?.name ?? 'table').toLowerCase()} · hot seat`}
       >
         <p className="display" style={{ fontSize: 30, lineHeight: '36px', fontWeight: 800, color: '#fff', margin: 0 }}>
           {renderQuestion(question)}
@@ -332,6 +331,7 @@ export const GamePlayPage: React.FC = () => {
             <p className="italic-serif" style={{ fontSize: 22, color: 'var(--ink)', lineHeight: 1.3 }}>{answer.toLowerCase()}</p>
           </>
         )}
+        {crack && <CrackOverlay prompt={gameState.digDeeper?.prompt} crackedAt={gameState.digDeeper?.crackedAt} />}
       </SpotlightCard>
     );
   };
@@ -397,7 +397,6 @@ export const GamePlayPage: React.FC = () => {
       <p className="display" style={{ fontSize: 18, marginBottom: 8, color: 'var(--ink-soft)' }}>
         the table is voting.
       </p>
-      <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 8 }}>{votesIn} of {voterCount} voted</p>
     </div>
   );
 
@@ -422,6 +421,7 @@ export const GamePlayPage: React.FC = () => {
         total={total}
         onVote={castLiarVote}
         onAdvance={liarAdvance}
+        onCrack={playDigDeeper}
         topBar={<TopBar />}
         scoreSheet={phase !== 'liar-reveal' ? <ScoreSheet /> : null}
       />
@@ -465,6 +465,8 @@ export const GamePlayPage: React.FC = () => {
               players={gameState.players}
               scores={gameState.scores}
               myWallet={myWallet}
+              crackPrompt={gameState.digDeeper?.prompt}
+              crackedAt={gameState.digDeeper?.crackedAt}
             />
           </div>
         </div>
@@ -474,6 +476,9 @@ export const GamePlayPage: React.FC = () => {
               <button type="button" className="vote-btn is-truth" style={{ height: 88 }} onClick={() => storytellerChoose('truth')}>truth</button>
               <button type="button" className="vote-btn is-bluff" style={{ height: 88 }} onClick={() => storytellerChoose('fake')}>bluff</button>
             </div>
+          )}
+          {phase === 'storyteller-telling' && gameState.players.some((p) => p.id === myWallet) && !(gameState.digDeeper?.used ?? []).length && (
+            <button type="button" className="btn btn-ghost" onClick={() => playDigDeeper()}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 cr' : 'crack the glass · free'}</button>
           )}
           {phase === 'storyteller-telling' && (isHotSeat || isHost) && (
             <button type="button" className="btn btn-degen" onClick={() => storytellerAdvance()}>done</button>
@@ -747,7 +752,7 @@ export const GamePlayPage: React.FC = () => {
         <div className="phase-body">
           <div className="center-group">
             <SubjectCard />
-            <QuestionCard question={gameState.currentQuestion || gameState.storytellerPrompt || ''} />
+            <QuestionCard question={gameState.currentQuestion || gameState.storytellerPrompt || ''} crack />
           </div>
         </div>
         <div className="phase-dock">
@@ -755,12 +760,12 @@ export const GamePlayPage: React.FC = () => {
             <div style={{ height: 56, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 16px', borderRadius: 999, border: '1px solid rgba(255,255,255,0.12)' }}>
               <span className="mono" style={{ fontSize: 13, color: '#fff' }}>{isHotSeat ? 'answer' : 'grill them'}</span>
               <span className="mono" style={{ fontSize: 13, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums' }}>
-                {gameState.digDeeper?.callout ? `${gameState.digDeeper.callout.name} +15s · ` : ''}{seconds}s
+                {gameState.digDeeper?.callout ? `${gameState.digDeeper.callout.name} +10s · ` : ''}{seconds}s
               </span>
             </div>
-            {gameState.players.some(p => p.id === myWallet) && (
+            {gameState.players.some(p => p.id === myWallet) && !(gameState.digDeeper?.used ?? []).length && (
               <SecondaryButton onClick={() => playDigDeeper()}>
-                {(gameState.digDeeper?.used ?? []).includes(myWallet) ? '+15s · 10 cr' : 'dig deeper · free'}
+                {(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 cr' : 'crack the glass · free'}
               </SecondaryButton>
             )}
             {(isHost || isHotSeat) && (
