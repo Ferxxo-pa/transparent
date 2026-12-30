@@ -88,6 +88,7 @@ export interface VoteRow {
 export interface QuestionSubmissionRow {
   id: string;
   game_id: string;
+  match_id?: string | null;
   round: number;
   submitter_wallet: string;
   question_text: string;
@@ -267,6 +268,7 @@ export async function getVotesForRound(gameId: string, round: number, matchId?: 
 
 export async function submitQuestionToDB(data: {
   game_id: string;
+  match_id?: string | null;
   round: number;
   submitter_wallet: string;
   question_text: string;
@@ -317,12 +319,15 @@ export async function voteForQuestionInDB(
 export async function getQuestionVotesForRound(
   gameId: string,
   round: number,
+  matchId?: string | null,
 ): Promise<Record<string, string>> {
-  const { data, error } = await supabase
+  let query = supabase
     .from('question_votes')
     .select('voter_wallet, question_id')
     .eq('game_id', gameId)
     .eq('round', round);
+  if (matchId) query = query.eq('match_id', matchId);
+  const { data, error } = await query;
   if (error) return {};
   const map: Record<string, string> = {};
   for (const row of data ?? []) {
@@ -493,13 +498,15 @@ export async function getStorytellerChoice(gameId: string, wallet: string): Prom
 export async function getQuestionsForRound(
   gameId: string,
   round: number,
+  matchId?: string | null,
 ): Promise<QuestionSubmissionRow[]> {
-  const { data, error } = await supabase
+  let query = supabase
     .from('question_submissions')
     .select('*')
     .eq('game_id', gameId)
-    .eq('round', round)
-    .order('created_at', { ascending: true });
+    .eq('round', round);
+  if (matchId) query = query.eq('match_id', matchId);
+  const { data, error } = await query.order('created_at', { ascending: true });
   if (error) throw error;
   return data ?? [];
 }
@@ -648,8 +655,10 @@ export function subscribeToGame(
       async (payload) => {
         if (!onQuestionsChange) return;
         const q = payload.new as QuestionSubmissionRow;
-        const questions = await getQuestionsForRound(gameId, q.round);
-        onQuestionsChange(questions);
+        if (q.match_id && gameId && q.game_id === gameId) {
+          const questions = await getQuestionsForRound(gameId, q.round, q.match_id);
+          onQuestionsChange(questions);
+        }
       },
     )
     .on(

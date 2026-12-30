@@ -38,13 +38,22 @@ export function phaseDeadlineIso(phase?: string | null, extraSeconds = 0): strin
   return new Date(Date.now() + (secs + extraSeconds) * 1000).toISOString();
 }
 
-export function interruptionActive(crackedAt?: number | null, now = Date.now()): boolean {
-  return Boolean(crackedAt && now - crackedAt < 10_000);
+export function crackEpoch(crackedAt?: number | string | null): number | null {
+  if (crackedAt == null || crackedAt === '') return null;
+  if (typeof crackedAt === 'number') return crackedAt;
+  const parsed = Date.parse(crackedAt);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
-export function interruptionDeadline(crackedAt?: number | null): string | null {
-  if (!crackedAt) return null;
-  return new Date(crackedAt + 10_000).toISOString();
+export function interruptionActive(crackedAt?: number | string | null, now = Date.now()): boolean {
+  const at = crackEpoch(crackedAt);
+  return Boolean(at && now - at < 10_000);
+}
+
+export function interruptionDeadline(crackedAt?: number | string | null): string | null {
+  const at = crackEpoch(crackedAt);
+  if (!at) return null;
+  return new Date(at + 10_000).toISOString();
 }
 
 export function remainingSeconds(deadline?: string | null, fallback = 0): number {

@@ -191,6 +191,11 @@ const CardClaimInner: React.FC<{
         questionMode,
         spice,
       });
+      if (opened.action === 'claim-powerup') {
+        sessionStorage.removeItem(TAP_KEY);
+        setResult({ ok: true, granted: 0, balance: 0, card: { id: opened.card?.id ?? '', serial: opened.card?.serial ?? '', role: 'player' } });
+        return;
+      }
       if (!opened.roomCode) throw new Error('could not open the table');
       sessionStorage.removeItem(TAP_KEY);
       const joined = await joinGame(opened.roomCode, seatName);

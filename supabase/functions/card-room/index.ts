@@ -87,20 +87,10 @@ serve(async (req) => {
       const host = (body.wallet ?? '').trim();
       const guest = (body.guest ?? '').trim();
       if (!verified || !host || !guest || !body.gameId) return respond({ error: 'host approval required' }, 401);
-      const { data: game } = await supabaseEarly.from('games').select('host_wallet').eq('id', body.gameId).maybeSingle();
-      if (!game || game.host_wallet !== host) return respond({ error: 'only the host can approve' }, 403);
-      const { data: reqJoin } = await supabaseEarly.from('card_join_requests').select('wallet, name').eq('game_id', body.gameId).eq('wallet', guest).maybeSingle();
-      if (!reqJoin) return respond({ error: 'no join request' }, 404);
-      const { data: seated } = await supabaseEarly.from('players').select('wallet_address').eq('game_id', body.gameId).eq('wallet_address', guest).maybeSingle();
-      if (!seated) {
-        await supabaseEarly.from('players').insert({
-          game_id: body.gameId,
-          wallet_address: guest,
-          display_name: reqJoin.name || 'player',
-          has_paid: true,
-        });
-      }
-      await supabaseEarly.from('card_join_requests').delete().eq('game_id', body.gameId).eq('wallet', guest);
+      const { data: bound } = await supabaseEarly.from('privy_wallets').select('wallet').eq('user_id', verified.userId).eq('wallet', host).maybeSingle();
+      if (!bound) return respond({ error: 'this login does not own the host wallet' }, 403);
+      const { error: seatError } = await supabaseEarly.rpc('approve_card_join', { p_game_id: body.gameId, p_host: host, p_guest: guest });
+      if (seatError) return respond({ error: seatError.message }, 409);
       return respond({ ok: true });
     }
 
@@ -168,6 +158,16 @@ serve(async (req) => {
       .select('uid_hex, owner_wallet, first_finder')
       .eq('uid_hex', uid)
       .maybeSingle();
+    const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status').eq('nfc_serial', uid).maybeSingle();
+    if (powerup) {
+      const { data: claimed, error: claimError } = await supabase.rpc('claim_powerup_card', { p_uid: uid, p_wallet: wallet });
+      if (claimError) return respond({ error: claimError.message }, 409);
+      if (body.reservation) {
+        const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
+        if (usedError) return respond({ error: 'could not finish this tap' }, 409);
+      }
+      return respond({ ok: true, action: 'claim-powerup', card: claimed });
+    }
     if (!mapped) {
       await supabase.from('game_keys').insert({
         uid_hex: uid,
@@ -180,7 +180,8 @@ serve(async (req) => {
     const appId = Deno.env.get('PRIVY_APP_ID') ?? '';
     if (token && appId && !token.startsWith('e2e:')) {
       try {
-        await verifyPrivyAccessToken(token, appId);
+        const verified = await verifyPrivyAccessToken(token, appId);
+        await supabase.from('privy_wallets').upsert({ user_id: verified.userId, wallet });
       } catch {
         return respond({ error: 'log in to use this card' }, 401);
       }
@@ -227,18 +228,21 @@ serve(async (req) => {
       .eq('game_id', open.id)
       .eq('wallet_address', wallet)
       .maybeSingle();
-    if (!seated && open.status === 'waiting') {
-      await supabase.from('players').insert({
+    if (!seated && open.status !== 'waiting') {
+      return respond({ error: 'this table already started. ask the host to approve a join.' }, 409);
+    }
+    if (body.reservation) {
+      const { error: seatError } = await supabase.rpc('finish_tap_seat', { p_reservation: body.reservation, p_game_id: open.id, p_wallet: wallet, p_name: name });
+      if (seatError) return respond({ error: seatError.message }, 409);
+    } else if (!seated && open.status === 'waiting') {
+      const { error: insertError } = await supabase.from('players').insert({
         game_id: open.id,
         wallet_address: wallet,
         display_name: name,
         has_paid: true,
       });
+      if (insertError) return respond({ error: 'could not seat the player' }, 409);
     }
-    if (!seated && open.status !== 'waiting') {
-      return respond({ error: 'this table already started. ask the host to approve a join.' }, 409);
-    }
-    if (body.reservation) await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation);
     return respond({
       ok: true,
       action: seated ? 'rejoin' : 'join',

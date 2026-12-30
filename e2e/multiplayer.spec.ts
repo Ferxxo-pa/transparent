@@ -99,6 +99,12 @@ async function finishAnswerAndGrill(pages: Page[]) {
 }
 
 async function startGame(host: Page, players: Page[]) {
+  const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
+  const seated = await fetch(`${BACKEND}/rest/v1/players?select=wallet_address,game_id`).then((r) => r.json()) as Array<{ wallet_address: string; game_id: string }>;
+  const gameId = games[games.length - 1]?.id;
+  for (const player of seated.filter((row) => row.game_id === gameId)) {
+    await fetch(`${BACKEND}/e2e/claim-powerups`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wallet: player.wallet_address, gameId }) });
+  }
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.evaluate((button: HTMLElement) => button.click());
@@ -709,7 +715,7 @@ test('one reverse asset moves through three games and three owners', async ({ br
     if (game === 1) {
       const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
       await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
-      await fetch(`${BACKEND}/functions/v1/powerup-settle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      await fetch(`${BACKEND}/functions/v1/powerup-settle`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-anon-key' }, body: '{}' });
     } else {
       await finishClassic(pages, host.page);
     }
@@ -735,6 +741,8 @@ test('one reverse asset moves through three games and three owners', async ({ br
     }
   }
   expect(owners).toHaveLength(3);
+  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=from_wallet,to_wallet,card_id`).then((r) => r.json()) as Array<{ from_wallet?: string; to_wallet?: string; card_id?: string }>;
+  expect(history.filter((row) => row.card_id === cardId).every((row) => row.from_wallet !== row.to_wallet)).toBeTruthy();
   expect(owners.every((owner, index) => index === 0 || owner !== owners[index - 1])).toBeTruthy();
   await closeAll(host, p1, p2);
 });

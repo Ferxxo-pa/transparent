@@ -6,8 +6,8 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
 
-function draw(roster: string[], playedBy: string, seed: string): string | null {
-  const pool = roster.filter((id) => id && id !== playedBy);
+function draw(roster: string[], playedBy: string, seed: string, owner?: string): string | null {
+  const pool = roster.filter((id) => id && id !== playedBy && id !== owner);
   if (pool.length < 2) return null;
   let hash = 2166136261;
   for (let i = 0; i < seed.length; i += 1) {
@@ -22,6 +22,7 @@ serve(async (req) => {
   const respond = (body: unknown, status = 200) => jsonResponse(body, status, cors);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if ((Deno.env.get('SOLANA_NETWORK') ?? 'devnet') !== 'devnet') return respond({ error: 'devnet only' }, 400);
+  if (!(req.headers.get('authorization') ?? '').startsWith('Bearer ')) return respond({ error: 'authorization required' }, 401);
 
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) as { gameId?: string } : {};
@@ -64,7 +65,8 @@ serve(async (req) => {
     let pending = false;
     for (const play of state.plays ?? []) {
       const seed = `${matchId}:${play.cardId}`;
-      const proposed = draw(roster, play.playerWallet, seed);
+      const { data: owned } = await supabase.from('powerup_cards').select('owner_wallet').eq('id', play.cardId).maybeSingle();
+      const proposed = draw(roster, play.playerWallet, seed, owned?.owner_wallet ?? undefined);
       if (!proposed) continue;
       const owner = crypto.randomUUID();
       const { data: claimed } = await supabase.rpc('claim_draw', {
@@ -99,11 +101,26 @@ serve(async (req) => {
           pending = true;
           continue;
         }
-        signature = result.signature ?? `chain-${play.cardId}`;
-        await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId);
+        if (!result.signature) {
+          pending = true;
+          continue;
+        }
+        signature = result.signature;
+        await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
       }
-      if (!signature) signature = `local-${matchId}-${play.cardId}`;
-      await supabase.rpc('finalize_transfer', { p_match_id: matchId, p_card_id: play.cardId, p_recipient: recipient, p_sig: signature });
+      if (!chainOn && !signature) signature = `local-${matchId}-${play.cardId}`;
+      if (!signature) {
+        pending = true;
+        continue;
+      }
+      if (!chainOn) {
+        await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
+      }
+      const { error: finalizeError } = await supabase.rpc('finalize_transfer', { p_match_id: matchId, p_card_id: play.cardId, p_recipient: recipient, p_sig: signature, p_lease_owner: owner });
+      if (finalizeError) {
+        pending = true;
+        continue;
+      }
       const { data: row } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
       const gamesPlayed = Number(row?.games_played ?? 0);
       const tablesPlayed = Number(row?.tables_played ?? 0);
@@ -131,5 +148,6 @@ serve(async (req) => {
     }).eq('id', gameId).eq('match_id', matchId);
     last = powerups;
   }
+  await supabase.from('scheduler_runs').upsert({ job: 'powerup-settle', last_success_at: new Date().toISOString(), last_error: null });
   return respond({ ok: true, powerups: last });
 });

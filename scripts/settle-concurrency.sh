@@ -7,20 +7,27 @@ values ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', '333-333', 'settle', 'host', 'ga
 on conflict (id) do nothing;
 insert into public.powerup_cards (id, serial, kind, owner_wallet, edition, games_played, tables_played, uses, game_key, chain_status, mint_address)
 values ('reverse-1', '9001', 'reverse', 'alice', 'test', 0, 0, 0, false, 'minted', 'mint-reverse-1')
-on conflict (id) do update set uses = 0, owner_wallet = 'alice', games_played = 0, tables_played = 0;
+on conflict (id) do update set uses = 0, owner_wallet = 'alice', games_played = 0, tables_played = 0, chain_status = 'minted';
 delete from public.powerup_history where card_id = 'reverse-1';
 delete from public.powerup_draws where card_id = 'reverse-1';
 SQL
 claim() {
-  psql "$DB_URL" -At -c "select lease_owner from public.claim_draw('cccccccc-cccc-cccc-cccc-cccccccccccc', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'reverse-1', 'seed', 'devon', '$1');"
+  psql "$DB_URL" -At -c "select lease_owner from public.claim_draw('cccccccc-cccc-cccc-cccc-cccccccccccc', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'reverse-1', 'seed', 'maya', '$1');"
 }
 a=$(claim worker-a) &
 b=$(claim worker-b) &
 c=$(claim worker-c) &
 wait
 winner=$(psql "$DB_URL" -At -c "select lease_owner from public.powerup_draws where card_id = 'reverse-1';")
-psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'devon', 'sig-1');"
-psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'devon', 'sig-1');"
-psql "$DB_URL" -At -c "select uses, (select count(*) from public.powerup_history where card_id = 'reverse-1'), (select transfer_sig from public.powerup_draws where card_id = 'reverse-1') from public.powerup_cards where id = 'reverse-1';" | grep -qx '1|1|sig-1'
-test -n "$winner"
-echo "one transfer, one use, one signature, one history row"
+# A failed confirmation leaves no signature and must not finalize.
+if psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', 'confirmed-123', '$winner');" >/tmp/finalize-fail.log 2>&1; then
+  echo "finalize accepted an unpersisted signature"
+  exit 1
+fi
+psql "$DB_URL" -At -c "select count(*) from public.powerup_history where card_id = 'reverse-1';" | grep -qx '0'
+# The chain handler persists the confirmed signature. Finalize is the only writer.
+psql "$DB_URL" -v ON_ERROR_STOP=1 -c "update public.powerup_draws set transfer_sig = 'confirmed-123' where card_id = 'reverse-1' and lease_owner = '$winner';"
+psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', 'confirmed-123', '$winner');"
+psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', 'confirmed-123', '$winner');"
+psql "$DB_URL" -At -c "select uses, (select count(*) from public.powerup_history where card_id = 'reverse-1'), (select transfer_sig from public.powerup_draws where card_id = 'reverse-1'), (select owner_wallet from public.powerup_cards where id = 'reverse-1') from public.powerup_cards where id = 'reverse-1';" | grep -qx '1|1|confirmed-123|maya'
+echo "one confirmed transfer, one history row, failed confirmation wrote nothing"

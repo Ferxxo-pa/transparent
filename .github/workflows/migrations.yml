@@ -29,6 +29,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/smoke-fresh-game.sql
+      - name: Round 5 pass, grant, and settlement regressions
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round5-regression.sql
       - name: Concurrent settlers finalize one transfer
         env:
           PGPASSWORD: postgres

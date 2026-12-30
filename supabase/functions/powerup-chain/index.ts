@@ -67,16 +67,10 @@ serve(async (req) => {
       newOwner: publicKey(body.recipient),
       collection: { publicKey: publicKey(collection) },
     }).sendAndConfirm(umi);
-    await supabase.from('powerup_cards').update({ owner_wallet: body.recipient, chain_status: 'transferred' }).eq('id', body.cardId);
-    await supabase.from('powerup_history').insert({
-      card_id: body.cardId,
-      asset_address: card.mint_address,
-      from_wallet: card.owner_wallet,
-      to_wallet: body.recipient,
-      event: 'transfer',
-      tx_sig: base58.deserialize(result.signature)[0],
-    });
-    return respond({ ok: true, stubbed: false, network: 'devnet', mint: card.mint_address });
+    if (result.result?.value?.err) return respond({ error: 'transfer confirmation failed' }, 409);
+    const signature = base58.deserialize(result.signature)[0];
+    if (!signature) return respond({ error: 'transfer confirmation failed' }, 409);
+    return respond({ ok: true, stubbed: false, network: 'devnet', mint: card.mint_address, signature });
   }
 
   const assetSigner = generateSigner(umi);

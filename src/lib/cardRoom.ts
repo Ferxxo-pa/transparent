@@ -2,7 +2,8 @@ import { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } from './config';
 
 export interface CardRoomResult {
   ok: boolean;
-  action?: 'create' | 'join' | 'rejoin';
+  action?: 'create' | 'join' | 'rejoin' | 'claim-powerup';
+  card?: { id: string; serial: string; kind: string; owner_wallet: string };
   roomCode?: string;
   gameId?: string;
   error?: string;

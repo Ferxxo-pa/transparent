@@ -1,10 +1,25 @@
 #!/usr/bin/env bash
+# Applies migrations and deploys Edge Functions to SUPABASE_PROJECT_REF.
+# Does not run unless that ref is set. This script is not invoked by CI.
 set -euo pipefail
 if [[ -z "${SUPABASE_PROJECT_REF:-}" ]]; then
-  echo "SUPABASE_PROJECT_REF is not set. Staging deploy is prepared but not run."
-  echo "See STAGING_DEPLOY.md."
+  echo "SUPABASE_PROJECT_REF is not set. See STAGING_DEPLOY.md."
   exit 2
 fi
-echo "Refusing to deploy from this script until the staging checklist is run by hand."
-echo "Project ref: ${SUPABASE_PROJECT_REF}"
-exit 2
+if [[ "${SOLANA_NETWORK:-devnet}" != "devnet" ]]; then
+  echo "staging deploy is devnet only"
+  exit 2
+fi
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+if ! command -v supabase >/dev/null; then
+  echo "supabase CLI is required"
+  exit 2
+fi
+supabase link --project-ref "$SUPABASE_PROJECT_REF"
+supabase db push --linked
+for fn in advance-phase settle-game card-room claim-card powerup-escrow powerup-settle powerup-chain credits-balance generate-questions; do
+  supabase functions deploy "$fn" --project-ref "$SUPABASE_PROJECT_REF"
+done
+echo "Migrations applied and functions deployed to ${SUPABASE_PROJECT_REF}."
+echo "Set secrets and the devnet collection next. See STAGING_DEPLOY.md."
