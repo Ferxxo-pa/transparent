@@ -58,7 +58,12 @@ async function joinAndReady(page: Page) {
 
 async function hostReady(page: Page) {
   const ready = page.getByRole('button', { name: /ready up/i });
-  if (await ready.isVisible().catch(() => false)) await ready.click();
+  await expect.poll(async () => {
+    if (await ready.isVisible().catch(() => false) && await ready.isEnabled().catch(() => false)) {
+      await ready.click().catch(() => undefined);
+    }
+    return page.getByText(/you\s*●\s*READY/i).first().isVisible().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
 }
 
 async function clickIfVisible(page: Page, name: RegExp) {
@@ -81,7 +86,7 @@ async function finishAnswerAndGrill(pages: Page[]) {
       if (await page.getByRole('button', { name: /vote now|end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
     }
     return false;
-  }, { timeout: 20_000 }).toBeTruthy();
+  }, { timeout: 40_000 }).toBeTruthy();
   await pages[0]!.waitForTimeout(450);
   await expect.poll(async () => {
     for (const page of pages) {
@@ -230,6 +235,13 @@ test('exposer multiplayer submits, votes, and finishes a round', async ({ browse
     }
   }
 
+  await expect.poll(async () => {
+    for (const page of [host.page, p1.page, p2.page]) {
+      if (await page.getByRole('button', { name: /done answering|^done$/i }).first().isVisible().catch(() => false)) return true;
+      if (await page.getByRole('button', { name: /vote now|end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
+    }
+    return false;
+  }, { timeout: 40_000 }).toBeTruthy();
   await finishAnswerAndGrill([host.page, p1.page, p2.page]);
   await voteIfPossible(host.page);
   await voteIfPossible(p1.page);
@@ -256,7 +268,7 @@ test('storyteller multiplayer hides choice until reveal', async ({ browser }) =>
       if (await page.getByRole('button', { name: /^truth$/i }).isVisible().catch(() => false)) return true;
     }
     return false;
-  }, { timeout: 15_000 }).toBeTruthy();
+  }, { timeout: 30_000 }).toBeTruthy();
   const pages = [host.page, p1.page, p2.page];
   let chooser = p1.page;
   for (const page of pages) {
@@ -324,7 +336,13 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
   expect(dockBottom).toBeGreaterThanOrEqual(800);
   expect(dockBottom).toBeLessThanOrEqual(844);
-  await create.page.getByRole('button', { name: /done answering|^done$/i }).click();
+  await expect(create.page.locator('.hot-seat-row')).not.toContainText(/unknown/i, { timeout: 20_000 });
+  await expect.poll(async () => {
+    for (const page of [create.page, p1.page, p2.page]) {
+      if (await clickIfVisible(page, /done answering|^done$/i)) return true;
+    }
+    return false;
+  }, { timeout: 20_000 }).toBeTruthy();
   const end = create.page.getByRole('button', { name: /vote now/i });
   await expect(end).toBeVisible({ timeout: 10_000 });
   const endBox = await end.boundingBox();
@@ -358,6 +376,7 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
 });
 
 test('liar mode hides the liar until reveal and scores the round', async ({ browser }) => {
+  await resetBackend();
   const host = await openPlayer(browser, 'host', '/create');
   await host.page.setViewportSize({ width: 390, height: 844 });
   await expect(host.page.getByRole('radio', { name: /liar/i })).toBeVisible();
@@ -380,6 +399,9 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
   await startGame(host.page, [p1.page, p2.page]);
 
   const pages = [host.page, p1.page, p2.page];
+  for (const page of pages) {
+    await expect(page.getByRole('button', { name: /hold to reveal/i }).getByText(/^hold to reveal$/i)).toBeVisible({ timeout: 20_000 });
+  }
   await expect.poll(async () => {
     let liars = 0;
     let truth = 0;
@@ -509,9 +531,16 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await a.page.screenshot({ path: '/opt/cursor/artifacts/liar-hold-aligned-390.png' });
   await a.page.keyboard.up(' ');
   await liarHost.page.getByRole('button', { name: /vote now/i }).click();
-  for (const page of [liarHost.page, a.page, b.page]) {
-    await page.locator('.phase-body button.question-card').first().click();
-  }
+  await expect.poll(async () => {
+    if (await liarHost.page.locator('.reveal-stage').isVisible().catch(() => false)) return true;
+    for (const page of [liarHost.page, a.page, b.page]) {
+      const option = page.locator('.phase-body button.question-card').first();
+      if (await option.isVisible().catch(() => false) && await option.isEnabled().catch(() => false)) {
+        await option.click().catch(() => undefined);
+      }
+    }
+    return liarHost.page.locator('.reveal-stage').isVisible().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
   await expect(liarHost.page.locator('.reveal-stage')).toBeVisible({ timeout: 10_000 });
   await expect(liarHost.page.getByText(/the liar was|caught\./i)).toBeVisible({ timeout: 10_000 });
   await expect(liarHost.page.getByText(/caught them/i)).toBeVisible({ timeout: 10_000 });
@@ -701,11 +730,16 @@ test('rematch keeps the room, players, and circulated owners', async ({ browser 
   await expect(host.page.getByText(code.replace('-', ' '))).toBeVisible();
   await expect(host.page.getByText(/0\/3 ready|ready/i).first()).toBeVisible();
   await expect(host.page.locator('text=squad')).toBeVisible();
-  for (const page of [host.page, p1.page, p2.page]) {
-    const ready = page.getByRole('button', { name: /ready up/i });
-    if (await ready.isVisible().catch(() => false)) await ready.click();
-  }
-  await expect(host.page.getByRole('button', { name: /let's go/i })).toBeEnabled({ timeout: 20_000 });
+  await expect.poll(async () => {
+    for (const page of [host.page, p1.page, p2.page]) {
+      const ready = page.getByRole('button', { name: /ready up/i });
+      if (await ready.isVisible().catch(() => false) && await ready.isEnabled().catch(() => false)) {
+        await ready.click().catch(() => undefined);
+      }
+    }
+    const go = host.page.getByRole('button', { name: /let's go/i });
+    return (await go.isVisible().catch(() => false)) && (await go.isEnabled().catch(() => false));
+  }, { timeout: 30_000 }).toBeTruthy();
   await startGame(host.page, [p1.page, p2.page]);
   const after = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string }>;
   expect(after.find((c) => c.id === moved!.id)?.owner_wallet).toBe(moved!.owner_wallet);

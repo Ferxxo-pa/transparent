@@ -188,9 +188,17 @@ async function bindPlayerSession(gameId: string, wallet: string) {
   const existing = readPlayerSession(gameId);
   const token = existing ?? newPlayerSessionToken();
   savePlayerSession(gameId, token);
-  await issuePlayerSession(gameId, wallet, token, existing).catch((err) => {
-    console.warn('[session] could not bind player session:', err);
-  });
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await issuePlayerSession(gameId, wallet, token, existing);
+      return;
+    } catch (err) {
+      lastError = err;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('could not bind player session');
 }
 
 const generateRoomCode = (): string => {
@@ -2083,15 +2091,20 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ]);
       const myWallet = walletRef.current?.publicKey?.toBase58() ?? '';
       const secretChoice = await getStorytellerChoice(gameId, myWallet).catch(() => null);
-      const liarRole = game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal'
+      let liarRole = game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal'
         ? await getLiarRole(gameId).catch(() => null)
         : null;
+      if (liarRole === null && myWallet && (game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal')) {
+        await bindPlayerSession(gameId, myWallet).catch(() => undefined);
+        liarRole = await getLiarRole(gameId).catch(() => null);
+      }
 
       if (!stillThisRoom()) return;
       setRefreshError(null);
 
       setGameState(prev => {
         if (!prev || !stillThisRoom(prev.gameId ?? null)) return prev;
+        if (prev.gameStatus === 'playing' && game.status === 'waiting') return prev;
         const hostWallet = prev.hostWallet ?? '';
         const mapped = playerRowsToPlayers(playersRes, hostWallet);
         const patch = sharedFieldsFromRow(game as GameRow, prev);
@@ -2153,14 +2166,14 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return {
           ...prev,
           ...patch,
-          players: mapped,
-          currentPot: derivePotAmount(mapped, prev.buyInAmount, game.current_pot, prev.currentPot),
-          totalVotes: mapped.length,
+          players: mapped.length ? mapped : prev.players,
+          currentPot: derivePotAmount(mapped.length ? mapped : prev.players, prev.buyInAmount, game.current_pot, prev.currentPot),
+          totalVotes: (mapped.length ? mapped : prev.players).length,
           scores: newScores,
           submittedQuestions: mapQuestions(questions),
           questionVotes,
           storytellerChoice,
-          liarIsMe: liarRole,
+          liarIsMe: liarRole ?? (currentRound !== (prev.currentRound ?? 0) ? null : (prev.liarIsMe ?? null)),
           liarWallet: game.game_phase === 'liar-reveal' ? ((game.liar_wallet as string | null) ?? prev.liarWallet ?? null) : null,
           liarVotes: (game.liar_votes as Record<string, string> | null) ?? prev.liarVotes ?? {},
           ...(roundChanged ? { votes: {}, voteCount: 0 } : { votes: voteMap, voteCount: votesRes.length }),

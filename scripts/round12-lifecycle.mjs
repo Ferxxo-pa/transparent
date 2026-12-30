@@ -376,6 +376,21 @@ function startFn(file, port) {
   });
 }
 
+async function listen(server, port) {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(port, '127.0.0.1', resolve);
+      });
+      return;
+    } catch (err) {
+      if (err?.code !== 'EADDRINUSE' || attempt === 19) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+  }
+}
+
 async function waitPort(port) {
   const started = Date.now();
   while (Date.now() - started < 20000) {
@@ -519,8 +534,8 @@ async function playCard(owner, receipt, interrupt = false) {
 
 const children = [];
 try {
-  await new Promise((resolve) => restServer.listen(REST_PORT, '127.0.0.1', resolve));
-  await new Promise((resolve) => rpcServer.listen(RPC_PORT, '127.0.0.1', resolve));
+  await listen(restServer, REST_PORT);
+  await listen(rpcServer, RPC_PORT);
   children.push(startFn('supabase/functions/powerup-chain/index.ts', CHAIN_PORT));
   children.push(startFn('supabase/functions/powerup-escrow/index.ts', ESCROW_PORT));
   children.push(startFn('supabase/functions/powerup-settle/index.ts', SETTLE_PORT));

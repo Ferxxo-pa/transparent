@@ -575,7 +575,7 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     const game = db.games.find((g) => g.id === body.p_game_id);
     const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
     if (!game || !session) return json(res, 200, null);
-    const secret = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
+    const secret = db.liar_secrets.find((s) => s.game_id === body.p_game_id && Number(s.round) === Number(game.current_round));
     if (!secret) return json(res, 200, null);
     return json(res, 200, { isLiar: session.wallet === secret.liar_wallet });
   }

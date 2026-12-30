@@ -157,7 +157,7 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
     questionMode: game.question_mode === 'hot-take' ? 'exposer' : game.question_mode === 'custom' ? 'free-for-all' : ((game.question_mode as GameState['questionMode']) || prev.questionMode),
     spice: game.spice === 'spicy' ? 'spicy' : (game.spice === 'mild' ? 'mild' : prev.spice),
     currentQuestion: questionFromGameRow(game, prev),
-    currentPlayerInHotSeat: game.current_hot_seat_player,
+    currentPlayerInHotSeat: game.current_hot_seat_player ?? (game.status === 'playing' ? prev.currentPlayerInHotSeat : game.current_hot_seat_player),
     gamePhase: (game.game_phase as GamePhase) || prev.gamePhase,
     currentRound: game.current_round ?? prev.currentRound,
     questionOptions: game.question_options ?? prev.questionOptions,
