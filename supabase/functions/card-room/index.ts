@@ -174,8 +174,9 @@ serve(async (req) => {
       });
       const { error: bindError } = await supabase.from('privy_wallets').upsert({ user_id: resolved.userId, wallet: resolved.wallet });
       if (bindError) return respond({ error: 'could not bind this wallet' }, 500);
-    } catch {
-      return respond({ error: 'log in to use this card' }, 401);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'log in to use this card';
+      return respond({ error: message }, message.includes('does not own') ? 403 : 401);
     }
     const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status, nfc_serial').eq('nfc_serial', uid).maybeSingle();
     if (powerup) {

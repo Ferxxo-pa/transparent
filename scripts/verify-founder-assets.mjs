@@ -31,6 +31,7 @@ if (isMain) {
   const collection = process.env.POWERUP_COLLECTION;
   const manifestPath = process.env.FOUNDER_MANIFEST;
   const custody = process.env.FOUNDER_CUSTODY;
+  const escrow = process.env.POWERUP_ESCROW ?? process.env.SOLANA_SPONSOR_PUBKEY ?? '';
   const rpc = process.env.SOLANA_RPC ?? 'https://api.devnet.solana.com';
   if (!url || !key || !collection || !manifestPath || !custody) {
     console.error('SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, POWERUP_COLLECTION, FOUNDER_MANIFEST, and FOUNDER_CUSTODY are required');
@@ -66,9 +67,13 @@ if (isMain) {
     if (expected.kind in kinds) kinds[expected.kind] += 1;
     const asset = await fetchAsset(umi, publicKey(row.mint_address));
     const owner = String(asset.owner);
-    const expectedOwner = row.owner_wallet === 'unclaimed' ? custody : row.owner_wallet;
+    const dbOwner = String(row.owner_wallet ?? '');
+    let expectedOwner = dbOwner;
+    if (dbOwner === 'unclaimed') expectedOwner = custody;
+    else if (escrow && dbOwner === escrow) expectedOwner = escrow;
+    const legitimate = owner === expectedOwner && (dbOwner === 'unclaimed' || dbOwner === owner || (escrow && owner === escrow && dbOwner === escrow));
     const collectionAddress = asset.updateAuthority?.type === 'Collection' ? String(asset.updateAuthority.address) : '';
-    if (owner !== expectedOwner || collectionAddress !== collection) continue;
+    if (!legitimate || collectionAddress !== collection) continue;
     matched += 1;
   }
   const report = {

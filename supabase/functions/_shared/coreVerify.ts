@@ -1,0 +1,75 @@
+// Verify a Metaplex Core TransferV1 against the expected asset, source, and destination.
+// Recovery searches address history instead of the recent signature cache.
+
+import { createUmi } from 'npm:@metaplex-foundation/umi-bundle-defaults@0.9.2';
+import { base58 } from 'npm:@metaplex-foundation/umi/serializers';
+import { decodeCoreTransfer } from './coreTransfer.ts';
+
+export type CoreMoveCheck =
+  | { ok: true; signature: string }
+  | { ok: false; missing?: boolean; failed?: boolean; expired?: boolean; pending?: boolean; error: string };
+
+function messageOf(fetched: unknown): { accounts?: unknown[]; instructions?: Array<{ programIndex?: number; accountIndexes?: number[]; data?: Uint8Array | number[] }> } | null {
+  const row = fetched as { message?: unknown; transaction?: { message?: unknown } } | null;
+  const message = row?.message ?? row?.transaction?.message;
+  return (message ?? null) as { accounts?: unknown[]; instructions?: Array<{ programIndex?: number; accountIndexes?: number[]; data?: Uint8Array | number[] }> } | null;
+}
+
+export async function verifyCoreMove(
+  umi: ReturnType<typeof createUmi>,
+  signature: string,
+  mint: string,
+  recipient: string,
+  source?: string,
+): Promise<CoreMoveCheck> {
+  const status = (await umi.rpc.getSignatureStatuses([base58.serialize(signature)]))?.[0];
+  if (!status) return { ok: false, missing: true, error: 'transfer signature not found' };
+  if (status.error) return { ok: false, failed: true, error: 'transfer failed' };
+  if (status.commitment !== 'confirmed' && status.commitment !== 'finalized') {
+    return { ok: false, pending: true, error: 'transfer not confirmed' };
+  }
+  const fetched = await umi.rpc.getTransaction(base58.serialize(signature));
+  if (!fetched || fetched.meta?.err) return { ok: false, failed: Boolean(fetched?.meta?.err), missing: !fetched, error: 'transfer transaction missing' };
+  const message = messageOf(fetched);
+  if (!message) return { ok: false, error: 'transfer transaction missing' };
+  let decoded;
+  try {
+    decoded = decodeCoreTransfer(message);
+  } catch {
+    return { ok: false, error: 'confirmed transaction is not a Core TransferV1' };
+  }
+  if (decoded.asset !== mint) return { ok: false, error: 'confirmed transfer asset does not match the card' };
+  if (decoded.newOwner !== recipient) return { ok: false, error: 'confirmed transfer destination does not match the recipient' };
+  if (source && decoded.authority !== source) return { ok: false, error: 'confirmed transfer source does not match the owner' };
+  return { ok: true, signature };
+}
+
+export async function findCoreMove(
+  rpcUrl: string,
+  umi: ReturnType<typeof createUmi>,
+  mint: string,
+  recipient: string,
+  source?: string,
+): Promise<string | null> {
+  const res = await fetch(rpcUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSignaturesForAddress', params: [mint, { limit: 25 }] }),
+  });
+  const payload = await res.json().catch(() => null) as { result?: Array<{ signature?: string; err?: unknown }> } | null;
+  for (const row of payload?.result ?? []) {
+    if (!row.signature || row.err) continue;
+    const verified = await verifyCoreMove(umi, row.signature, mint, recipient, source);
+    if (verified.ok) return row.signature;
+  }
+  return null;
+}
+
+export async function blockhashExpired(
+  umi: ReturnType<typeof createUmi>,
+  lastValidBlockHeight: number | null | undefined,
+): Promise<boolean> {
+  if (lastValidBlockHeight == null) return false;
+  const height = await umi.rpc.getSlot();
+  return Number(height) > Number(lastValidBlockHeight);
+}

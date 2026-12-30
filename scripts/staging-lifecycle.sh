@@ -45,12 +45,17 @@ elif [[ "$STAGE" == "after-replay" ]]; then
   [[ "$deposit" == "1" ]] || fail "second deposit was not confirmed for $CARD_ID"
   owner=$(psql "$DATABASE_URL" -At -c "select owner_wallet from public.powerup_cards where id = '$CARD_ID';")
   chain_owner=$(chain_owner_of "$mint")
+  if [[ "$owner" != "$chain_owner" && ! ( "$owner" == "unclaimed" && -n "${FOUNDER_CUSTODY:-}" && "$chain_owner" == "$FOUNDER_CUSTODY" ) ]]; then
+    fail "after replay, database owner $owner does not match chain owner $chain_owner"
+  fi
   if [[ -n "${NEXT_RECIPIENT:-}" && "$owner" == "$NEXT_RECIPIENT" && "$chain_owner" == "$NEXT_RECIPIENT" ]]; then
     :
-  elif [[ -n "${ESCROW:-}" && "$chain_owner" == "$ESCROW" ]]; then
+  elif [[ -n "${ESCROW:-}" && "$owner" == "$ESCROW" && "$chain_owner" == "$ESCROW" ]]; then
+    :
+  elif [[ "$owner" != "unclaimed" && "$chain_owner" == "$owner" ]]; then
     :
   else
-    fail "after replay, owner is db=$owner chain=$chain_owner, expected escrow or next recipient"
+    fail "after replay, owner is db=$owner chain=$chain_owner, expected custody, player, or escrow with DB and chain agreement"
   fi
 else
   fail "STAGE must be before-replay or after-replay"

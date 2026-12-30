@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { usePrivy } from '@privy-io/react-auth';
 import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
@@ -99,6 +99,7 @@ const CardClaimInner: React.FC<{
   const [result, setResult] = useState<ClaimResult | null>(null);
   const { joinGame } = useGame();
   const { publicKey, displayName, signMessage } = usePrivyWallet();
+  const tapGeneration = useRef(0);
 
   const queryPicc = searchParams.get('picc') ?? '';
   const queryDev = searchParams.get('dev') === '1';
@@ -122,11 +123,11 @@ const CardClaimInner: React.FC<{
       pendingReservation = Promise.resolve(existing);
     } else if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
       sessionStorage.removeItem('transparent_tap_reservation');
-      const started = tapKey;
+      sessionStorage.removeItem('transparent_tap_reservation_key');
+      const generation = ++tapGeneration.current;
       pendingReservation = reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
         .then((held) => {
-          if (sessionStorage.getItem('transparent_tap_reservation_key') === 'cancelled') return held.reservation;
-          if (started !== `${queryPicc}:${queryCmac}:${queryDev ? 'dev' : ''}`) return held.reservation;
+          if (generation !== tapGeneration.current) return held.reservation;
           sessionStorage.setItem('transparent_tap_reservation', held.reservation);
           sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
           return held.reservation;
@@ -134,8 +135,10 @@ const CardClaimInner: React.FC<{
       void pendingReservation.catch(() => undefined);
     } else if (queryDev) {
       sessionStorage.removeItem('transparent_tap_reservation');
+      const generation = ++tapGeneration.current;
       pendingReservation = reserveCardTap({ savedAt: Date.now(), dev: true })
         .then((held) => {
+          if (generation !== tapGeneration.current) return held.reservation;
           sessionStorage.setItem('transparent_tap_reservation', held.reservation);
           sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
           return held.reservation;
@@ -168,9 +171,12 @@ const CardClaimInner: React.FC<{
     }
     setWorking(true);
     setError(null);
+    const generation = tapGeneration.current;
+    const stale = () => generation !== tapGeneration.current;
     try {
       const stored = readStoredTap();
       const token = await getAccessToken();
+      if (stale()) return;
       if (!token) {
         setError('log in to sit down');
         setWorking(false);
@@ -178,6 +184,7 @@ const CardClaimInner: React.FC<{
       }
       let reservation = sessionStorage.getItem('transparent_tap_reservation');
       if (!reservation && pendingReservation) reservation = await pendingReservation;
+      if (stale()) return;
       if (!reservation && (tap || stored || queryDev)) {
         const held = await reserveCardTap({
           picc: tap?.picc ?? stored?.picc,
@@ -185,10 +192,9 @@ const CardClaimInner: React.FC<{
           savedAt: stored?.savedAt ?? Date.now(),
           dev: queryDev || (!tap && !stored),
         });
+        if (stale()) return;
         reservation = held.reservation;
-        if (sessionStorage.getItem('transparent_tap_reservation_key') !== 'cancelled') {
-          sessionStorage.setItem('transparent_tap_reservation', reservation);
-        }
+        sessionStorage.setItem('transparent_tap_reservation', reservation);
       }
       const walletMessage = `transparent-wallet:${wallet}`;
       const openOnce = (walletSignature: string) => openCardRoom({
@@ -209,11 +215,13 @@ const CardClaimInner: React.FC<{
       try {
         opened = await openOnce('');
       } catch (err) {
-        if (!(err instanceof Error) || !/wallet ownership proof|log in/i.test(err.message)) throw err;
+        if (stale()) return;
+        if (!(err instanceof Error) || err.message !== 'wallet ownership proof required') throw err;
         const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
+        if (stale()) return;
         opened = await openOnce(signed ? btoa(String.fromCharCode(...signed)) : '');
       }
-      if (sessionStorage.getItem('transparent_tap_reservation_key') === 'cancelled') return;
+      if (stale()) return;
       if (opened.action === 'claim-powerup') {
         sessionStorage.removeItem(TAP_KEY);
         sessionStorage.removeItem('transparent_tap_reservation');
@@ -224,12 +232,14 @@ const CardClaimInner: React.FC<{
       sessionStorage.removeItem(TAP_KEY);
       sessionStorage.removeItem('transparent_tap_reservation');
       const joined = await joinGame(opened.roomCode, seatName);
+      if (stale()) return;
       if (!joined) throw new Error('could not sit down');
       navigate('/waiting');
     } catch (err) {
+      if (stale()) return;
       setError(err instanceof Error ? err.message : 'could not open the table');
     } finally {
-      setWorking(false);
+      if (!stale()) setWorking(false);
     }
   };
 
@@ -381,8 +391,9 @@ const CardClaimInner: React.FC<{
               className="btn btn-ghost"
               style={{ width: '100%', marginTop: 10, height: 48 }}
               onClick={() => {
+                tapGeneration.current += 1;
                 sessionStorage.removeItem('transparent_tap_reservation');
-                sessionStorage.setItem('transparent_tap_reservation_key', 'cancelled');
+                sessionStorage.removeItem('transparent_tap_reservation_key');
                 sessionStorage.removeItem(TAP_KEY);
                 pendingReservation = null;
                 navigate('/');

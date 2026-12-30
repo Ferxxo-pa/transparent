@@ -105,7 +105,7 @@ values ('81111111-1111-1111-1111-111111111111', '788-788', 'hist', 'alice', 'gam
 insert into public.powerup_cards (id, serial, kind, owner_wallet, edition, games_played, tables_played, uses, game_key, chain_status, mint_address)
 values ('hist-card', '7008', 'crack', 'alice', 'test', 0, 0, 0, false, 'minted', 'mint-hist');
 select public.claim_draw('91111111-1111-1111-1111-111111111111', '81111111-1111-1111-1111-111111111111', 'hist-card', 'seed', 'maya', 'lease-1');
-update public.powerup_draws set transfer_sig = 'hist-sig' where card_id = 'hist-card';
+update public.powerup_draws set transfer_sig = 'hist-sig', transfer_confirmed_at = now() where card_id = 'hist-card';
 select public.finalize_transfer('91111111-1111-1111-1111-111111111111', 'hist-card', 'maya', 'hist-sig', 'lease-1');
 do $$
 begin

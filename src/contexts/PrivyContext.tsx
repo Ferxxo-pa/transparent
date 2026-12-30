@@ -8,6 +8,7 @@ import {
 import {
   useWallets as useSolanaWallets,
   useSignAndSendTransaction,
+  useSignTransaction,
   useSignMessage as useSolanaSignMessage,
 } from '@privy-io/react-auth/solana';
 import { PublicKey, Transaction, Connection } from '@solana/web3.js';
@@ -36,7 +37,7 @@ export interface PrivyWallet {
   publicKey: PublicKey | null;
   address: string | null;
   sendTransaction: ((tx: Transaction) => Promise<string>) | null;
-  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string) => Promise<string>) | null;
+  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string, persistSignature?: (signature: string) => Promise<void>) => Promise<string>) | null;
   getAccessToken: () => Promise<string | null>;
   signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   connected: boolean;
@@ -58,6 +59,7 @@ function WalletInner({ children }: { children: ReactNode }) {
 
   const { wallets } = useSolanaWallets();
   const { signAndSendTransaction } = useSignAndSendTransaction();
+  const { signTransaction } = useSignTransaction();
   const { signMessage: privySignMessage } = useSolanaSignMessage();
   const [walletStabilized, setWalletStabilized] = useState(false);
   const walletStabilizedRef = useRef(false); // mirrors walletStabilized state for use inside async closures
@@ -207,15 +209,37 @@ function WalletInner({ children }: { children: ReactNode }) {
 
   // One sponsored send for a power-up. No fresh-transaction retry: a timeout
   // must not mint a second play. Callers check the play receipt first.
+  // Sign first so the signature can be persisted before broadcast.
   const playAndPass = useMemo(() => {
     if (!activeWallet || !publicKey) return null;
-    return async (tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string): Promise<string> => {
+    return async (
+      tx: Transaction | import('@solana/web3.js').VersionedTransaction,
+      receiptId: string,
+      persistSignature?: (signature: string) => Promise<void>,
+    ): Promise<string> => {
       if (!receiptId) throw new Error('play receipt required');
       const serialized = 'version' in tx
         ? tx.serialize()
         : tx.serialize({ requireAllSignatures: false, verifySignatures: false });
       const chain = SOLANA_NETWORK === 'mainnet-beta' ? 'solana:mainnet-beta' : 'solana:devnet';
       if (chain !== 'solana:devnet') throw new Error('power-up plays are devnet only');
+      const bs58 = ((await import('bs58')) as { default: { encode: (b: Uint8Array) => string } }).default;
+      if (signTransaction && persistSignature) {
+        const signed = await signTransaction({
+          transaction: serialized,
+          wallet: activeWallet,
+          chain,
+        } as Parameters<typeof signTransaction>[0]);
+        const signedBytes = signed.signedTransaction;
+        const { VersionedTransaction } = await import('@solana/web3.js');
+        const decoded = VersionedTransaction.deserialize(signedBytes);
+        const rawSig = decoded.signatures[0];
+        const signature = rawSig ? bs58.encode(rawSig) : '';
+        if (!signature) throw new Error('signed asset transfer required');
+        await persistSignature(signature);
+        await connection.sendRawTransaction(signedBytes, { skipPreflight: false, preflightCommitment: 'confirmed' });
+        return signature;
+      }
       const result = await signAndSendTransaction({
         transaction: serialized,
         wallet: activeWallet,
@@ -224,10 +248,9 @@ function WalletInner({ children }: { children: ReactNode }) {
       } as Parameters<typeof signAndSendTransaction>[0]);
       const sig = (result as { signature: unknown }).signature;
       if (typeof sig === 'string') return sig;
-      const bs58 = ((await import('bs58')) as { default: { encode: (b: Uint8Array) => string } }).default;
       return bs58.encode(sig as Uint8Array);
     };
-  }, [activeWallet, publicKey, signAndSendTransaction]);
+  }, [activeWallet, publicKey, signAndSendTransaction, signTransaction]);
 
   // Bridge: sign an arbitrary message with the active Solana wallet (ed25519).
   // Used to prove wallet identity to the Supabase Edge Functions.

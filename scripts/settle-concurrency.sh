@@ -29,6 +29,11 @@ psql "$DB_URL" -At -c "select count(*) from public.powerup_history where card_id
 # It is not a chain confirmation and does not exercise the settlement worker.
 sig=$(node --input-type=module -e "console.log('mocksig' + Date.now())")
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "update public.powerup_draws set transfer_sig = '$sig' where card_id = 'reverse-1' and lease_owner = '$winner' and transfer_sig is null;"
+if psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', '$sig', '$winner');" >/tmp/finalize-unconfirmed.log 2>&1; then
+  echo "finalize accepted an unconfirmed signature"
+  exit 1
+fi
+psql "$DB_URL" -v ON_ERROR_STOP=1 -c "update public.powerup_draws set transfer_confirmed_at = now() where card_id = 'reverse-1' and lease_owner = '$winner';"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', '$sig', '$winner');"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', '$sig', '$winner');"
 psql "$DB_URL" -At -c "select uses || '|' || (select count(*) from public.powerup_history where card_id = 'reverse-1') || '|' || (select transfer_sig from public.powerup_draws where card_id = 'reverse-1') || '|' || owner_wallet from public.powerup_cards where id = 'reverse-1';" | grep -qx "1|1|$sig|maya"

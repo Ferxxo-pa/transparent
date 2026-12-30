@@ -69,7 +69,12 @@ export const PowerupHand: React.FC = () => {
     const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; card_id?: string; round?: number; intent_kind?: string } } | null;
     const pendingReceipt = pendingBody?.receipt;
     if (pendingReceipt?.id && !pendingReceipt.pending_sig) {
-      await callEscrow({ action: 'cancel', receiptId: pendingReceipt.id, gameId: gameState.gameId, wallet });
+      const cancelled = await callEscrow({ action: 'cancel', receiptId: pendingReceipt.id, gameId: gameState.gameId, wallet });
+      if (!cancelled.ok) {
+        const cancelledBody = await cancelled.json().catch(() => null) as { error?: string } | null;
+        setPlayError(cancelledBody?.error || 'could not cancel the unsigned deposit');
+        return;
+      }
     } else if (pendingReceipt?.id) {
       const resumed = await callEscrow({
         action: 'confirm',
@@ -100,7 +105,13 @@ export const PowerupHand: React.FC = () => {
       return;
     }
     const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow });
-    const txSig = await playAndPass(tx, receipt);
+    const txSig = await playAndPass(tx, receipt, async (signature) => {
+      const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig: signature, transaction: prepared.transaction });
+      if (!recorded.ok) {
+        const recordedBody = await recorded.json().catch(() => null) as { error?: string } | null;
+        throw new Error(recordedBody?.error || 'the deposit is still confirming');
+      }
+    });
     const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig, transaction: prepared.transaction });
     if (!recorded.ok) {
       const recordedBody = await recorded.json().catch(() => null) as { error?: string } | null;

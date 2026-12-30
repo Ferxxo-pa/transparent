@@ -72,23 +72,44 @@ serve(async (req) => {
       failures.push({ gameId, error: drawReadError.message });
       continue;
     }
-    const draws = (storedDraws ?? []).filter((row) => row.transfer_status === 'transferred').map((row) => ({
-      cardId: String(row.card_id),
-      from: String((state.plays ?? []).find((play) => play.cardId === row.card_id)?.playerWallet ?? ''),
-      to: String(row.recipient),
-      seed: String(row.seed),
-    }));
+    const draws: Array<{ cardId: string; from: string; to: string; seed: string }> = [];
     const hands = { ...(state.hands ?? {}) };
     const archive = { ...(state.archive ?? {}) };
     let pending = false;
+    const rebuilt = new Set<string>();
+    const applyMoved = async (play: { cardId: string; playerWallet: string; kind: string }, recipient: string, seed: string) => {
+      const { data: settledCard } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
+      const moved = {
+        id: play.cardId,
+        serial: String(settledCard?.serial ?? ''),
+        kind: String(settledCard?.kind ?? play.kind),
+        ownerWallet: recipient,
+        edition: String(settledCard?.edition ?? 'first'),
+        gamesPlayed: Number(settledCard?.games_played ?? 0),
+        tablesPlayed: Number(settledCard?.tables_played ?? 0),
+        uses: Number(settledCard?.uses ?? 0),
+      };
+      if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
+      for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
+      hands[recipient] = [...(hands[recipient] ?? []).filter((c) => c.id !== play.cardId), moved];
+      archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []).filter((c) => c.id !== play.cardId), moved];
+      rebuilt.add(play.cardId);
+    };
     for (const play of state.plays ?? []) {
+      const stored = (storedDraws ?? []).find((row) => row.card_id === play.cardId && row.transfer_status === 'transferred' && row.counts_applied);
+      if (!stored) continue;
+      await applyMoved(play, String(stored.recipient), String(stored.seed));
+    }
+    for (const play of state.plays ?? []) {
+      if (rebuilt.has(play.cardId)) continue;
       const seed = `${matchId}:${play.cardId}`;
+      const stored = (storedDraws ?? []).find((row) => row.card_id === play.cardId);
       const { data: owned, error: ownedError } = await supabase.from('powerup_cards').select('owner_wallet').eq('id', play.cardId).maybeSingle();
       if (ownedError) {
         pending = true;
         continue;
       }
-      const proposed = drawRecipient(roster, play.playerWallet, seed, owned?.owner_wallet ?? undefined);
+      const proposed = stored?.recipient ? String(stored.recipient) : drawRecipient(roster, play.playerWallet, seed, owned?.owner_wallet ?? undefined);
       if (!proposed) continue;
       const owner = crypto.randomUUID();
       const { data: claimed, error: claimError } = await supabase.rpc('claim_draw', {
@@ -106,21 +127,7 @@ serve(async (req) => {
         continue;
       }
       if (logged?.transfer_status === 'transferred' && logged?.counts_applied) {
-        const { data: settledCard } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
-        const moved = {
-          id: play.cardId,
-          serial: String(settledCard?.serial ?? ''),
-          kind: String(settledCard?.kind ?? play.kind),
-          ownerWallet: recipient,
-          edition: String(settledCard?.edition ?? 'first'),
-          gamesPlayed: Number(settledCard?.games_played ?? 0),
-          tablesPlayed: Number(settledCard?.tables_played ?? 0),
-          uses: Number(settledCard?.uses ?? 0),
-        };
-        if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
-        for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
-        hands[recipient] = [...(hands[recipient] ?? []).filter((c) => c.id !== play.cardId), moved];
-        archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []).filter((c) => c.id !== play.cardId), moved];
+        await applyMoved(play, recipient, seed);
         continue;
       }
       if (logged.lease_owner !== owner) {
@@ -148,7 +155,7 @@ serve(async (req) => {
           continue;
         }
         if (!signature) signature = `fixture-${matchId}-${play.cardId}`;
-        const { error: sigError } = await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
+        const { error: sigError } = await supabase.from('powerup_draws').update({ transfer_sig: signature, transfer_confirmed_at: new Date().toISOString() }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
         if (sigError) {
           pending = true;
           continue;
@@ -163,25 +170,7 @@ serve(async (req) => {
         pending = true;
         continue;
       }
-      const { data: row, error: rowError } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
-      if (rowError) {
-        pending = true;
-        continue;
-      }
-      const moved = {
-        id: play.cardId,
-        serial: String(row?.serial ?? ''),
-        kind: String(row?.kind ?? play.kind),
-        ownerWallet: recipient,
-        edition: String(row?.edition ?? 'first'),
-        gamesPlayed: Number(row?.games_played ?? 0),
-        tablesPlayed: Number(row?.tables_played ?? 0),
-        uses: Number(row?.uses ?? 0),
-      };
-      if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
-      for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
-      hands[recipient] = [...(hands[recipient] ?? []), moved];
-      archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []).filter((c) => c.id !== play.cardId), moved];
+      await applyMoved(play, recipient, seed);
     }
     const powerups = { ...state, hands, archive, draws, circulated: !pending, settledAt: pending ? undefined : Date.now(), settlement: pending ? 'pending' : 'settled' };
     const stale = game.status === 'playing';

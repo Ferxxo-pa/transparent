@@ -434,6 +434,9 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   }
   if (name === 'cast_question_vote') {
     const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game || game.status === 'gameover' || game.status === 'cancelled') {
+      return json(res, 409, { message: 'game is over' });
+    }
     if (!game || game.current_round !== body.p_round || game.game_phase !== 'voting-question') {
       return json(res, 409, { message: 'vote is for another round' });
     }
@@ -583,6 +586,7 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     if (!canCastLiarVote(String(session.wallet), String(body.p_target ?? ''))) {
       return json(res, 400, { message: 'cannot vote for yourself' });
     }
+    if (game.status === 'gameover' || game.status === 'cancelled') return json(res, 409, { message: 'game is over' });
     if (game.game_phase !== 'liar-vote') return json(res, 400, { message: 'voting is closed' });
     const round = Number(game.current_round ?? 0);
     const existing = db.liar_votes.find((v) => v.game_id === body.p_game_id && v.round === round && v.voter_wallet === session.wallet);
@@ -902,9 +906,26 @@ const server = http.createServer(async (req, res) => {
       }
       const draws = [...((state.draws as Row[]) ?? [])];
       const hands = { ...((state.hands as Record<string, Row[]>) ?? {}) };
+      const archive = { ...((state.archive as Record<string, Row[]>) ?? {}) };
+      const rebuilt = new Set<string>();
       for (const play of (state.plays as Row[]) ?? []) {
         const prior = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
-        if (prior?.transfer_status === 'transferred') continue;
+        if (prior?.transfer_status !== 'transferred') continue;
+        const to = String(prior.recipient);
+        const card = db.powerup_cards.find((c) => c.id === play.cardId);
+        for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
+        hands[to] = [...(hands[to] ?? []).filter((c) => c.id !== play.cardId), {
+          id: play.cardId, serial: card?.serial, kind: card?.kind ?? play.kind, ownerWallet: to,
+        }];
+        archive[String(play.playerWallet)] = [...(archive[String(play.playerWallet)] ?? []).filter((c) => c.id !== play.cardId), {
+          id: play.cardId, serial: card?.serial, kind: card?.kind ?? play.kind, ownerWallet: to,
+        }];
+        if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed: prior.seed });
+        rebuilt.add(String(play.cardId));
+      }
+      for (const play of (state.plays as Row[]) ?? []) {
+        if (rebuilt.has(String(play.cardId))) continue;
+        const prior = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
         const seed = String(prior?.seed ?? `${game.match_id}:${play.cardId}`);
         const cardOwner = db.powerup_cards.find((c) => c.id === play.cardId)?.owner_wallet;
         const drawn = drawRecipient(roster, String(play.playerWallet), seed, cardOwner ? String(cardOwner) : undefined);
@@ -927,8 +948,7 @@ const server = http.createServer(async (req, res) => {
         }
         draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
         if (to) {
-          for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
-          hands[String(to)] = [...(hands[String(to)] ?? []), {
+          const moved = {
             id: play.cardId,
             serial: card?.serial,
             kind: card?.kind ?? play.kind,
@@ -936,10 +956,13 @@ const server = http.createServer(async (req, res) => {
             gamesPlayed: card?.games_played ?? 1,
             tablesPlayed: card?.tables_played ?? 1,
             uses: card?.uses ?? 1,
-          }];
+          };
+          for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
+          hands[String(to)] = [...(hands[String(to)] ?? []), moved];
+          archive[String(play.playerWallet)] = [...(archive[String(play.playerWallet)] ?? []).filter((c) => c.id !== play.cardId), moved];
         }
       }
-      const powerups = { ...state, hands, draws, circulated: true, settledAt: Date.now() };
+      const powerups = { ...state, hands, archive, draws, circulated: true, settledAt: Date.now() };
       game.powerup_state = powerups;
       if (game.status === 'playing' && Date.parse(String(game.host_seen_at ?? 0)) < staleBefore) game.status = 'gameover';
       else if (game.status === 'playing' && body.gameId) {
@@ -963,12 +986,26 @@ const server = http.createServer(async (req, res) => {
     const body = await readBody(req) as Row;
     const game = db.games.find((g) => g.id === body.gameId);
     if (body.action === 'pending') {
-      const receipt = [...db.powerup_receipts].reverse().find((r) => r.game_id === body.gameId && r.player_wallet === body.wallet && r.match_id === game?.match_id && !r.accepted && !r.reconciled) ?? null;
+      const receipt = [...db.powerup_receipts].reverse().find((r) => r.game_id === body.gameId && r.player_wallet === body.wallet && r.match_id === game?.match_id && !r.accepted && !r.reconciled && r.deposit_state !== 'returned' && r.deposit_state !== 'failed' && r.deposit_state !== 'expired') ?? null;
       return json(res, 200, { ok: true, receipt });
     }
     const id = String(body.receiptId ?? '');
     const prior = db.powerup_receipts.find((r) => r.id === id);
+    if (body.action === 'cancel') {
+      if (!prior) return json(res, 200, { ok: true, cancelled: true });
+      if (prior.player_wallet !== body.wallet) return json(res, 409, { error: 'this deposit belongs to another wallet' });
+      if (prior.deposit_state === 'returned' && prior.reconciled) return json(res, 200, { ok: true, cancelled: true });
+      if ((prior.deposit_state && prior.deposit_state !== 'unsigned') || prior.pending_sig) {
+        return json(res, 409, { error: 'only an unsigned deposit can be cancelled' });
+      }
+      prior.reconciled = true;
+      prior.deposit_state = 'returned';
+      return json(res, 200, { ok: true, cancelled: true });
+    }
     if ((body.action === 'accept' || body.action === 'confirm') && prior?.result) return json(res, 200, { ok: true, replay: true, result: prior.result });
+    if (prior && (prior.deposit_state === 'returned' || prior.deposit_state === 'failed' || prior.deposit_state === 'expired' || prior.reconciled)) {
+      return json(res, 409, { error: 'this deposit is already closed' });
+    }
     const cardId = String(prior?.card_id ?? body.cardId ?? '');
     const card = db.powerup_cards.find((c) => c.id === cardId);
     const owner = String(body.wallet ?? '');
@@ -988,6 +1025,7 @@ const server = http.createServer(async (req, res) => {
           intent_mint: card.mint_address,
           intent_locked: true,
           accepted: false,
+          deposit_state: 'unsigned',
         });
       }
       const bytes = await buildCoreEscrowTransaction({ rpc: 'https://api.devnet.solana.com', asset, owner, escrow });
@@ -1005,7 +1043,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (body.action === 'record') {
       if (!prior?.intent_locked || !body.txSig) return json(res, 409, { error: 'play intent required' });
-      prior.pending_sig = body.txSig;
+      if (prior.pending_sig && prior.pending_sig !== body.txSig) return json(res, 409, { error: 'the first recorded signature is immutable' });
+      prior.pending_sig = prior.pending_sig ?? body.txSig;
+      prior.deposit_state = prior.deposit_state === 'unsigned' || !prior.deposit_state ? 'broadcast' : prior.deposit_state;
       prior.transaction = body.transaction ?? prior.transaction;
       return json(res, 200, { ok: true, receipt: prior });
     }
@@ -1024,14 +1064,17 @@ const server = http.createServer(async (req, res) => {
       } catch {
         return json(res, 409, { error: 'confirmed transaction is not a Core TransferV1' });
       }
-      prior.pending_sig = txSig;
+      if (prior.pending_sig && prior.pending_sig !== txSig) return json(res, 409, { error: 'the first recorded signature is immutable' });
+      prior.pending_sig = prior.pending_sig ?? txSig;
+      prior.deposit_state = 'confirmed';
       if (txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });
       if (!game) return json(res, 404, { error: 'missing game' });
-      if (game.status === 'gameover' || game.current_round !== prior.round) {
+      const kind = String(prior.intent_kind ?? card?.kind);
+      if (game.status === 'gameover' || game.current_round !== prior.round || (kind === 'reverse' && game.game_phase !== 'answering')) {
         prior.reconciled = true;
+        prior.deposit_state = 'returned';
         return json(res, 200, { ok: true, reconciled: true, receipt: prior.id });
       }
-      const kind = String(prior.intent_kind ?? card?.kind);
       if (game.match_id !== prior.match_id) return json(res, 409, { error: 'play intent does not match this deposit' });
       if (kind === 'reverse' && game.game_phase !== 'answering') return json(res, 409, { error: 'reverse is not playable now' });
       if (kind === 'double' && (game.game_phase !== 'answering' || Number((game.pot_raise as { bounty?: number } | undefined)?.bounty ?? 0) !== 20)) {
@@ -1046,19 +1089,29 @@ const server = http.createServer(async (req, res) => {
       game.powerup_state = state;
       if (kind === 'reverse') {
         const roster = db.players.filter((p) => p.game_id === game.id).map((p) => String(p.wallet_address));
-        const next = roster.find((seat) => seat !== game.current_hot_seat_player);
+        const author = String(game.winning_question_author ?? '');
+        const next = author && author !== game.current_hot_seat_player ? author : roster.find((seat) => seat !== game.current_hot_seat_player);
         if (next) game.current_hot_seat_player = next;
       }
       if (kind === 'double') {
-        const raise = (game.pot_raise ?? { bounty: 20 }) as { bounty?: number };
-        game.pot_raise = { ...raise, bounty: 40 };
+        const raise = (game.pot_raise ?? { bounty: 20 }) as { bounty?: number; gamePaid?: number };
+        game.pot_raise = { ...raise, bounty: 40, gamePaid: 20 };
       }
       if (kind === 'crack') {
+        const caller = db.players.find((p) => p.game_id === game.id && p.wallet_address === owner);
         game.phase_deadline_at = new Date(Date.parse(String(game.phase_deadline_at ?? Date.now())) + 20_000).toISOString();
+        game.dig_deeper = {
+          lifetime: Number((game.dig_deeper as { lifetime?: number } | undefined)?.lifetime ?? 0) + 1,
+          crackedAt: Date.now(),
+          prompt: 'the card asks: what are you hiding?',
+          used: [owner],
+          callout: { wallet: owner, name: String(caller?.display_name ?? 'someone') },
+        };
       }
-      const result = { powerup_state: state, card_id: prior.card_id, hot_seat: game.current_hot_seat_player, pot_raise: game.pot_raise, phase_deadline_at: game.phase_deadline_at };
+      const result = { powerup_state: state, card_id: prior.card_id, hot_seat: game.current_hot_seat_player, pot_raise: game.pot_raise, dig_deeper: game.dig_deeper, phase_deadline_at: game.phase_deadline_at };
       prior.result = result;
       prior.accepted = true;
+      prior.deposit_state = 'applied';
       return json(res, 200, { ok: true, result });
     }
     return json(res, 400, { error: 'unknown action' });
@@ -1100,6 +1153,14 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'POST') {
     const body = await readBody(req);
     const rows = Array.isArray(body) ? body as Row[] : [body as Row];
+    if (tableMatch[1] === 'votes') {
+      for (const row of rows) {
+        const game = db.games.find((g) => g.id === row.game_id);
+        if (!game || game.status === 'gameover' || game.status === 'cancelled') {
+          return json(res, 409, { message: 'game is over' });
+        }
+      }
+    }
     const inserted = rows.map((row) => {
       const next = {
         id: row.id ?? randomUUID(),

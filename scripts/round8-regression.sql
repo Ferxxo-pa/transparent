@@ -75,13 +75,20 @@ begin
   exception when others then
     if sqlerrm = 'changed mint accepted' then raise; end if;
   end;
-  insert into public.games (id, room_code, room_name, host_wallet, status, match_id, current_round, game_phase)
-  values ('a5111111-1111-1111-1111-111111111111', '815-815', 'uns', 'alice', 'playing', 'b6111111-1111-1111-1111-111111111111', 0, 'answering');
+  insert into public.games (id, room_code, room_name, host_wallet, status, match_id, current_round, game_phase, powerup_state)
+  values ('a5111111-1111-1111-1111-111111111111', '815-815', 'uns', 'alice2', 'playing', 'b6111111-1111-1111-1111-111111111111', 0, 'answering', '{"roster":["alice2","maya","rio"],"hands":{"alice2":[{"id":"r8-uns"}]},"plays":[]}');
   insert into public.powerup_cards (id, serial, kind, owner_wallet, edition, game_key, chain_status, mint_address)
-  values ('r8-uns', '8105', 'reverse', 'alice', 'test', false, 'minted', 'mint-r8-uns');
-  perform public.register_play_intent('r8-uns', 'a5111111-1111-1111-1111-111111111111', 'r8-uns', 'alice', 0);
-  perform public.cancel_unsigned_intent('r8-uns', 'alice');
+  values ('r8-uns', '8105', 'reverse', 'alice2', 'test', false, 'minted', 'mint-r8-uns');
+  perform public.register_play_intent('r8-uns', 'a5111111-1111-1111-1111-111111111111', 'r8-uns', 'alice2', 0);
+  if (select count(*) from public.powerup_receipts where id = 'r8-uns') <> 1 then raise exception 'unsigned receipt was not created'; end if;
+  perform public.cancel_unsigned_intent('r8-uns', 'alice2');
   if (select deposit_state from public.powerup_receipts where id = 'r8-uns') <> 'returned' then raise exception 'unsigned cancel failed'; end if;
+  begin
+    perform public.record_play_signature('r8-uns', 'late-sig');
+    raise exception 'returned receipt recorded a signature';
+  exception when others then
+    if sqlerrm = 'returned receipt recorded a signature' then raise; end if;
+  end;
 end $$;
 
 -- P0.4 classic advances to a new question. Five modes initialize.
