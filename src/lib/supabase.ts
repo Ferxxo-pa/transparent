@@ -54,6 +54,9 @@ export interface GameRow {
   card_uid?: string | null;
   pot_raise?: Record<string, unknown> | null;
   powerup_state?: Record<string, unknown> | null;
+  match_id?: string | null;
+  room_id?: string | null;
+  host_seen_at?: string | null;
   join_requests?: Array<{ wallet: string; name: string }> | null;
   skip_mode?: 'chill' | 'degen' | null;
   rounds_mode?: string | null;
@@ -233,6 +236,7 @@ export async function getPlayersForGame(gameId: string): Promise<PlayerRow[]> {
 
 export async function insertVote(data: {
   game_id: string;
+  match_id?: string | null;
   round: number;
   voter_wallet: string;
   vote: 'transparent' | 'fake';
@@ -246,12 +250,14 @@ export async function insertVote(data: {
   return vote;
 }
 
-export async function getVotesForRound(gameId: string, round: number): Promise<VoteRow[]> {
-  const { data, error } = await supabase
+export async function getVotesForRound(gameId: string, round: number, matchId?: string | null): Promise<VoteRow[]> {
+  let query = supabase
     .from('votes')
     .select('*')
     .eq('game_id', gameId)
     .eq('round', round);
+  if (matchId) query = query.eq('match_id', matchId);
+  const { data, error } = await query;
   if (error) throw error;
   return data ?? [];
 }

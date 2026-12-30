@@ -48,12 +48,35 @@ serve(async (req) => {
       if (!savedAt || Date.now() - savedAt > TAP_TTL_MS) {
         return respond({ error: 'Tap your card again to get a fresh link' }, 409);
       }
+      let counter = 0;
+      let uid = '';
+      if (!(body.dev && Deno.env.get('CARD_KEY_DEV') === 'true')) {
+        const metaKey = parseHexKey(Deno.env.get('NTAG424_SDM_META_KEY'));
+        const master1 = parseHexKey(Deno.env.get('NTAG424_MASTER_KEY_1'));
+        if (!metaKey || !master1) return respond({ error: 'card room is not configured' }, 503);
+        const verified = verifySun({
+          piccHex: body.picc ?? '',
+          cmacHex: body.cmac ?? '',
+          metaKey,
+          fileReadKeyForUid: (id) => diversifyKey(master1, id, 1),
+        });
+        if (!verified.ok) return respond({ error: 'this tap could not be verified' }, 400);
+        uid = verified.uidHex;
+        counter = verified.counter;
+        const { data: card } = await supabaseEarly.from('cards').select('id, last_counter, status').eq('uid_hex', uid).maybeSingle();
+        if (!card || card.status === 'blocked') return respond({ error: 'this tap could not be verified' }, 400);
+        if (verified.counter <= Number(card.last_counter ?? 0)) return respond({ error: 'Tap your card again to get a fresh link' }, 409);
+        const { error: bumpErr } = await supabaseEarly.from('cards').update({ last_counter: verified.counter, last_tap_at: new Date().toISOString() }).eq('id', card.id).lt('last_counter', verified.counter);
+        if (bumpErr) return respond({ error: 'could not reserve this tap' }, 500);
+      }
       const reservation = crypto.randomUUID();
       await supabaseEarly.from('tap_reservations').insert({
         id: reservation,
         picc: body.picc ?? null,
         cmac: body.cmac ?? null,
         dev: Boolean(body.dev),
+        uid_hex: uid || null,
+        tap_counter: counter,
         expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
       });
       return respond({ ok: true, reservation });
@@ -81,10 +104,12 @@ serve(async (req) => {
     if (!wallet) return respond({ error: 'wallet required' }, 400);
 
     let reserved = false;
+    let reservedUid = '';
     if (body.reservation) {
       const { data: held } = await supabaseEarly.from('tap_reservations').select('*').eq('id', body.reservation).maybeSingle();
       if (held && Date.parse(String(held.expires_at)) > Date.now() && !held.used_at) {
         reserved = true;
+        reservedUid = String(held.uid_hex ?? '');
         body.picc = body.picc ?? held.picc ?? undefined;
         body.cmac = body.cmac ?? held.cmac ?? undefined;
         body.dev = body.dev || Boolean(held.dev);
@@ -103,7 +128,9 @@ serve(async (req) => {
 
     let uid = '';
     const devAllowed = Deno.env.get('CARD_KEY_DEV') === 'true';
-    if (body.dev && devAllowed) {
+    if (reserved && reservedUid) {
+      uid = reservedUid;
+    } else if (body.dev && devAllowed) {
       uid = DEV_UID;
     } else {
       const metaKey = parseHexKey(Deno.env.get('NTAG424_SDM_META_KEY'));

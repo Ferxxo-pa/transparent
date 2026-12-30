@@ -46,6 +46,9 @@ const UPDATABLE_COLUMNS = new Set([
   'player_credits',
   'rounds_mode',
   'scored_rounds',
+  'num_questions',
+  'pot_raise',
+  'powerup_state',
 ]);
 
 const STORYTELLER_PHASES = new Set([

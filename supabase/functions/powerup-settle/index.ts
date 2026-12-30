@@ -1,6 +1,6 @@
 // Authoritative circulation settlement. Devnet only.
-// Draws one recipient per played card, transfers the asset, then updates ownership and history.
-// A retry reuses the recorded recipient. Host absence for 90s also settles.
+// Draw state and transfer state are stored separately. A retry finishes only
+// transfers that are still open, to the recipient drawn the first time.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -25,18 +25,14 @@ serve(async (req) => {
 
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) as { gameId?: string } : {};
-
   const abandonBefore = new Date(Date.now() - 90_000).toISOString();
-  const { data: abandoned } = await supabase
-    .from('games')
-    .select('id')
-    .eq('status', 'playing')
-    .lt('host_seen_at', abandonBefore);
+  const { data: abandoned } = await supabase.from('games').select('id').eq('status', 'playing').lt('host_seen_at', abandonBefore);
   const ids = body.gameId ? [body.gameId] : (abandoned ?? []).map((g) => g.id);
 
   let last: unknown = null;
   for (const gameId of ids) {
-    const { data: game } = await supabase.from('games').select('powerup_state, status').eq('id', gameId).maybeSingle();
+    const { data: game } = await supabase.from('games').select('powerup_state, status, match_id').eq('id', gameId).maybeSingle();
+    const matchId = game?.match_id;
     const state = (game?.powerup_state ?? {}) as {
       hands?: Record<string, Array<Record<string, unknown>>>;
       plays?: Array<{ cardId: string; playerWallet: string; kind: string }>;
@@ -52,13 +48,26 @@ serve(async (req) => {
     const draws = [...(state.draws ?? [])];
     const hands = { ...(state.hands ?? {}) };
     const archive = { ...(state.archive ?? {}) };
+    let pending = false;
     for (const play of state.plays ?? []) {
-      const { data: logged } = await supabase.from('powerup_draws').select('recipient, seed').eq('game_id', gameId).eq('card_id', play.cardId).maybeSingle();
-      const seed = logged?.seed ?? `${gameId}:${play.cardId}:${crypto.randomUUID()}`;
+      const { data: logged } = await supabase.from('powerup_draws').select('*').eq('match_id', matchId).eq('card_id', play.cardId).maybeSingle();
+      const seed = logged?.seed ?? `${matchId}:${play.cardId}:${crypto.randomUUID()}`;
       const recipient = logged?.recipient ?? draw(roster, play.playerWallet, seed);
       if (!recipient) continue;
       if (!logged) {
-        await supabase.from('powerup_draws').insert({ game_id: gameId, card_id: play.cardId, seed, recipient });
+        await supabase.from('powerup_draws').insert({
+          game_id: gameId,
+          match_id: matchId,
+          card_id: play.cardId,
+          seed,
+          recipient,
+          transfer_status: 'drawn',
+          counts_applied: false,
+        });
+      }
+      if (logged?.transfer_status === 'transferred' && logged?.counts_applied) {
+        if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
+        continue;
       }
       const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
       if (chainOn) {
@@ -69,19 +78,22 @@ serve(async (req) => {
         });
         const result = await chain.json().catch(() => ({})) as { stubbed?: boolean; ok?: boolean };
         if (!chain.ok || result.stubbed || !result.ok) {
-          return respond({ error: 'transfer not confirmed', recipient, seed }, 409);
+          pending = true;
+          continue;
         }
       }
       const { data: row } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
-      const gamesPlayed = Number(row?.games_played ?? 0) + (logged ? 0 : 1);
-      const tablesPlayed = Number(row?.tables_played ?? 0) + (logged ? 0 : 1);
-      const uses = Number(row?.uses ?? 0) + (logged ? 0 : 1);
+      const already = Boolean(logged?.counts_applied);
+      const gamesPlayed = Number(row?.games_played ?? 0) + (already ? 0 : 1);
+      const tablesPlayed = Number(row?.tables_played ?? 0) + (already ? 0 : 1);
+      const uses = Number(row?.uses ?? 0) + (already ? 0 : 1);
       await supabase.from('powerup_cards').update({
         owner_wallet: recipient,
         games_played: gamesPlayed,
         tables_played: tablesPlayed,
         uses,
       }).eq('id', play.cardId);
+      await supabase.from('powerup_draws').update({ transfer_status: 'transferred', counts_applied: true }).eq('match_id', matchId).eq('card_id', play.cardId);
       const moved = {
         id: play.cardId,
         serial: String(row?.serial ?? ''),
@@ -91,16 +103,17 @@ serve(async (req) => {
         gamesPlayed,
         tablesPlayed,
         uses,
-        mintAddress: (row?.mint_address as string | null) ?? null,
       };
       if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
       for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
       hands[recipient] = [...(hands[recipient] ?? []), moved];
-      for (const id of Object.keys(archive)) archive[id] = (archive[id] ?? []).filter((c) => c.id !== play.cardId);
-      archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []), moved];
+      archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []).filter((c) => c.id !== play.cardId), moved];
     }
-    const powerups = { ...state, hands, archive, draws, circulated: true, settledAt: Date.now() };
-    await supabase.from('games').update({ powerup_state: powerups, status: game?.status === 'playing' ? 'gameover' : game?.status }).eq('id', gameId);
+    const powerups = { ...state, hands, archive, draws, circulated: !pending, settledAt: pending ? undefined : Date.now(), settlement: pending ? 'pending' : 'settled' };
+    await supabase.from('games').update({
+      powerup_state: powerups,
+      status: !pending && game?.status === 'playing' ? 'gameover' : game?.status,
+    }).eq('id', gameId);
     last = powerups;
   }
   return respond({ ok: true, powerups: last });

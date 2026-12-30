@@ -118,6 +118,12 @@ test('double it adds 20 from the game only when the pot is 20', () => {
   assert.equal(tooBig.ok, false);
 });
 
+test('a player who cannot afford a degen pass can still pass', () => {
+  const paid = payToSkip({ raise: emptyRaise(), coins: { hot: 0 }, hotSeat: 'hot' });
+  assert.equal(paid.ok, true);
+  if (paid.ok) assert.equal(paid.coins.hot, 0);
+});
+
 test('offers are 20, cap at 60, and a decline refunds only contributions', () => {
   let coins = freshCoins(['hot', 'a', 'b', 'c']);
   let raise = emptyRaise();

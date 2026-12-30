@@ -5,6 +5,7 @@ alter table public.games
   add constraint games_question_mode_check
   check (question_mode in ('classic', 'custom', 'hot-take', 'storyteller', 'liar', 'exposer', 'free-for-all'));
 
+alter table public.games add column if not exists current_round_mode text;
 alter table public.games drop constraint if exists games_current_round_mode_check;
 alter table public.games
   add constraint games_current_round_mode_check

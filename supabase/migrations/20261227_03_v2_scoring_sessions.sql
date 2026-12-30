@@ -217,7 +217,6 @@ begin
 end;
 $$;
 
-revoke all on function public.issue_player_session(uuid, text, text) from public;
 revoke all on function public.issue_player_session(uuid, text, text, text) from public;
 revoke all on function public.reveal_and_score_storyteller(uuid, text) from public;
 grant execute on function public.issue_player_session(uuid, text, text, text) to anon, authenticated, service_role;

@@ -99,7 +99,6 @@ end;
 $$;
 
 revoke all on function public.issue_player_session(uuid, text, text) from public;
-revoke all on function public.get_storyteller_choice(uuid, text) from public;
 revoke all on function public.get_storyteller_choice(uuid, text, text) from public;
 grant execute on function public.issue_player_session(uuid, text, text) to anon, authenticated, service_role;
 grant execute on function public.get_storyteller_choice(uuid, text, text) to anon, authenticated, service_role;

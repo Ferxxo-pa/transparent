@@ -485,6 +485,7 @@ export const GamePlayPage: React.FC = () => {
           {phase === 'storyteller-telling' && (isHotSeat || isHost) && (
             <button type="button" className="btn btn-degen" onClick={() => storytellerAdvance()}>done</button>
           )}
+          {phase === 'storyteller-telling' && <PowerupHand />}
           {phase === 'storyteller-voting' && !isHotSeat && !myVote && (
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <button type="button" className="vote-btn is-truth" style={{ height: 72 }} onClick={() => castVote('transparent')}>truth</button>
@@ -701,6 +702,12 @@ export const GamePlayPage: React.FC = () => {
           <div className="phase-dock">
             <ActionDock>
               <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done</button>
+              {isHotSeat && (
+                <button type="button" className="btn btn-ghost" onClick={() => { void skipQuestion(); }}>
+                  {gameState.skipMode === 'chill' ? 'pass' : `pass · ${(gameState.potRaise?.bounty || 10)} tokens`}
+                </button>
+              )}
+              <PowerupHand />
             </ActionDock>
           </div>
         )}
@@ -748,7 +755,9 @@ export const GamePlayPage: React.FC = () => {
                   : 'Done answering'}
               </button>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-                <button type="button" className="btn btn-ghost" style={{ height: 48 }} onClick={() => { void skipQuestion(); }}>pass</button>
+                <button type="button" className="btn btn-ghost" style={{ height: 48 }} onClick={() => { void skipQuestion(); }}>
+                  {gameState.skipMode === 'chill' ? 'pass' : `pass · ${(gameState.potRaise?.bounty || 10)} tokens`}
+                </button>
                 <PowerupHand />
               </div>
             </>
@@ -802,6 +811,7 @@ export const GamePlayPage: React.FC = () => {
                 {(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 tokens' : 'crack the glass · free'}
               </SecondaryButton>
             )}
+            <PowerupHand />
             {(isHost || isHotSeat) && (
               <button className="btn-degen" onClick={() => endGrilling()} style={{ width: '100%', height: 56 }}>
                 vote now

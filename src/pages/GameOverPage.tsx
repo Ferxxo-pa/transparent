@@ -91,8 +91,9 @@ export const GameOverPage: React.FC = () => {
   }
   if (!revealDone && (gameState.powerupState?.plays?.length ?? 0) > 0 && !gameState.powerupState?.settledAt) {
     return (
-      <div className="page page--game" style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', padding: 24 }}>
-        <p className="display" style={{ fontSize: 28, textAlign: 'center' }}>passing the cards.</p>
+      <div className="page page--game" style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', padding: 24, gap: 16 }}>
+        <p className="display" style={{ fontSize: 28, textAlign: 'center' }}>settlement pending</p>
+        <button type="button" className="btn btn-degen" onClick={() => { void circulatePowerups(); }}>retry settlement</button>
       </div>
     );
   }

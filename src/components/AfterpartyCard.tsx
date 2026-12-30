@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
-import { afterpartyLine, buildAfterparty } from '../lib/afterparty';
+import { afterpartyHeadline, afterpartyLine, buildAfterparty } from '../lib/afterparty';
+import { supabase } from '../lib/supabase';
 
 export const AfterpartyCard: React.FC<{ onRematch: () => void }> = ({ onRematch }) => {
   const { gameState } = useGame();
@@ -32,12 +33,14 @@ export const AfterpartyCard: React.FC<{ onRematch: () => void }> = ({ onRematch 
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (!blob) return;
     const file = new File([blob], 'afterparty.png', { type: 'image/png' });
-    if (navigator.share) await navigator.share({ files: [file], text: line });
+    if (navigator.share && navigator.canShare?.({ files: [file] })) await navigator.share({ files: [file], text: line });
+    else if (navigator.share) await navigator.share({ text: line });
+    else await navigator.clipboard?.writeText(line);
   };
 
   return (
     <div className="glass-flat" style={{ padding: 16, borderRadius: 16, display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <p className="display" style={{ fontSize: 28, margin: 0 }}>{recap.winner} wins.</p>
+      <p className="display" style={{ fontSize: 28, margin: 0 }}>{afterpartyHeadline(recap)}</p>
       <p className="mono" style={{ fontSize: 13 }}>{recap.night}</p>
       <p style={{ fontSize: 15, lineHeight: 1.45 }}>{recap.players} players · {recap.rounds} rounds · {recap.reversals} reversals</p>
       <p style={{ fontSize: 15, lineHeight: 1.45 }}>Biggest pot {recap.biggestPot} · Successful bluffs {recap.bluffs} · Cards passed {recap.cardsPassed}</p>
@@ -45,7 +48,12 @@ export const AfterpartyCard: React.FC<{ onRematch: () => void }> = ({ onRematch 
         <input
           type="checkbox"
           checked={consented.includes(wallet)}
-          onChange={(e) => setConsented(e.target.checked ? [wallet] : [])}
+          onChange={(e) => {
+            setConsented(e.target.checked ? [wallet] : []);
+            if (gameState.gameId && gameState.matchId) {
+              void supabase.from('name_consent').upsert({ game_id: gameState.gameId, match_id: gameState.matchId, wallet, show_name: e.target.checked });
+            }
+          }}
         />
         show my name
       </label>

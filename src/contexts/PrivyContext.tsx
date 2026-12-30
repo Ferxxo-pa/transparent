@@ -36,7 +36,7 @@ export interface PrivyWallet {
   publicKey: PublicKey | null;
   address: string | null;
   sendTransaction: ((tx: Transaction) => Promise<string>) | null;
-  playAndPass: ((tx: Transaction, receiptId: string) => Promise<string>) | null;
+  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string) => Promise<string>) | null;
   signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   connected: boolean;
   walletReady: boolean;
@@ -208,13 +208,11 @@ function WalletInner({ children }: { children: ReactNode }) {
   // must not mint a second play. Callers check the play receipt first.
   const playAndPass = useMemo(() => {
     if (!activeWallet || !publicKey) return null;
-    return async (tx: Transaction, receiptId: string): Promise<string> => {
+    return async (tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string): Promise<string> => {
       if (!receiptId) throw new Error('play receipt required');
-      const { blockhash } = await connection.getLatestBlockhash('confirmed');
-      tx.recentBlockhash = blockhash;
-      tx.feePayer = publicKey;
-      tx.signatures = [];
-      const serialized = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+      const serialized = 'version' in tx
+        ? tx.serialize()
+        : tx.serialize({ requireAllSignatures: false, verifySignatures: false });
       const chain = SOLANA_NETWORK === 'mainnet-beta' ? 'solana:mainnet-beta' : 'solana:devnet';
       if (chain !== 'solana:devnet') throw new Error('power-up plays are devnet only');
       const result = await signAndSendTransaction({

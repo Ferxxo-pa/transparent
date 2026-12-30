@@ -194,8 +194,8 @@ export function payToSkip(opts: {
   hotSeat: string;
   free?: boolean;
 }): { ok: true; raise: PotRaise; coins: Record<string, number> } | { ok: false; error: string } {
-  const cost = opts.free ? 0 : (opts.raise.bounty > 0 ? opts.raise.bounty : SKIP_COST);
-  if (cost > 0 && coinsOf(opts.coins, opts.hotSeat) < cost) return { ok: false, error: 'not enough tokens to skip' };
+  let cost = opts.free ? 0 : (opts.raise.bounty > 0 ? opts.raise.bounty : SKIP_COST);
+  if (cost > 0 && coinsOf(opts.coins, opts.hotSeat) < cost) cost = 0;
   const refunded = refundRaise(opts.raise, opts.coins);
   return {
     ok: true,
@@ -237,7 +237,9 @@ export function cardPlayable(opts: {
   kind: PowerupKind;
   phase: string;
   bounty: number;
+  roster?: number;
 }): boolean {
+  if ((opts.roster ?? 3) < 3) return false;
   if (opts.kind === 'double') return opts.phase === 'answering' && opts.bounty === OFFER_STEP;
   if (opts.kind === 'crack') return ['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(opts.phase);
   if (opts.kind === 'reverse') return opts.phase === 'answering';

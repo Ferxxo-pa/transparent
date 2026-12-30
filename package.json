@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test": "node --experimental-strip-types --test tests/room-refresh.test.ts tests/cards.test.ts tests/cors-spice.test.ts tests/questions-validate.test.ts tests/ntag424.test.ts tests/game-design.test.ts tests/week1.test.ts tests/powerup-auth.test.ts",
+    "test": "node --experimental-strip-types --test tests/room-refresh.test.ts tests/cards.test.ts tests/cors-spice.test.ts tests/questions-validate.test.ts tests/ntag424.test.ts tests/game-design.test.ts tests/week1.test.ts tests/powerup-auth.test.ts tests/core-escrow.test.ts",
     "test:e2e": "playwright test -c e2e/playwright.config.ts"
   },
   "dependencies": {
@@ -39,6 +39,9 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.9.1",
+    "@metaplex-foundation/mpl-core": "^1.2.0",
+    "@metaplex-foundation/umi": "^0.9.2",
+    "@metaplex-foundation/umi-bundle-defaults": "^0.9.2",
     "@playwright/test": "^1.66.1",
     "@types/qrcode": "^1.5.6",
     "@types/react": "^18.3.5",

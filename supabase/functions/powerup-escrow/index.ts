@@ -1,15 +1,14 @@
 // Devnet escrow for one power-up play.
-// When POWERUP_CHAIN_ENABLED=true, prepare returns an unsigned Metaplex Core
-// transfer of that asset into the escrow wallet. The player signs it.
-// Mainnet is refused. A memo is not an authorization.
+// prepare builds a Core transfer with the player as authority and fee payer.
+// accept verifies the confirmed deposit, then records the play once.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { createUmi } from 'npm:@metaplex-foundation/umi-bundle-defaults@0.9.2';
-import { createSignerFromKeypair, publicKey, signerIdentity, transactionBuilder } from 'npm:@metaplex-foundation/umi@0.9.2';
-import { fetchAsset, mplCore, transfer } from 'npm:@metaplex-foundation/mpl-core@1.2.0';
+import { createSignerFromKeypair, signerIdentity } from 'npm:@metaplex-foundation/umi@0.9.2';
 import { base58 } from 'npm:@metaplex-foundation/umi/serializers';
 import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
+import { buildCoreEscrowTransaction, CORE_PROGRAM, transactionMentions } from '../_shared/coreEscrow.ts';
 
 function payerBytes(secret: string): Uint8Array {
   const trimmed = secret.trim();
@@ -22,100 +21,105 @@ serve(async (req) => {
   const respond = (body: unknown, status = 200) => jsonResponse(body, status, cors);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return respond({ error: 'method not allowed' }, 405);
-
-  const network = Deno.env.get('SOLANA_NETWORK') ?? 'devnet';
-  if (network !== 'devnet') return respond({ error: 'escrow is devnet only' }, 400);
+  if ((Deno.env.get('SOLANA_NETWORK') ?? 'devnet') !== 'devnet') return respond({ error: 'escrow is devnet only' }, 400);
 
   const body = await req.json() as {
-    action?: 'prepare' | 'confirm' | 'play' | 'settle';
+    action?: 'prepare' | 'accept' | 'confirm';
     receiptId?: string;
     gameId?: string;
     cardId?: string;
     wallet?: string;
     round?: number;
+    kind?: string;
     txSig?: string;
+    transaction?: string;
   };
-  if (!body.receiptId || !body.gameId || !body.cardId) {
-    return respond({ error: 'receipt required' }, 400);
-  }
+  if (!body.receiptId || !body.gameId || !body.cardId || !body.wallet) return respond({ error: 'receipt required' }, 400);
 
-  const supabase = createClient(
-    Deno.env.get('SUPABASE_URL')!,
-    Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-  );
-
+  const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
   const payer = Deno.env.get('SOLANA_DEVNET_PAYER_SECRET') ?? '';
   const collection = Deno.env.get('POWERUP_COLLECTION') ?? '';
   const rpc = Deno.env.get('SOLANA_RPC') ?? 'https://api.devnet.solana.com';
 
+  const { data: card } = await supabase.from('powerup_cards').select('*').eq('id', body.cardId).maybeSingle();
+  if (!card || card.game_key) return respond({ error: 'card asset is not ready' }, 409);
+
   if (body.action === 'prepare') {
-    if (!chainOn) return respond({ ok: true, chainRequired: false, network: 'devnet' });
-    if (!payer || !collection || !body.wallet) return respond({ error: 'chain escrow is not configured' }, 503);
-    const { data: card } = await supabase.from('powerup_cards').select('mint_address, owner_wallet, game_key').eq('id', body.cardId).maybeSingle();
-    if (!card?.mint_address || card.game_key) return respond({ error: 'card asset is not ready' }, 409);
+    if (!chainOn) {
+      if (!payer) return respond({ error: 'escrow wallet is not configured' }, 503);
+      const keypairBytes = payerBytes(payer);
+      const umi = createUmi(rpc);
+      const escrow = umi.eddsa.createKeypairFromSecretKey(keypairBytes).publicKey;
+      const asset = String(card.mint_address || card.asset_id || card.id);
+      const bytes = await buildCoreEscrowTransaction({ rpc, asset: card.mint_address || asset, owner: body.wallet, escrow: String(escrow), collection: collection || null });
+      return respond({
+        ok: true,
+        chainRequired: true,
+        network: 'devnet',
+        asset: card.mint_address || asset,
+        owner: body.wallet,
+        escrow: String(escrow),
+        transaction: btoa(String.fromCharCode(...bytes)),
+      });
+    }
+    if (!payer || !card.mint_address) return respond({ error: 'card asset is not minted' }, 409);
     if (card.owner_wallet !== body.wallet) return respond({ error: 'this card is not in your hand' }, 403);
-    const umi = createUmi(rpc).use(mplCore());
-    const keypair = umi.eddsa.createKeypairFromSecretKey(payerBytes(payer));
-    umi.use(signerIdentity(createSignerFromKeypair(umi, keypair)));
-    const asset = await fetchAsset(umi, card.mint_address);
-    const escrow = publicKey(keypair.publicKey);
-    const builder = transfer(umi, {
-      asset,
-      newOwner: escrow,
-      collection: { publicKey: publicKey(collection) },
+    const keypair = createUmi(rpc).eddsa.createKeypairFromSecretKey(payerBytes(payer));
+    const bytes = await buildCoreEscrowTransaction({
+      rpc,
+      asset: card.mint_address,
+      owner: body.wallet,
+      escrow: String(keypair.publicKey),
+      collection: collection || null,
     });
-    const built = await transactionBuilder(builder.getInstructions()).setFeePayer(publicKey(body.wallet)).buildWithLatestBlockhash(umi);
-    const serialized = umi.transactions.serialize(built);
     return respond({
       ok: true,
       chainRequired: true,
       network: 'devnet',
       asset: card.mint_address,
-      escrow: keypair.publicKey,
-      transaction: Buffer.from(serialized).toString('base64'),
+      owner: body.wallet,
+      escrow: String(keypair.publicKey),
+      transaction: btoa(String.fromCharCode(...bytes)),
     });
   }
 
-  const { data: existing } = await supabase
-    .from('powerup_receipts')
-    .select('id, tx_sig')
-    .eq('id', body.receiptId)
-    .maybeSingle();
-  if (existing) return respond({ ok: true, receipt: existing.id, txSig: existing.tx_sig, replay: true });
+  if (body.action !== 'accept' && body.action !== 'confirm') return respond({ error: 'unknown action' }, 400);
+
+  const { data: prior } = await supabase.from('powerup_receipts').select('*').eq('id', body.receiptId).maybeSingle();
+  if (prior?.accepted) {
+    return respond({ ok: true, replay: true, receipt: prior.id, result: prior.result });
+  }
 
   if (chainOn) {
-    if (!body.txSig) return respond({ error: 'signed asset transfer required' }, 400);
-    const umi = createUmi(rpc).use(mplCore());
-    const status = await umi.rpc.getSignatureStatuses([body.txSig as never]);
-    const confirmed = status?.[0]?.confirmationStatus === 'confirmed' || status?.[0]?.confirmationStatus === 'finalized';
-    if (!confirmed) return respond({ error: 'transfer not confirmed' }, 409);
+    if (!body.txSig || !body.transaction) return respond({ error: 'signed asset transfer required' }, 400);
+    const umi = createUmi(rpc);
+    if (payer) umi.use(signerIdentity(createSignerFromKeypair(umi, umi.eddsa.createKeypairFromSecretKey(payerBytes(payer)))));
+    const signature = base58.serialize(body.txSig);
+    const statuses = await umi.rpc.getSignatureStatuses([signature]);
+    const status = statuses?.[0];
+    if (!status || status.err) return respond({ error: 'transfer failed' }, 409);
+    if (status.commitment !== 'confirmed' && status.commitment !== 'finalized') {
+      return respond({ error: 'transfer not confirmed' }, 409);
+    }
+    const raw = Uint8Array.from(atob(body.transaction), (c) => c.charCodeAt(0));
+    const escrow = payer ? String(createUmi(rpc).eddsa.createKeypairFromSecretKey(payerBytes(payer)).publicKey) : '';
+    if (!transactionMentions(raw, CORE_PROGRAM) || !transactionMentions(raw, String(card.mint_address)) || !transactionMentions(raw, body.wallet) || (escrow && !transactionMentions(raw, escrow))) {
+      return respond({ error: 'deposit does not match the card, owner, and escrow' }, 409);
+    }
+    const fetched = await umi.rpc.getTransaction(signature);
+    if (!fetched || fetched.meta?.err) return respond({ error: 'deposit transaction missing' }, 409);
   }
 
-  const { error } = await supabase.from('powerup_receipts').insert({
-    id: body.receiptId,
-    game_id: body.gameId,
-    card_id: body.cardId,
-    player_wallet: body.wallet ?? '',
-    round: body.round ?? 0,
-    tx_sig: body.txSig ?? null,
+  const { data: accepted, error } = await supabase.rpc('accept_play', {
+    p_receipt: body.receiptId,
+    p_game_id: body.gameId,
+    p_card_id: body.cardId,
+    p_wallet: body.wallet,
+    p_round: body.round ?? 0,
+    p_kind: body.kind ?? card.kind,
+    p_tx_sig: body.txSig ?? null,
   });
-  if (error && !/duplicate|unique/i.test(error.message)) {
-    return respond({ error: 'could not record play' }, 500);
-  }
-
-  await supabase.from('powerup_history').insert({
-    card_id: body.cardId,
-    game_id: body.gameId,
-    from_wallet: body.wallet ?? null,
-    event: 'escrow',
-    tx_sig: body.txSig ?? null,
-  });
-
-  return respond({
-    ok: true,
-    receipt: body.receiptId,
-    stubbed: !chainOn,
-    network: 'devnet',
-  });
+  if (error) return respond({ error: error.message }, 409);
+  return respond({ ok: true, receipt: body.receiptId, result: accepted });
 });

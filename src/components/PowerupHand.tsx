@@ -1,11 +1,9 @@
 import React, { useState } from 'react';
-import { Transaction } from '@solana/web3.js';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
-import { cardPlayable, reverseTarget, type PowerupCard, type PowerupKind } from '../lib/week1';
-import { supabase } from '../lib/supabase';
-import { POWERUP_CHAIN_ENABLED, SUPABASE_FUNCTIONS_URL } from '../lib/config';
-import { readAuthorization } from '../lib/powerupAuth';
+import { canPlayPowerup, cardPlayable, reverseTarget, type PowerupCard, type PowerupKind } from '../lib/week1';
+import { SUPABASE_FUNCTIONS_URL } from '../lib/config';
+import { assertEscrowTransfer } from '../lib/coreEscrow';
 
 const AURA: Record<PowerupKind, string> = {
   reverse: 'rgba(255, 92, 140, 0.55)',
@@ -26,10 +24,12 @@ export const PowerupHand: React.FC = () => {
   const [picked, setPicked] = useState<PowerupCard | null>(null);
   const wallet = publicKey?.toBase58() ?? '';
   if (!gameState || !wallet) return null;
+  const roster = gameState.powerupState?.roster?.length ?? gameState.players.length;
   const hand = ((gameState.powerupState?.hands?.[wallet] ?? []) as PowerupCard[]).filter((card) => cardPlayable({
     kind: card.kind,
     phase: gameState.gamePhase ?? '',
     bounty: gameState.potRaise?.bounty ?? 0,
+    roster,
   }));
   const targetId = reverseTarget({
     hotSeat: gameState.currentPlayerInHotSeat ?? '',
@@ -42,42 +42,45 @@ export const PowerupHand: React.FC = () => {
     const round = gameState.currentRound ?? 0;
     const receipt = `${gameState.gameId ?? 'local'}:${card.id}:${wallet}:${round}`;
     if (!playAndPass) return;
-    if (!cardPlayable({ kind: card.kind, phase: gameState.gamePhase ?? '', bounty: gameState.potRaise?.bounty ?? 0 })) return;
+    const plays = gameState.powerupState?.plays ?? [];
+    if (!canPlayPowerup({ plays, wallet, round })) return;
+    if (!cardPlayable({ kind: card.kind, phase: gameState.gamePhase ?? '', bounty: gameState.potRaise?.bounty ?? 0, roster })) return;
     if (card.kind === 'reverse' && !targetId) return;
-    if (gameState.gameId) {
-      const { data: prior } = await supabase.from('powerup_receipts').select('id').eq('id', receipt).maybeSingle();
-      if (prior) {
-        await playPowerup(card.kind);
-        return;
-      }
-    }
-    const prepared = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+    const preparedRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round }),
-    }).then((res) => res.json()).catch(() => null) as { chainRequired?: boolean; transaction?: string; asset?: string } | null;
-    let txSig: string | undefined;
-    if (POWERUP_CHAIN_ENABLED || prepared?.chainRequired) {
-      if (!prepared?.transaction || !prepared.asset) return;
-      const tx = readAuthorization(prepared.transaction, prepared.asset);
-      txSig = await playAndPass(tx, receipt);
-      const confirmed = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'confirm', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig }),
-      });
-      if (!confirmed.ok) return;
-    } else {
-      await playAndPass(new Transaction(), receipt);
-    }
-    await playPowerup(card.kind);
+      body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind }),
+    });
+    const prepared = await preparedRes.json().catch(() => null) as { transaction?: string; asset?: string; owner?: string; escrow?: string; error?: string } | null;
+    if (!preparedRes.ok || !prepared?.transaction || !prepared.asset || !prepared.escrow) return;
+    const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow });
+    const txSig = await playAndPass(tx, receipt);
+    const accepted = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'accept',
+        receiptId: receipt,
+        gameId: gameState.gameId,
+        cardId: card.id,
+        wallet,
+        round,
+        kind: card.kind,
+        txSig,
+        transaction: prepared.transaction,
+      }),
+    });
+    if (!accepted.ok) return;
+    await playPowerup(card.id);
   };
 
   return (
     <>
+      {hand.length > 0 && (
       <button type="button" className="btn btn-ghost" style={{ height: 48 }} onClick={() => setOpen(true)}>
         cards · {hand.length}
       </button>
+      )}
       {open && (
         <div className="card-sheet-scrim" onClick={() => { setOpen(false); setPicked(null); }}>
           <div className="card-sheet" onClick={(e) => e.stopPropagation()}>
@@ -126,4 +129,4 @@ export const PowerupHand: React.FC = () => {
       )}
     </>
   );
-};
+}

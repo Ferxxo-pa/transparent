@@ -150,7 +150,7 @@ interface GameContextType {
   offerAnswer: (amount: number) => Promise<void>;
   takeOffer: () => Promise<void>;
   declineOffer: () => Promise<void>;
-  playPowerup: (kind: 'reverse' | 'double' | 'crack') => Promise<void>;
+  playPowerup: (cardId: string) => Promise<void>;
   circulatePowerups: () => Promise<void>;
   requestCardJoin: (roomCode: string, name?: string) => Promise<boolean>;
   approveCardJoin: (wallet: string) => Promise<void>;
@@ -689,6 +689,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           potRaise: (game.pot_raise as GameState['potRaise']) ?? null,
           powerupState: (game.powerup_state as GameState['powerupState']) ?? null,
           joinRequests: game.join_requests ?? [],
+          matchId: game.match_id ?? null,
           skipMode: game.skip_mode === 'chill' ? 'chill' : 'degen',
         });
 
@@ -909,24 +910,21 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       for (const p of gameState.players) credits[p.id] = STARTER_PLAY_CREDITS;
       const hands: Record<string, PowerupCard[]> = {};
       for (const p of gameState.players) {
-        const { data } = await supabase.from('powerup_cards').select('*').eq('owner_wallet', p.id).eq('game_key', false);
+        const { data, error } = await supabase.from('powerup_cards').select('*').eq('owner_wallet', p.id).eq('game_key', false);
+        if (error) throw new Error('could not load card inventory');
         const owned = (data ?? []) as Array<Record<string, unknown>>;
-        if (owned.length) {
-          hands[p.id] = owned.map((row) => ({
-            id: String(row.id),
-            serial: String(row.serial),
-            kind: row.kind as PowerupCard['kind'],
-            ownerWallet: String(row.owner_wallet),
-            edition: String(row.edition ?? 'first'),
-            gamesPlayed: Number(row.games_played ?? 0),
-            tablesPlayed: Number(row.tables_played ?? 0),
-            uses: Number(row.uses ?? 0),
-            mintAddress: (row.mint_address as string | null) ?? null,
-            chainStatus: String(row.chain_status ?? 'pending'),
-          }));
-        } else {
-          hands[p.id] = starterCards(p.id, Math.floor(Math.random() * 800) + 100);
-        }
+        hands[p.id] = owned.map((row) => ({
+          id: String(row.id),
+          serial: String(row.serial),
+          kind: row.kind as PowerupCard['kind'],
+          ownerWallet: String(row.owner_wallet),
+          edition: String(row.edition ?? 'first'),
+          gamesPlayed: Number(row.games_played ?? 0),
+          tablesPlayed: Number(row.tables_played ?? 0),
+          uses: Number(row.uses ?? 0),
+          mintAddress: (row.mint_address as string | null) ?? null,
+          chainStatus: String(row.chain_status ?? 'pending'),
+        }));
       }
       const powerupState = { hands, plays: [] as PowerupPlay[], circulated: false, roster: gameState.players.map((p) => p.id), archive: {}, draws: [] };
       const potRaise = emptyRaise();
@@ -1090,26 +1088,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           powerup_state: powerupState as unknown as Record<string, unknown>,
           pot_raise: potRaise as unknown as Record<string, unknown>,
         });
-        for (const cards of Object.values(hands)) {
-          for (const card of cards) {
-            const { data: existing } = await supabase.from('powerup_cards').select('id').eq('id', card.id).maybeSingle();
-            if (!existing) {
-              await supabase.from('powerup_cards').insert({
-                id: card.id,
-                serial: card.serial,
-                kind: card.kind,
-                owner_wallet: card.ownerWallet,
-                first_finder: card.ownerWallet,
-                edition: card.edition,
-                games_played: card.gamesPlayed,
-                tables_played: card.tablesPlayed,
-                uses: card.uses,
-                game_key: false,
-                chain_status: 'pending',
-              });
-            }
-          }
-        }
+        const { data: room } = await supabase.from('games').select('match_id').eq('id', gid).maybeSingle();
+        const matchId = gameState.matchId ?? room?.match_id ?? crypto.randomUUID();
+        await supabase.from('games').update({ host_seen_at: new Date().toISOString(), match_id: matchId, room_id: gid }).eq('id', gid);
+        setGameState((prev) => prev ? { ...prev, matchId } : null);
       }
       setGameState((prev) => prev ? { ...prev, playerCredits: credits, powerupState, potRaise } : null);
     } catch (err) {
@@ -1148,6 +1130,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         await insertVote({
           game_id: gid,
+          match_id: gameState.matchId ?? null,
           round,
           voter_wallet: myWalletId,
           vote,
@@ -1807,18 +1790,26 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
 
     if ((gameState.buyInAmount ?? 0) <= 0) {
-      const paid = payToSkip({
-        raise: (gameState.potRaise as PotRaise | null) ?? emptyRaise(),
-        coins: gameState.playerCredits ?? freshCoins(gameState.players.map((p) => p.id)),
-        hotSeat: hotSeatWallet,
-        free: gameState.skipMode === 'chill',
-      });
-      if (!paid.ok) {
-        setError(paid.error);
-        return;
+      if (gid) {
+        const { data, error } = await supabase.rpc('pass_question', { p_game_id: gid, p_wallet: hotSeatWallet });
+        if (error) { setError(error.message); return; }
+        const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise } | null;
+        if (row?.player_credits && row.pot_raise) {
+          setGameState((prev) => prev ? { ...prev, playerCredits: row.player_credits!, potRaise: row.pot_raise! } : null);
+        }
+      } else {
+        const paid = payToSkip({
+          raise: (gameState.potRaise as PotRaise | null) ?? emptyRaise(),
+          coins: gameState.playerCredits ?? freshCoins(gameState.players.map((p) => p.id)),
+          hotSeat: hotSeatWallet,
+          free: gameState.skipMode === 'chill',
+        });
+        if (!paid.ok) {
+          setError(paid.error);
+          return;
+        }
+        setGameState((prev) => prev ? { ...prev, playerCredits: paid.coins, potRaise: paid.raise } : null);
       }
-      if (gid) await updateGameStatus(gid, { player_credits: paid.coins, pot_raise: paid.raise as unknown as Record<string, unknown> });
-      setGameState((prev) => prev ? { ...prev, playerCredits: paid.coins, potRaise: paid.raise } : null);
     }
 
     // A pass never counts as a lie and does not change points or round stats.
@@ -2009,7 +2000,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (!stillThisRoom()) return;
       const game = gameRes.data;
       if (!gameRes.error && game && walletRef.current?.publicKey?.toBase58() === game.host_wallet) {
-        void supabase.from('games').update({ host_seen_at: new Date().toISOString() }).eq('id', gameId);
+        await supabase.from('games').update({ host_seen_at: new Date().toISOString() }).eq('id', gameId);
       }
       if (gameRes.error || !game) {
         setRefreshError('Your saved game may be out of date. We could not refresh it.');
@@ -2025,7 +2016,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         allVotes = (data ?? []) as VoteRow[];
         votesRes = allVotes.filter(v => v.round === currentRound);
       } else {
-        votesRes = await getVotesForRound(gameId, currentRound);
+        votesRes = await getVotesForRound(gameId, currentRound, (game as { match_id?: string }).match_id);
       }
 
       const [questions, questionVotes] = await Promise.all([
@@ -2637,6 +2628,13 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const takeOffer = useCallback(async () => {
     const state = gameStateRef.current;
     if (!state?.currentPlayerInHotSeat) return;
+    if (state.gameId) {
+      const { data, error } = await supabase.rpc('collect_offer', { p_game_id: state.gameId, p_wallet: state.currentPlayerInHotSeat });
+      if (error) { setError(error.message); return; }
+      const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise; game_phase?: string } | null;
+      if (row) setGameState((prev) => prev ? { ...prev, playerCredits: row.player_credits ?? prev.playerCredits, potRaise: row.pot_raise ?? prev.potRaise, gamePhase: 'cross-exam' } : null);
+      return;
+    }
     const next = takeBounty({
       raise: (state.potRaise as PotRaise | null) ?? emptyRaise(),
       coins: state.playerCredits ?? {},
@@ -2656,19 +2654,23 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     await persistCoins(next.coins, next.raise);
   }, []);
 
-  const playPowerup = useCallback(async (kind: 'reverse' | 'double' | 'crack') => {
+  const playPowerup = useCallback(async (cardId: string) => {
     const state = gameStateRef.current;
     const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
     if (!state || !wallet) return;
     const round = state.currentRound ?? 0;
     const plays = (state.powerupState?.plays ?? []) as PowerupPlay[];
+    if (plays.some((play) => play.cardId === cardId && play.playerWallet === wallet && play.round === round)) {
+      return;
+    }
     if (!canPlayPowerup({ plays, wallet, round })) {
       setError('one power-up a round, two a game');
       return;
     }
     const hand = (state.powerupState?.hands?.[wallet] ?? []) as PowerupCard[];
-    const card = hand.find((c) => c.kind === kind);
+    const card = hand.find((c) => c.id === cardId);
     if (!card) { setError('you do not have that card'); return; }
+    const kind = card.kind;
     let coins = state.playerCredits ?? {};
     let raise = (state.potRaise as PotRaise | null) ?? emptyRaise();
     if (kind === 'double') {
@@ -2702,8 +2704,6 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const powerups = { hands, plays: nextPlays, circulated: false };
     const receipt = state.gameId ? `${state.gameId}:${card.id}:${wallet}:${round}` : `${card.id}:${round}`;
     if (state.gameId) {
-      const { data: prior } = await supabase.from('powerup_receipts').select('id').eq('id', receipt).maybeSingle();
-      if (prior) return;
       const roster = state.powerupState?.roster ?? state.players.map((p) => p.id);
       if (!roster.includes(wallet)) {
         setError('only the starting table can play a card');
@@ -2718,27 +2718,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setError('this card is not in your hand');
         return;
       }
-      await supabase.from('powerup_receipts').insert({
-        id: receipt,
-        game_id: state.gameId,
-        card_id: card.id,
-        player_wallet: wallet,
-        round,
-      });
-      await supabase.from('powerup_plays').insert({
-        game_id: state.gameId,
-        card_id: card.id,
-        player_wallet: wallet,
-        round,
-        kind,
-      });
-      await supabase.from('powerup_history').insert({
-        card_id: card.id,
-        game_id: state.gameId,
-        from_wallet: wallet,
-        event: 'play',
-      });
     }
+    void receipt;
     const archive = { ...(state.powerupState?.archive ?? {}) };
     archive[wallet] = [...(archive[wallet] ?? []), card];
     await persistCoins(coins, raise, { ...powerups, archive, roster: state.powerupState?.roster });
@@ -2749,7 +2730,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!state?.powerupState || state.powerupState.circulated) return;
     const table = state.powerupState.roster?.length ? state.powerupState.roster : state.players.map((p) => p.id);
     if (table.length < 3) return;
-    if (state.gameId && SUPABASE_FUNCTIONS_URL) {
+    if (state.gameId) {
+      if (!SUPABASE_FUNCTIONS_URL) return;
       const settled = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-settle`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -2777,6 +2759,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setGameState((prev) => prev ? { ...prev, powerupState: powerups as GameState['powerupState'] } : null);
         return;
       }
+      return;
     }
     const hands = { ...(state.powerupState.hands ?? {}) };
     const draws = [...(state.powerupState.draws ?? [])];
@@ -2837,9 +2820,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!game.card_uid) return joinGame(roomCode, name);
     const seated = (await getPlayersForGame(game.id)).some((p) => p.wallet_address === wallet);
     if (seated) return joinGame(roomCode, name);
-    const requests = [...(game.join_requests ?? [])];
-    if (!requests.some((r) => r.wallet === wallet)) requests.push({ wallet, name: name?.trim() || 'player' });
-    await updateGameStatus(game.id, { join_requests: requests });
+    await supabase.from('card_join_requests').upsert({ game_id: game.id, wallet, name: name?.trim() || 'player' });
     return true;
   }, [joinGame]);
 
@@ -2872,6 +2853,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const state = gameStateRef.current;
     if (!state?.gameId) return;
     await supabase.from('players').update({ is_ready: false }).eq('game_id', state.gameId);
+    const matchId = crypto.randomUUID();
     await updateGameStatus(state.gameId, {
       status: 'waiting',
       current_round: 0,
@@ -2881,6 +2863,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       pot_raise: emptyRaise() as unknown as Record<string, unknown>,
       player_credits: {},
       current_hot_seat_player: null,
+      match_id: matchId,
+      room_id: state.gameId,
     });
     const players = await getPlayersForGame(state.gameId);
     setGameState((prev) => prev ? {
@@ -2894,6 +2878,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       potRaise: emptyRaise(),
       playerCredits: {},
       currentPlayerInHotSeat: null,
+      matchId,
       players: playerRowsToPlayers(players, prev.hostWallet ?? ''),
     } : null);
   }, []);

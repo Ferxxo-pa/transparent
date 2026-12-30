@@ -13,6 +13,8 @@ import {
 } from '../supabase/functions/_shared/ntag424.ts';
 import { decideNtagTap, MAX_CARDS_PER_USER, STARTER_CREDITS } from '../supabase/functions/_shared/cards.ts';
 import { applyLiarScore, applyStorytellerScore, canCastLiarVote, canIssuePlayerSession, pickLiarWallet } from '../src/lib/gameDesign.ts';
+import { Keypair } from '@solana/web3.js';
+import { buildCoreEscrowTransaction } from '../tests/coreEscrowBuild.ts';
 
 const PORT = Number(process.env.E2E_BACKEND_PORT || 54321);
 const META_KEY = new Uint8Array(16);
@@ -39,8 +41,36 @@ const db = {
   powerup_receipts: [] as Row[],
   powerup_history: [] as Row[],
   powerup_draws: [] as Row[],
+  card_join_requests: [] as Row[],
+  name_consent: [] as Row[],
   card_claim_rate: new Map<string, number>(),
 };
+
+function provisionHands(game: Row) {
+  const players = db.players.filter((p) => p.game_id === game.id);
+  for (const player of players) {
+    const wallet = String(player.wallet_address);
+    if (db.powerup_cards.some((card) => card.owner_wallet === wallet && !card.game_key)) continue;
+    for (const kind of ['reverse', 'double', 'crack']) {
+      const asset = Keypair.generate().publicKey.toBase58();
+      const escrow = Keypair.generate().publicKey.toBase58();
+      db.powerup_cards.push({
+        id: `${wallet.slice(0, 8)}-${kind}-${String(game.match_id ?? game.id).slice(0, 6)}`,
+        asset_id: asset,
+        serial: String(1000 + db.powerup_cards.length).padStart(4, '0'),
+        kind,
+        owner_wallet: wallet,
+        mint_address: asset,
+        escrow_wallet: escrow,
+        games_played: 0,
+        tables_played: 0,
+        uses: 0,
+        game_key: false,
+        edition: 'e2e',
+      });
+    }
+  }
+}
 
 function cors(res: http.ServerResponse) {
   res.setHeader('Access-Control-Allow-Origin', '*');
@@ -151,24 +181,69 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   if (name === 'offer_pot') {
     const game = db.games.find((g) => g.id === body.p_game_id);
     if (!game) return json(res, 404, { message: 'game missing' });
+    if (game.game_phase !== 'answering' || game.skip_mode === 'chill') return json(res, 400, { message: 'offers are closed' });
     const wallet = String(body.p_wallet ?? '');
+    if (wallet === game.current_hot_seat_player) return json(res, 400, { message: 'the hot seat cannot offer' });
     const amount = Number(body.p_amount ?? 0);
     if (amount !== 20) return json(res, 400, { message: 'each offer is 20' });
-    const raise = (game.pot_raise ?? { bounty: 0, raises: 0, escrow: {}, status: 'open' }) as { bounty: number; raises: number; escrow: Record<string, number>; status: string; skipCost?: number };
+    const raise = (game.pot_raise ?? { bounty: 0, raises: 0, escrow: {}, status: 'open' }) as { bounty: number; raises: number; escrow: Record<string, number>; status: string };
+    if ((raise.status ?? 'open') !== 'open') return json(res, 400, { message: 'pot is closed' });
     const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
     if ((raise.raises ?? 0) >= 3 || (raise.bounty ?? 0) + 20 > 60) return json(res, 400, { message: 'pot is closed' });
     if ((credits[wallet] ?? 100) < 20) return json(res, 400, { message: 'not enough tokens' });
     credits[wallet] = (credits[wallet] ?? 100) - 20;
     const next = {
       ...raise,
+      status: 'open',
       bounty: (raise.bounty ?? 0) + 20,
       raises: (raise.raises ?? 0) + 1,
-      skipCost: (raise.bounty ?? 0) + 20,
       escrow: { ...(raise.escrow ?? {}), [wallet]: (raise.escrow?.[wallet] ?? 0) + 20 },
     };
     game.player_credits = credits;
     game.pot_raise = next;
     return json(res, 200, { player_credits: credits, pot_raise: next });
+  }
+  if (name === 'collect_offer') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game || game.current_hot_seat_player !== body.p_wallet) return json(res, 400, { message: 'only the hot seat can collect' });
+    const raise = (game.pot_raise ?? { bounty: 0, status: 'open' }) as { bounty: number; status: string };
+    if ((raise.status ?? 'open') !== 'open') return json(res, 400, { message: 'pot is closed' });
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    const wallet = String(body.p_wallet);
+    credits[wallet] = (credits[wallet] ?? 100) + Number(raise.bounty ?? 0);
+    game.player_credits = credits;
+    game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
+    game.game_phase = 'cross-exam';
+    return json(res, 200, { player_credits: credits, pot_raise: game.pot_raise, game_phase: 'cross-exam' });
+  }
+  if (name === 'pass_question') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game || game.current_hot_seat_player !== body.p_wallet) return json(res, 400, { message: 'only the hot seat can pass' });
+    const raise = (game.pot_raise ?? { bounty: 0, escrow: {} }) as { bounty: number; escrow: Record<string, number> };
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    for (const [wallet, amount] of Object.entries(raise.escrow ?? {})) credits[wallet] = (credits[wallet] ?? 100) + Number(amount);
+    const wallet = String(body.p_wallet);
+    let cost = game.skip_mode === 'chill' ? 0 : (raise.bounty > 0 ? raise.bounty : 10);
+    if ((credits[wallet] ?? 100) < cost) cost = 0;
+    credits[wallet] = (credits[wallet] ?? 100) - cost;
+    game.player_credits = credits;
+    game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
+    return json(res, 200, { player_credits: credits, pot_raise: game.pot_raise, cost });
+  }
+  if (name === 'accept_play') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    const prior = db.powerup_receipts.find((r) => r.id === body.p_receipt);
+    if (prior?.result) return json(res, 200, prior.result);
+    const state = (game.powerup_state ?? { hands: {}, plays: [] }) as { hands: Record<string, Row[]>; plays: Row[] };
+    const wallet = String(body.p_wallet);
+    state.hands[wallet] = (state.hands[wallet] ?? []).filter((card) => card.id !== body.p_card_id);
+    state.plays = [...(state.plays ?? []), { cardId: body.p_card_id, playerWallet: wallet, round: body.p_round, kind: body.p_kind }];
+    game.powerup_state = state;
+    const result = { powerup_state: state, card_id: body.p_card_id };
+    db.powerup_receipts.push({ id: body.p_receipt, result, accepted: true });
+    db.powerup_plays.push({ game_id: game.id, match_id: game.match_id, card_id: body.p_card_id, player_wallet: wallet, round: body.p_round, kind: body.p_kind });
+    return json(res, 200, result);
   }
   if (name === 'increment_card_claim_rate') {
     const key = `${body.p_bucket_key}:${body.p_minute_bucket}`;
@@ -448,8 +523,23 @@ const tapReservations = new Map<string, { picc?: string; cmac?: string; dev?: bo
 async function handleCardRoom(req: http.IncomingMessage, res: http.ServerResponse) {
   const body = await readBody(req) as Row;
   if (body.action === 'reserve') {
+    seedCard();
+    const card = db.cards[0]!;
+    if (!body.dev) {
+      const verified = verifySun({
+        piccHex: String(body.picc ?? ''),
+        cmacHex: String(body.cmac ?? ''),
+        metaKey: META_KEY,
+        fileReadKeyForUid: () => diversifyKey(MASTER_1, hexToBytes('04DE5F1EACC040')!, 1),
+      });
+      if (!verified.ok) return json(res, 400, { error: 'this tap could not be verified' });
+      if (verified.counter <= Number(card.last_counter ?? 0)) return json(res, 409, { error: 'Tap your card again to get a fresh link' });
+      card.last_counter = verified.counter;
+    } else {
+      card.last_counter = Number(card.last_counter ?? 0) + 1;
+    }
     const id = randomUUID();
-    tapReservations.set(id, { picc: String(body.picc ?? ''), cmac: String(body.cmac ?? ''), dev: Boolean(body.dev), expires: Date.now() + 600_000 });
+    tapReservations.set(id, { picc: String(body.picc ?? ''), cmac: String(body.cmac ?? ''), dev: Boolean(body.dev), expires: Date.now() + 600_000, counter: Number(card.last_counter) });
     return json(res, 200, { ok: true, reservation: id });
   }
   if (body.action === 'approve') {
@@ -462,8 +552,10 @@ async function handleCardRoom(req: http.IncomingMessage, res: http.ServerRespons
     if (held && held.expires > Date.now()) {
       body.picc = body.picc ?? held.picc;
       body.cmac = body.cmac ?? held.cmac;
-      body.dev = body.dev || held.dev;
+      body.dev = true;
       body.savedAt = Date.now();
+      body.reservedCounter = held.counter;
+      body.skipBump = true;
     }
   }
   const wallet = String(body.wallet ?? '');
@@ -474,7 +566,9 @@ async function handleCardRoom(req: http.IncomingMessage, res: http.ServerRespons
   }
   seedCard();
   const card = db.cards[0]!;
-  if (body.dev) {
+  if (body.skipBump) {
+    // The reservation already advanced the SUN counter.
+  } else if (body.dev) {
     card.last_counter = Number(card.last_counter ?? 0) + 1;
   } else {
     const uid = hexToBytes('04DE5F1EACC040')!;
@@ -615,16 +709,25 @@ const server = http.createServer(async (req, res) => {
       const draws = [...((state.draws as Row[]) ?? [])];
       const hands = { ...((state.hands as Record<string, Row[]>) ?? {}) };
       for (const play of (state.plays as Row[]) ?? []) {
-        if (draws.some((d) => d.cardId === play.cardId)) continue;
-        const seed = `${game.id}:${play.cardId}`;
+        const prior = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
+        if (prior?.transfer_status === 'transferred') continue;
+        const seed = String(prior?.seed ?? `${game.match_id}:${play.cardId}`);
         const pool = roster.filter((id) => id !== play.playerWallet);
-        const to = pool[Math.abs(seed.length) % pool.length] ?? pool[0];
+        const ownerIndex = Math.max(0, roster.indexOf(String(play.playerWallet)));
+        const cycled = roster[(ownerIndex + 1) % roster.length];
+        const to = String(prior?.recipient ?? (cycled && cycled !== play.playerWallet ? cycled : pool[0]));
+        if (!prior) db.powerup_draws.push({ game_id: game.id, match_id: game.match_id, card_id: play.cardId, seed, recipient: to, transfer_status: 'drawn', counts_applied: false });
         const card = db.powerup_cards.find((c) => c.id === play.cardId);
-        if (card && to) {
+        const logged = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
+        if (card && to && !logged?.counts_applied) {
           card.owner_wallet = to;
           card.uses = Number(card.uses ?? 0) + 1;
           card.games_played = Number(card.games_played ?? 0) + 1;
           card.tables_played = Number(card.tables_played ?? 0) + 1;
+          if (logged) {
+            logged.transfer_status = 'transferred';
+            logged.counts_applied = true;
+          }
         }
         draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
         if (to) {
@@ -651,11 +754,35 @@ const server = http.createServer(async (req, res) => {
     const body = await readBody(req) as Row;
     const id = String(body.receiptId ?? '');
     const prior = db.powerup_receipts.find((r) => r.id === id);
-    if (prior) return json(res, 200, { ok: true, receipt: id, replay: true });
+    if (body.action === 'accept' && prior?.result) return json(res, 200, { ok: true, replay: true, result: prior.result });
+    const card = db.powerup_cards.find((c) => c.id === body.cardId);
+    const owner = String(body.wallet ?? '');
+    const asset = String(card?.mint_address ?? '');
+    const escrow = String(card?.escrow_wallet ?? '');
     if (body.action === 'prepare') {
-      return json(res, 200, { ok: true, chainRequired: false, receipt: id, network: 'devnet' });
+      if (!card || !asset || !escrow) return json(res, 409, { error: 'card asset is not ready' });
+      const bytes = await buildCoreEscrowTransaction({ rpc: 'https://api.devnet.solana.com', asset, owner, escrow });
+      return json(res, 200, {
+        ok: true,
+        chainRequired: true,
+        asset,
+        owner,
+        escrow,
+        transaction: Buffer.from(bytes).toString('base64'),
+      });
     }
-    return json(res, 200, { ok: true, receipt: id, network: 'devnet' });
+    if (body.action === 'accept') {
+      const game = db.games.find((g) => g.id === body.gameId);
+      if (!game) return json(res, 404, { error: 'missing game' });
+      const state = (game.powerup_state ?? { hands: {}, plays: [] }) as { hands: Record<string, Row[]>; plays: Row[] };
+      state.hands[owner] = (state.hands[owner] ?? []).filter((row) => row.id !== body.cardId);
+      state.plays = [...(state.plays ?? []), { cardId: body.cardId, playerWallet: owner, round: body.round, kind: body.kind ?? card?.kind }];
+      game.powerup_state = state;
+      const result = { powerup_state: state, card_id: body.cardId };
+      db.powerup_receipts.push({ id, result, accepted: true });
+      return json(res, 200, { ok: true, result });
+    }
+    return json(res, 200, { ok: true, receipt: id });
   }
   if (url.pathname.startsWith('/functions/v1/credits-balance') && req.method === 'POST') {
     const token = String(req.headers['x-privy-token'] ?? '');
@@ -683,6 +810,13 @@ const server = http.createServer(async (req, res) => {
   const wantObject = String(req.headers.accept ?? '').includes('vnd.pgrst.object');
 
   if (req.method === 'GET') {
+    if (tableMatch[1] === 'powerup_cards') {
+      const owner = filters.owner_wallet;
+      if (owner && !table.some((card) => card.owner_wallet === owner)) {
+        const game = db.games.find((g) => db.players.some((p) => p.game_id === g.id && p.wallet_address === owner));
+        if (game) provisionHands(game);
+      }
+    }
     const rows = applyOrder(table.filter((row) => matches(row, filters)), url);
     if (wantObject) {
       if (!rows[0]) return json(res, 406, { code: 'PGRST116', message: 'not found' });
@@ -701,6 +835,7 @@ const server = http.createServer(async (req, res) => {
         votes: row.votes ?? 0,
         current_round: row.current_round ?? 0,
         status: row.status ?? (tableMatch[1] === 'games' ? 'waiting' : undefined),
+        match_id: tableMatch[1] === 'games' ? (row.match_id ?? randomUUID()) : row.match_id,
         ...row,
       };
       if (tableMatch[1] === 'votes') {
@@ -729,6 +864,7 @@ const server = http.createServer(async (req, res) => {
     for (const row of table) {
       if (!matches(row, filters)) continue;
       Object.assign(row, body);
+      if (tableMatch[1] === 'games' && body.status === 'playing') provisionHands(row);
       updated.push(row);
     }
     if (wantObject) return json(res, 200, updated[0] ?? null);

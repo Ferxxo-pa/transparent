@@ -14,13 +14,20 @@ export interface AfterpartyRecap {
 
 export function buildAfterparty(game: GameState, consented: string[], now = new Date()): AfterpartyRecap {
   const scores = game.scores ?? {};
-  const ranked = [...game.players].sort((a, b) => (scores[b.id]?.points ?? 0) - (scores[a.id]?.points ?? 0));
-  const top = ranked[0];
-  const topPoints = top ? (scores[top.id]?.points ?? 0) : 0;
-  const tied = ranked.filter((p) => (scores[p.id]?.points ?? 0) === topPoints).length > 1;
-  const winnerName = !top || topPoints <= 0 || tied
-    ? (tied && topPoints > 0 ? "it's a tie" : 'no winner')
-    : (consented.includes(top.id) ? (top.name || 'a player').toLowerCase() : 'a player');
+  const honesty = (id: string) => {
+    const s = scores[id];
+    const total = (s?.transparent ?? 0) + (s?.fake ?? 0);
+    return total ? (s?.transparent ?? 0) / total : 0;
+  };
+  const ordered = [...game.players].sort((a, b) => ((scores[b.id]?.points ?? 0) - (scores[a.id]?.points ?? 0)) || (honesty(b.id) - honesty(a.id)));
+  const lead = ordered[0];
+  const leadPoints = lead ? (scores[lead.id]?.points ?? 0) : 0;
+  const tiedLead = ordered.filter((p) => (scores[p.id]?.points ?? 0) === leadPoints && honesty(p.id) === honesty(lead?.id ?? '')).length > 1;
+  const winnerName = !lead || leadPoints <= 0
+    ? 'no winner'
+    : tiedLead
+      ? "it's a tie"
+      : (consented.includes(lead.id) ? (lead.name || 'a player').toLowerCase() : 'a player');
   const plays = game.powerupState?.plays ?? [];
   const draws = game.powerupState?.draws ?? [];
   return {
@@ -29,12 +36,18 @@ export function buildAfterparty(game: GameState, consented: string[], now = new 
     players: game.players.length,
     rounds: resolvedRoundCount(game.numQuestions, game.players.length),
     reversals: plays.filter((p) => p.kind === 'reverse').length,
-    biggestPot: game.powerupState?.biggestPot ?? 0,
-    bluffs: Object.values(scores).reduce((sum, s) => sum + (s.fake ?? 0), 0),
+    biggestPot: Math.max(game.powerupState?.biggestPot ?? 0, game.potRaise?.bounty ?? 0),
+    bluffs: Object.values(scores).reduce((sum, s) => sum + (s.fakeRounds ?? 0), 0),
     cardsPassed: draws.length,
   };
 }
 
+export function afterpartyHeadline(recap: AfterpartyRecap): string {
+  if (recap.winner === 'no winner') return 'no winner';
+  if (recap.winner === "it's a tie") return "it's a tie";
+  return `${recap.winner} wins.`;
+}
+
 export function afterpartyLine(recap: AfterpartyRecap): string {
-  return `${recap.winner} wins. ${recap.night} · ${recap.players} players · ${recap.rounds} rounds · ${recap.reversals} reversals · Biggest pot ${recap.biggestPot} · Successful bluffs ${recap.bluffs} · Cards passed ${recap.cardsPassed}`;
+  return `${afterpartyHeadline(recap)} ${recap.night} · ${recap.players} players · ${recap.rounds} rounds · ${recap.reversals} reversals · Biggest pot ${recap.biggestPot} · Successful bluffs ${recap.bluffs} · Cards passed ${recap.cardsPassed}`;
 }

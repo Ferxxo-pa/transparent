@@ -120,6 +120,7 @@ export interface GameState {
   winner: string | null;
   /** Supabase game UUID — set when using real backend */
   gameId?: string;
+  matchId?: string | null;
   /** Host wallet address */
   hostWallet?: string;
   /** Question mode for this game */
