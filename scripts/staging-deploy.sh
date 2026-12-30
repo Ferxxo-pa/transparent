@@ -16,6 +16,10 @@ if ! command -v supabase >/dev/null; then
   echo "supabase CLI is required"
   exit 2
 fi
+if ! command -v curl >/dev/null; then
+  echo "curl is required"
+  exit 2
+fi
 CHAIN="${POWERUP_CHAIN_ENABLED:-false}"
 if [[ "$CHAIN" != "true" && "$CHAIN" != "false" ]]; then
   echo "POWERUP_CHAIN_ENABLED must be true or false"
@@ -36,6 +40,7 @@ need_local SOLANA_RPC
 need_local NTAG424_SDM_META_KEY
 need_local NTAG424_MASTER_KEY_1
 need_local ALLOWED_ORIGINS
+need_local SUPABASE_ANON_KEY
 
 if [[ -n "${POWERUP_LOCAL_FIXTURE:-}" ]]; then
   echo "POWERUP_LOCAL_FIXTURE must be unset on staging"
@@ -138,8 +143,8 @@ verify_remote_secrets() {
   fi
 }
 
-supabase link --project-ref "$SUPABASE_PROJECT_REF"
-supabase db push --linked --include-all
+supabase link --project-ref "$SUPABASE_PROJECT_REF" --yes
+supabase db push --remote="$SUPABASE_PROJECT_REF" --include-all --yes
 
 secret_args=(
   "SOLANA_NETWORK=devnet"
@@ -158,20 +163,25 @@ if [[ "$CHAIN" == "true" ]]; then
     "SOLANA_SPONSOR_PUBKEY=${SOLANA_SPONSOR_PUBKEY}"
   )
 fi
-supabase secrets set --project-ref "$SUPABASE_PROJECT_REF" "${secret_args[@]}"
-supabase secrets unset --project-ref "$SUPABASE_PROJECT_REF" POWERUP_LOCAL_FIXTURE || true
+supabase secrets set --project-ref "$SUPABASE_PROJECT_REF" --yes "${secret_args[@]}"
+supabase secrets unset --project-ref "$SUPABASE_PROJECT_REF" --yes POWERUP_LOCAL_FIXTURE || true
 if [[ "$CHAIN" == "false" ]]; then
-  supabase secrets unset --project-ref "$SUPABASE_PROJECT_REF" SOLANA_DEVNET_PAYER_SECRET || true
+  supabase secrets unset --project-ref "$SUPABASE_PROJECT_REF" --yes SOLANA_DEVNET_PAYER_SECRET || true
 fi
 
 # Every config check runs before any function deploy.
 verify_remote_secrets
 
 for fn in advance-phase settle-game card-room claim-card powerup-escrow powerup-settle powerup-chain credits-balance generate-questions runtime-config; do
-  supabase functions deploy "$fn" --project-ref "$SUPABASE_PROJECT_REF"
+  supabase functions deploy "$fn" --project-ref "$SUPABASE_PROJECT_REF" --yes
 done
 
-health="$(supabase functions invoke runtime-config --project-ref "$SUPABASE_PROJECT_REF")"
+# CLI 3.8.0 has no `functions invoke`. Probe the deployed config function over HTTP.
+RUNTIME_CONFIG_URL="${STAGING_RUNTIME_CONFIG_URL:-https://${SUPABASE_PROJECT_REF}.supabase.co/functions/v1/runtime-config}"
+health="$(curl -fsS "$RUNTIME_CONFIG_URL" \
+  -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+  -H "apikey: ${SUPABASE_ANON_KEY}" \
+  -H "Accept: application/json")"
 echo "$health" | grep -q '"network":"devnet"\|"network": "devnet"' || { echo "runtime config did not report devnet"; exit 1; }
 if [[ "$CHAIN" == "true" ]]; then
   echo "$health" | grep -q '"chainEnabled":true\|"chainEnabled": true' || { echo "runtime config did not enable transfers"; exit 1; }

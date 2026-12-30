@@ -23,7 +23,8 @@ case "$cmd" in
       set)
         while [[ $# -gt 0 ]]; do
           case "$1" in
-            --project-ref) shift 2 ;;
+            --project-ref|--remote) shift 2 ;;
+            --remote=*|--yes) shift ;;
             *=*)
               name="${1%%=*}"
               value="${1#*=}"
@@ -37,7 +38,8 @@ case "$cmd" in
       unset)
         while [[ $# -gt 0 ]]; do
           case "$1" in
-            --project-ref) shift 2 ;;
+            --project-ref|--remote) shift 2 ;;
+            --remote=*|--yes) shift ;;
             *)
               if [[ "${STAGING_SIM_UNSET_NOOP:-}" == "1" ]]; then
                 :
@@ -77,28 +79,8 @@ case "$cmd" in
         echo "deployed ${1:-}" >> "$LOG"
         ;;
       invoke)
-        python3 - <<'PY'
-import json, os
-store = os.environ["STAGING_SIM_STORE"]
-def read(name):
-    path = os.path.join(store, name)
-    if not os.path.exists(path):
-        return ""
-    return open(path, encoding="utf-8").read()
-print(json.dumps({
-    "ok": True,
-    "network": read("SOLANA_NETWORK"),
-    "chainEnabled": read("POWERUP_CHAIN_ENABLED") == "true",
-    "fixtureEnabled": read("POWERUP_LOCAL_FIXTURE") == "true",
-    "payerConfigured": bool(read("SOLANA_DEVNET_PAYER_SECRET")),
-    "collectionConfigured": bool(read("POWERUP_COLLECTION")),
-    "sponsorConfigured": bool(read("SOLANA_SPONSOR_PUBKEY")),
-    "privyConfigured": bool(read("PRIVY_APP_ID") and read("PRIVY_APP_SECRET")),
-    "rpcConfigured": bool(read("SOLANA_RPC")),
-    "ntagConfigured": bool(read("NTAG424_SDM_META_KEY") and read("NTAG424_MASTER_KEY_1")),
-    "originsConfigured": bool(read("ALLOWED_ORIGINS")),
-}))
-PY
+        echo 'Unknown subcommand "invoke" for "supabase functions"' >&2
+        exit 1
         ;;
       *)
         echo "unknown functions action" >&2

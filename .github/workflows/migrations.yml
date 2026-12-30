@@ -103,8 +103,13 @@ jobs:
           deno check --node-modules-dir=none supabase/functions/settle-game/index.ts
           deno check --node-modules-dir=none supabase/functions/generate-questions/index.ts
           deno check --node-modules-dir=none supabase/functions/runtime-config/index.ts
+      - name: Install Supabase CLI 3.8.0
+        run: npm install --prefix "$RUNNER_TEMP/supabase-cli" supabase@3.8.0
       - name: Staging deploy simulated CLI checks
-        run: bash scripts/staging-deploy.test.sh
+        run: |
+          export PATH="$RUNNER_TEMP/supabase-cli/node_modules/.bin:$PATH"
+          supabase --version
+          bash scripts/staging-deploy.test.sh
       - name: Install Playwright
         run: npx playwright install --with-deps chromium
       - name: Multiplayer Playwright

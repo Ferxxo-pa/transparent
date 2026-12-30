@@ -3,7 +3,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+SERVER_PID=""
+cleanup() {
+  if [[ -n "$SERVER_PID" ]]; then
+    kill "$SERVER_PID" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$WORKDIR"
+}
+trap cleanup EXIT
 mkdir -p "$WORKDIR/bin"
 cat > "$WORKDIR/bin/supabase" <<EOF
 #!/usr/bin/env bash
@@ -13,9 +20,24 @@ chmod +x "$WORKDIR/bin/supabase"
 
 fail() { echo "staging-deploy test failed: $*" >&2; exit 1; }
 
+cli_380() {
+  if command -v supabase >/dev/null && supabase --version 2>/dev/null | grep -q '3.8.0'; then
+    supabase "$@"
+    return
+  fi
+  npx --yes supabase@3.8.0 "$@"
+}
+
+# CLI 3.8.0 rejects the old health check. Staging must not call it.
+invoke_out="$(cli_380 functions invoke runtime-config --project-ref sim-ref 2>&1 || true)"
+echo "$invoke_out" | grep -q 'Unknown subcommand' || fail "CLI 3.8.0 did not reject functions invoke: $invoke_out"
+echo "$invoke_out" | grep -q 'invoke' || fail "CLI 3.8.0 rejection did not mention invoke: $invoke_out"
+grep -Eq '^[^#]*supabase functions invoke' "$ROOT/scripts/staging-deploy.sh" && fail "staging-deploy.sh still calls functions invoke"
+
 base_env() {
   export PATH="$WORKDIR/bin:$PATH"
   export SUPABASE_PROJECT_REF=sim-ref
+  export SUPABASE_ANON_KEY=sim-anon-key
   export SOLANA_NETWORK=devnet
   export POWERUP_CHAIN_ENABLED=false
   export PRIVY_APP_ID=privy-app
@@ -24,12 +46,33 @@ base_env() {
   export NTAG424_SDM_META_KEY=00112233445566778899aabbccddeeff
   export NTAG424_MASTER_KEY_1=ffeeddccbbaa99887766554433221100
   export ALLOWED_ORIGINS=https://preview.example
-  unset POWERUP_LOCAL_FIXTURE SOLANA_DEVNET_PAYER_SECRET POWERUP_COLLECTION SOLANA_SPONSOR_PUBKEY || true
+  unset POWERUP_LOCAL_FIXTURE SOLANA_DEVNET_PAYER_SECRET POWERUP_COLLECTION SOLANA_SPONSOR_PUBKEY STAGING_SIM_HEALTH_LEAK STAGING_SIM_HEALTH_NETWORK || true
+}
+
+start_health() {
+  local store="$1"
+  if [[ -n "$SERVER_PID" ]]; then
+    kill "$SERVER_PID" >/dev/null 2>&1 || true
+    SERVER_PID=""
+  fi
+  local port_file="$WORKDIR/health.port"
+  STAGING_SIM_STORE="$store" SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" \
+    python3 "$ROOT/scripts/staging-runtime-config-sim.py" > "$port_file" 2>/dev/null &
+  SERVER_PID=$!
+  for _ in $(seq 1 50); do
+    if [[ -s "$port_file" ]]; then
+      break
+    fi
+    sleep 0.05
+  done
+  [[ -s "$port_file" ]] || fail "runtime-config simulator did not start"
+  export STAGING_RUNTIME_CONFIG_URL="http://127.0.0.1:$(cat "$port_file")/functions/v1/runtime-config"
 }
 
 run_deploy() {
   local store="$1"
   local log="$2"
+  start_health "$store"
   STAGING_SIM_STORE="$store" STAGING_SIM_LOG="$log" bash "$ROOT/scripts/staging-deploy.sh"
 }
 
@@ -118,6 +161,31 @@ log = Path("$LOG").read_text()
 deploy_at = log.find("functions deploy")
 list_at = log.find("secrets list")
 assert list_at != -1 and deploy_at != -1 and list_at < deploy_at, log
+assert "functions invoke" not in log, log
 PY
+
+# 6. A runtime-config response that is not devnet must fail after deploy.
+base_env
+STORE="$WORKDIR/health-network"
+LOG="$WORKDIR/health-network.log"
+mkdir -p "$STORE"
+: > "$LOG"
+export STAGING_SIM_HEALTH_NETWORK=mainnet
+if run_deploy "$STORE" "$LOG"; then
+  fail "mainnet runtime-config was accepted"
+fi
+[[ "$(deploy_count "$LOG")" == "10" ]] || fail "health network check ran before deploy"
+
+# 7. A runtime-config response that leaks a secret name must fail.
+base_env
+STORE="$WORKDIR/health-leak"
+LOG="$WORKDIR/health-leak.log"
+mkdir -p "$STORE"
+: > "$LOG"
+export STAGING_SIM_HEALTH_LEAK=1
+if run_deploy "$STORE" "$LOG" > "$WORKDIR/health-leak.out" 2>&1; then
+  fail "runtime-config secret leak was accepted"
+fi
+grep -q 'runtime config exposed a secret' "$WORKDIR/health-leak.out" || fail "secret leak was not detected: $(cat "$WORKDIR/health-leak.out")"
 
 echo "staging-deploy simulated CLI checks passed"
