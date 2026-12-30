@@ -14,11 +14,12 @@ import bs58 from 'bs58';
 import { decodeCoreTransfer } from '../src/lib/coreEscrow.ts';
 
 const DB_URL = process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:5432/transparent';
-const REST_PORT = Number(process.env.ROUND11_REST_PORT ?? 54339);
-const RPC_PORT = Number(process.env.ROUND11_RPC_PORT ?? 54340);
-const CHAIN_PORT = 8011;
-const ESCROW_PORT = 8012;
-const SETTLE_PORT = 8010;
+let REST_PORT = Number(process.env.ROUND11_REST_PORT ?? 0);
+let RPC_PORT = Number(process.env.ROUND11_RPC_PORT ?? 0);
+let CHAIN_PORT = 0;
+let ESCROW_PORT = 0;
+let SETTLE_PORT = 0;
+let DISABLED_PORT = 0;
 const SERVICE = 'round11-service-role';
 const pool = new pg.Pool({ connectionString: DB_URL });
 
@@ -327,22 +328,48 @@ const restServer = http.createServer(async (req, res) => {
 const rpcServer = http.createServer((req, res) => {
   handleRpc(req, res).catch((err) => json(res, 500, { error: err instanceof Error ? err.message : 'rpc failed' }));
 });
-const wsServer = new WebSocketServer({ port: RPC_PORT + 1, host: '127.0.0.1' });
-wsServer.on('connection', (socket) => {
-  socket.on('message', (raw) => {
-    const msg = JSON.parse(String(raw));
-    if (msg.method === 'signatureSubscribe') {
+let wsServer;
+function attachWs(port) {
+  // web3.js shifts an explicit RPC port by +1 for the websocket endpoint.
+  return new Promise((resolve, reject) => {
+    const server = new WebSocketServer({ port, host: '127.0.0.1' });
+    server.once('listening', () => {
+      wsServer = server;
+      resolve(server);
+    });
+    server.once('error', reject);
+  }).then((server) => {
+  server.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.method === 'signatureSubscribe') {
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: 1 }));
+        socket.send(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'signatureNotification',
+          params: { subscription: 1, result: { context: { slot: blockHeight }, value: { err: null } } },
+        }));
+        return;
+      }
       socket.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: 1 }));
-      socket.send(JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'signatureNotification',
-        params: { subscription: 1, result: { context: { slot: blockHeight }, value: { err: null } } },
-      }));
-      return;
-    }
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: 1 }));
+    });
   });
-});
+  });
+}
+
+async function bindRpc() {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    RPC_PORT = await listen(rpcServer, 0);
+    try {
+      await attachWs(RPC_PORT + 1);
+      return;
+    } catch (err) {
+      if (err?.code !== 'EADDRINUSE') throw err;
+      await new Promise((resolve) => rpcServer.close(resolve));
+    }
+  }
+  throw new Error('could not bind the RPC websocket port');
+}
 
 function startFn(file, port) {
   return spawn('deno', ['run', '--allow-net', '--allow-env', '--allow-read', '--node-modules-dir=none', file], {
@@ -367,18 +394,19 @@ function startFn(file, port) {
 }
 
 async function listen(server, port) {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    try {
-      await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(port, '127.0.0.1', resolve);
-      });
-      return;
-    } catch (err) {
-      if (err?.code !== 'EADDRINUSE' || attempt === 19) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-  }
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  return typeof address === 'object' && address ? address.port : port;
+}
+
+async function freePort() {
+  const probe = http.createServer();
+  const port = await listen(probe, 0);
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
 }
 
 async function waitPort(port) {
@@ -523,8 +551,11 @@ async function playCard(owner, receipt, interrupt = false) {
 
 const children = [];
 try {
-  await listen(restServer, REST_PORT);
-  await listen(rpcServer, RPC_PORT);
+  REST_PORT = await listen(restServer, REST_PORT);
+  await bindRpc();
+  CHAIN_PORT = await freePort();
+  ESCROW_PORT = await freePort();
+  SETTLE_PORT = await freePort();
   children.push(startFn('supabase/functions/powerup-chain/index.ts', CHAIN_PORT));
   children.push(startFn('supabase/functions/powerup-escrow/index.ts', ESCROW_PORT));
   children.push(startFn('supabase/functions/powerup-settle/index.ts', SETTLE_PORT));
@@ -567,14 +598,15 @@ try {
   assert(distinct.size === 7, `claim, deposits, and payouts reused a signature: ${JSON.stringify({ claimSig, depositSigs, payoutSigs })}`);
   assert(assets.get(mint) === draw.recipient, 'final chain owner is not the drawn recipient');
 
+  DISABLED_PORT = await freePort();
   const disabled = spawn('deno', ['run', '--allow-net', '--allow-env', '--allow-read', '--node-modules-dir=none', 'supabase/functions/powerup-escrow/index.ts'], {
     cwd: new URL('..', import.meta.url).pathname,
-    env: { ...process.env, PORT: '8013', SUPABASE_URL: `http://127.0.0.1:${REST_PORT}`, SUPABASE_SERVICE_ROLE_KEY: SERVICE, SOLANA_NETWORK: 'devnet', POWERUP_CHAIN_ENABLED: 'false', SOLANA_DEVNET_PAYER_SECRET: JSON.stringify([...payer.secretKey]), POWERUP_LOCAL_FIXTURE: 'true' },
+    env: { ...process.env, PORT: String(DISABLED_PORT), SUPABASE_URL: `http://127.0.0.1:${REST_PORT}`, SUPABASE_SERVICE_ROLE_KEY: SERVICE, SOLANA_NETWORK: 'devnet', POWERUP_CHAIN_ENABLED: 'false', SOLANA_DEVNET_PAYER_SECRET: JSON.stringify([...payer.secretKey]), POWERUP_LOCAL_FIXTURE: 'true' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   children.push(disabled);
-  await waitPort(8013);
-  const blocked = await fetch('http://127.0.0.1:8013/', {
+  await waitPort(DISABLED_PORT);
+  const blocked = await fetch(`http://127.0.0.1:${DISABLED_PORT}/`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer anon', 'x-privy-token': 'e2e:alice' },
     body: JSON.stringify({ action: 'prepare', receiptId: 'blocked', gameId, cardId: 'r11-life', wallet: alice.publicKey.toBase58(), round: 0 }),
@@ -591,6 +623,6 @@ try {
   }
   restServer.close();
   rpcServer.close();
-  wsServer.close();
+  wsServer?.close();
   await pool.end();
 }

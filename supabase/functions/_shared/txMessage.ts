@@ -62,11 +62,10 @@ export function fetchedMessageMatches(prepared: string, fetched: unknown): boole
   if (!blockhash || blockhash !== String(expected.message.blockhash ?? '')) return false;
   const header = (message as { header?: { numRequiredSignatures?: number; numReadonlySignedAccounts?: number; numReadonlyUnsignedAccounts?: number } }).header;
   const expectedHeader = expected.message.header;
-  if (header && expectedHeader) {
-    if (Number(header.numRequiredSignatures) !== Number(expectedHeader.numRequiredSignatures)) return false;
-    if (Number(header.numReadonlySignedAccounts) !== Number(expectedHeader.numReadonlySignedAccounts)) return false;
-    if (Number(header.numReadonlyUnsignedAccounts) !== Number(expectedHeader.numReadonlyUnsignedAccounts)) return false;
-  }
+  if (!header || !expectedHeader) return false;
+  if (Number(header.numRequiredSignatures) !== Number(expectedHeader.numRequiredSignatures)) return false;
+  if (Number(header.numReadonlySignedAccounts) !== Number(expectedHeader.numReadonlySignedAccounts)) return false;
+  if (Number(header.numReadonlyUnsignedAccounts) !== Number(expectedHeader.numReadonlyUnsignedAccounts)) return false;
   const lookups = (message as { addressTableLookups?: unknown[] }).addressTableLookups ?? [];
   const expectedLookups = (expected.message as { addressTableLookups?: unknown[] }).addressTableLookups ?? [];
   if (lookups.length !== expectedLookups.length) return false;
@@ -80,7 +79,7 @@ export function fetchedMessageMatches(prepared: string, fetched: unknown): boole
     const accounts = (ix.accountIndexes ?? ix.accounts ?? ix.accountKeyIndexes ?? []) as number[];
     if (programIndex !== want.programIndex) return false;
     if (accounts.length !== want.accountIndexes.length || accounts.some((value, i) => value !== want.accountIndexes[i])) return false;
-    if (typeof ix.data === 'string') return ix.data === String(base58.serialize(want.data as never));
+    if (typeof ix.data === 'string') return ix.data === base58.deserialize(want.data)[0];
     const data = instructionBytes(ix.data);
     if (data.length !== want.data.length) return false;
     return data.every((byte, i) => byte === want.data[i]);

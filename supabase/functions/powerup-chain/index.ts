@@ -92,8 +92,8 @@ serve(async (req) => {
       const held = await fetchAsset(umi, card.mint_address);
       if (String(held.owner) === body.recipient) return respond({ error: 'claim ownership is not confirmed yet' }, 409);
       const expired = await blockhashExpired(umi, claim.tx_last_valid_height);
-      if (!expired) return respond({ error: verified.error }, 409);
-      if (!verified.missing) return respond({ error: verified.error }, 409);
+      if (!verified.failed && !expired) return respond({ error: verified.error }, 409);
+      if (!verified.missing && !verified.failed) return respond({ error: verified.error }, 409);
       if (String(held.owner) !== custody) return respond({ error: 'claim delivery is not proven' }, 409);
       await supabase.from('powerup_claims').update({ tx_sig: null, tx_blockhash: null, tx_last_valid_height: null }).eq('id', claim.id).eq('status', 'pending');
     }
@@ -166,8 +166,8 @@ serve(async (req) => {
       const held = await fetchAsset(umi, card.mint_address);
       if (String(held.owner) === body.recipient) return respond({ error: 'drawn recipient holds the asset but the transfer is not confirmed' }, 409);
       const expired = await blockhashExpired(umi, draw.transfer_last_valid_height);
-      if (!expired) return respond({ error: verified.error }, 409);
-      if (!verified.missing) return respond({ error: verified.error }, 409);
+      if (!verified.failed && !expired) return respond({ error: verified.error }, 409);
+      if (!verified.missing && !verified.failed) return respond({ error: verified.error }, 409);
       if (String(held.owner) !== escrow) return respond({ error: 'transfer delivery is not proven' }, 409);
       await supabase.from('powerup_draws').update({ transfer_sig: null, transfer_blockhash: null, transfer_last_valid_height: null }).eq('match_id', body.matchId).eq('card_id', body.cardId).eq('lease_owner', body.leaseOwner);
     }

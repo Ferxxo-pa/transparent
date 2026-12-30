@@ -923,6 +923,15 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/functions/v1/powerup-settle') && req.method === 'POST') {
     if (!String(req.headers.authorization ?? '').startsWith('Bearer ')) return json(res, 401, { error: 'authorization required' });
+    const recovered = await fetch(`http://127.0.0.1:${PORT}/functions/v1/powerup-escrow`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-scheduler' },
+      body: JSON.stringify({ action: 'recover' }),
+    });
+    const recoverBody = await recovered.json().catch(() => null) as { ok?: boolean; recovered?: number } | null;
+    if (!recovered.ok || recoverBody?.ok !== true || typeof recoverBody.recovered !== 'number') {
+      return json(res, 409, { error: 'deposit recovery is incomplete' });
+    }
     const body = await readBody(req) as Row;
     const staleBefore = Date.now() - 90_000;
     const targets = body.gameId
@@ -943,7 +952,11 @@ const server = http.createServer(async (req, res) => {
           receipt.reconciled = true;
         }
       }
-      const open = db.powerup_receipts.filter((receipt) => receipt.game_id === game.id && !receipt.reconciled && ['broadcast', 'confirmed', 'return_pending'].includes(String(receipt.deposit_state)));
+      if (game.status === 'playing' && Date.parse(String(game.host_seen_at ?? 0)) >= staleBefore) {
+        if (body.gameId) return json(res, 409, { error: 'match is still active' });
+        continue;
+      }
+      const open = db.powerup_receipts.filter((receipt) => receipt.game_id === game.id && !receipt.reconciled && !receipt.accepted && !['returned', 'failed', 'expired'].includes(String(receipt.deposit_state ?? '')));
       if (open.length) {
         if (body.gameId) return json(res, 409, { error: 'unresolved deposit receipts remain' });
         continue;
@@ -1029,14 +1042,18 @@ const server = http.createServer(async (req, res) => {
       if (!String(req.headers.authorization ?? '').includes('e2e-scheduler') && !String(req.headers.authorization ?? '').startsWith('Bearer ')) {
         return json(res, 401, { error: 'service authorization required' });
       }
+      let recoveredCount = 0;
+      const failures: Array<{ receipt: unknown; error: string }> = [];
       for (const receipt of db.powerup_receipts) {
         if (receipt.reconciled || receipt.accepted) continue;
         if (receipt.deposit_state === 'return_pending' && receipt.return_sig && Number(receipt.return_after ?? 0) <= Date.now()) {
           receipt.deposit_state = 'returned';
           receipt.reconciled = true;
+          recoveredCount += 1;
         }
       }
-      return json(res, 200, { ok: true });
+      if (failures.length) return json(res, 409, { ok: false, recovered: recoveredCount, failures });
+      return json(res, 200, { ok: true, recovered: recoveredCount, failures });
     }
     if (body.action === 'pending') {
       const receipt = [...db.powerup_receipts].reverse().find((r) => r.player_wallet === body.wallet && r.game_id === body.gameId && (!body.cardId || r.card_id === body.cardId) && (body.round == null || r.round === body.round) && !r.accepted && !r.reconciled && r.deposit_state !== 'returned' && r.deposit_state !== 'failed' && r.deposit_state !== 'expired') ?? null;

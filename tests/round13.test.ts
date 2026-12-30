@@ -28,6 +28,14 @@ test('a confirmed draw is bound to the same match and recipient', () => {
     appliedDeposit: true,
     depositor: 'alice',
   }), true);
+  assert.equal(ownerAgrees({
+    dbOwner: 'alice',
+    chainOwner: 'alice',
+    custody: 'custody',
+    escrow: 'escrow',
+    appliedDeposit: true,
+    depositor: 'alice',
+  }), false);
 });
 
 test('a stale lobby refresh cannot apply after the room generation moves', () => {

@@ -339,22 +339,45 @@ const rpcServer = http.createServer((req, res) => {
 });
 let wsServer;
 function attachWs(port) {
-  wsServer = new WebSocketServer({ port, host: '127.0.0.1' });
-  wsServer.on('connection', (socket) => {
-  socket.on('message', (raw) => {
-    const msg = JSON.parse(String(raw));
-    if (msg.method === 'signatureSubscribe') {
+  // web3.js shifts an explicit RPC port by +1 for the websocket endpoint.
+  return new Promise((resolve, reject) => {
+    const server = new WebSocketServer({ port, host: '127.0.0.1' });
+    server.once('listening', () => {
+      wsServer = server;
+      resolve(server);
+    });
+    server.once('error', reject);
+  }).then((server) => {
+  server.on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.method === 'signatureSubscribe') {
+        socket.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: 1 }));
+        socket.send(JSON.stringify({
+          jsonrpc: '2.0',
+          method: 'signatureNotification',
+          params: { subscription: 1, result: { context: { slot: blockHeight }, value: { err: null } } },
+        }));
+        return;
+      }
       socket.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: 1 }));
-      socket.send(JSON.stringify({
-        jsonrpc: '2.0',
-        method: 'signatureNotification',
-        params: { subscription: 1, result: { context: { slot: blockHeight }, value: { err: null } } },
-      }));
+    });
+  });
+  });
+}
+
+async function bindRpc() {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    RPC_PORT = await listen(rpcServer, 0);
+    try {
+      await attachWs(RPC_PORT + 1);
       return;
+    } catch (err) {
+      if (err?.code !== 'EADDRINUSE') throw err;
+      await new Promise((resolve) => rpcServer.close(resolve));
     }
-    socket.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: 1 }));
-  });
-  });
+  }
+  throw new Error('could not bind the RPC websocket port');
 }
 
 function startFn(file, port) {
@@ -540,8 +563,7 @@ async function playCard(owner, receipt, interrupt = false) {
 const children = [];
 try {
   REST_PORT = await listen(restServer, REST_PORT);
-  RPC_PORT = await listen(rpcServer, RPC_PORT);
-  attachWs(RPC_PORT + 1);
+  await bindRpc();
   CHAIN_PORT = await freePort();
   ESCROW_PORT = await freePort();
   SETTLE_PORT = await freePort();

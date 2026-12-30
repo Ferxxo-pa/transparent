@@ -623,7 +623,10 @@ async function playCard(page: Page, kind: RegExp, serial?: string) {
   await page.getByRole('button', { name: /cards/i }).click();
   await page.getByRole('button', { name: serial ? new RegExp(`#${serial}`) : kind }).click();
   await page.getByRole('button', { name: /play & pass/i }).click();
-  await page.waitForTimeout(1200);
+  await expect.poll(async () => {
+    const state = await fetch(`${BACKEND}/e2e/state`).then((r) => r.json()) as { games: Array<{ status?: string; powerup_state?: { plays?: unknown[] } }> };
+    return state.games.some((game) => game.status === 'playing' && (game.powerup_state?.plays ?? []).length > 0);
+  }, { timeout: 20_000 }).toBeTruthy();
 }
 
 async function finishClassic(pages: Page[], host: Page) {
@@ -810,7 +813,10 @@ test('one reverse asset moves through three games and three owners', async ({ br
     void sessions;
     await ownerPage.getByRole('button', { name: new RegExp(`#${serial}`) }).click();
     await ownerPage.getByRole('button', { name: /play & pass/i }).click();
-    await ownerPage.waitForTimeout(800);
+    await expect.poll(async () => {
+      const state = await fetch(`${BACKEND}/e2e/state`).then((r) => r.json()) as { games: Array<{ status?: string; powerup_state?: { plays?: Array<{ cardId?: string }> } }> };
+      return state.games.some((game) => game.status === 'playing' && (game.powerup_state?.plays ?? []).some((play) => play.cardId === cardId));
+    }, { timeout: 20_000 }).toBeTruthy();
     if (game === 1) {
       const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
       await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });

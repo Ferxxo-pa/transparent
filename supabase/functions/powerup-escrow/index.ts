@@ -84,7 +84,9 @@ serve(async (req) => {
   const payer = Deno.env.get('SOLANA_DEVNET_PAYER_SECRET') ?? '';
   const collection = Deno.env.get('POWERUP_COLLECTION') ?? '';
   const rpc = Deno.env.get('SOLANA_RPC') ?? 'https://api.devnet.solana.com';
-  const { data: gameRow } = await supabase.from('games').select('match_id, current_round, status, game_phase, pot_raise, dig_deeper').eq('id', body.gameId).maybeSingle();
+  const { data: gameRow } = body.gameId
+    ? await supabase.from('games').select('match_id, current_round, status, game_phase, pot_raise, dig_deeper').eq('id', body.gameId).maybeSingle()
+    : { data: null };
 
   const escrowAddress = () => {
     if (!payer) return '';
@@ -119,12 +121,12 @@ serve(async (req) => {
       }
       if (existing.rpcError || existing.pending) throw new Error(existing.error);
       const expired = await blockhashExpired(umi, receipt.return_last_valid_height as number | null);
-      if (!expired && storedTx) {
+      if (!existing.failed && !expired && storedTx) {
         const resent = umi.transactions.deserialize(Uint8Array.from(atob(storedTx), (c) => c.charCodeAt(0)));
         await umi.rpc.sendTransaction(resent);
         throw new Error('return is still confirming');
       }
-      if (!expired || !existing.missing) throw new Error(existing.error);
+      if (!existing.failed && (!expired || !existing.missing)) throw new Error(existing.error);
       const held = await fetchAsset(umi, mint);
       if (String(held.owner) !== escrow) throw new Error('return delivery is not proven');
     }
@@ -279,6 +281,7 @@ serve(async (req) => {
         failures.push({ receipt: row.id, error: message });
       }
     }
+    if (failures.length) return respond({ ok: false, recovered: recovered.length, failures }, 409);
     return respond({ ok: true, recovered: recovered.length, failures });
   }
 

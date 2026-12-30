@@ -10,6 +10,11 @@ alter table public.powerup_receipts add column if not exists recovery_failed_at 
 alter table public.games add column if not exists settle_lock text;
 alter table public.games add column if not exists settle_lock_at timestamptz;
 
+-- Round 12 created a two-argument overload. Leaving it in place makes
+-- store_return_attempt(text, text) ambiguous once the five-argument form
+-- exists with defaults.
+drop function if exists public.store_return_attempt(text, text);
+
 create or replace function public.store_return_attempt(
   p_receipt text,
   p_sig text,
@@ -136,8 +141,11 @@ begin
         and d.transfer_confirmed_at is not null
     );
   if missing > 0 then
+    -- Keep the locked row's plays. The caller may have read powerup_state
+    -- before the play landed, and writing that stale copy back would leave
+    -- circulation pending forever.
     update public.games
-      set powerup_state = p_state || jsonb_build_object('circulated', false, 'settlement', 'pending'),
+      set powerup_state = coalesce(g.powerup_state, '{}'::jsonb) || jsonb_build_object('circulated', false, 'settlement', 'pending'),
           settle_lock = null,
           settle_lock_at = null
       where id = p_game_id;
@@ -199,10 +207,16 @@ begin
 end;
 $$;
 
+revoke all on function public.store_return_attempt(text, text, text, text, bigint) from public, anon, authenticated;
 grant execute on function public.store_return_attempt(text, text, text, text, bigint) to service_role;
+revoke all on function public.replace_return_attempt(text, text, text, text, text, bigint) from public, anon, authenticated;
 grant execute on function public.replace_return_attempt(text, text, text, text, text, bigint) to service_role;
+revoke all on function public.note_recovery_failure(text, text) from public, anon, authenticated;
 grant execute on function public.note_recovery_failure(text, text) to service_role;
+revoke all on function public.claim_settlement(uuid, uuid, text) from public, anon, authenticated;
 grant execute on function public.claim_settlement(uuid, uuid, text) to service_role;
+revoke all on function public.finish_circulation(uuid, uuid, text, jsonb, text) from public, anon, authenticated;
 grant execute on function public.finish_circulation(uuid, uuid, text, jsonb, text) to service_role;
 drop function if exists public.begin_powerup_claim(text, text);
+revoke all on function public.begin_powerup_claim(text, text, boolean) from public, anon, authenticated;
 grant execute on function public.begin_powerup_claim(text, text, boolean) to service_role;

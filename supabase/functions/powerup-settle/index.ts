@@ -77,6 +77,14 @@ serve(async (req) => {
       failures.push({ gameId, error: 'settlement is already running' });
       continue;
     }
+    const { data: lockedGame, error: lockedError } = await supabase.from('games').select('powerup_state, status, match_id').eq('id', gameId).maybeSingle();
+    if (lockedError || !lockedGame || lockedGame.match_id !== matchId) {
+      await supabase.from('games').update({ settle_lock: null, settle_lock_at: null }).eq('id', gameId).eq('settle_lock', settleOwner);
+      failures.push({ gameId, error: lockedError?.message ?? 'game changed before settlement' });
+      continue;
+    }
+    game.powerup_state = lockedGame.powerup_state;
+    game.status = lockedGame.status;
     const { data: openReceipts, error: receiptError } = await supabase.from('powerup_receipts')
       .select('id, deposit_state, accepted, reconciled')
       .eq('game_id', gameId)

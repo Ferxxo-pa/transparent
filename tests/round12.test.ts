@@ -22,6 +22,14 @@ test('applied deposits stay bound to the stored depositor while the card is in e
     depositor: 'alice',
   }), false);
   assert.equal(classifyOwnership({ dbOwner: 'alice', appliedDeposit: true }), 'deposited');
+  assert.equal(ownerAgrees({
+    dbOwner: 'alice',
+    chainOwner: 'alice',
+    custody,
+    escrow,
+    appliedDeposit: true,
+    depositor: 'alice',
+  }), false);
 });
 
 test('held cards still require the chain owner to match the database owner', () => {

@@ -89,6 +89,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round11-regression.sql
+      - name: Round 14 privileges, unique refund signature, and play preservation
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round14-regression.sql
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:
@@ -101,6 +105,8 @@ jobs:
           deno-version: v2.x
       - run: npm ci
       - run: npm test
+      - name: Deno transaction message tests
+        run: deno test --allow-net --allow-env --node-modules-dir=none tests/tx-message.deno.ts
       - run: npm run typecheck
       - name: Typecheck Edge Functions
         run: |

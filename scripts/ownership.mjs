@@ -11,8 +11,8 @@ export function ownerAgrees({
   settledRecipient,
 }) {
   if (dbOwner === 'unclaimed') return chainOwner === custody;
-  if ((openDeposit || appliedDeposit) && escrow && chainOwner === escrow) {
-    return Boolean(depositor) && dbOwner === depositor && chainOwner === escrow;
+  if (openDeposit || appliedDeposit) {
+    return Boolean(escrow) && Boolean(depositor) && dbOwner === depositor && chainOwner === escrow;
   }
   if (settledRecipient) return chainOwner === settledRecipient && dbOwner === settledRecipient;
   if (escrow && dbOwner === escrow) return chainOwner === escrow;

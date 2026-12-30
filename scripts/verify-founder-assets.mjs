@@ -43,8 +43,8 @@ if (isMain) {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const supabase = createClient(url, key);
   const { data, error } = await supabase.from('powerup_cards').select('id, serial, kind, nfc_serial, mint_address, owner_wallet, chain_status, sdm_bound').eq('edition', 'founder');
-  const deposits = await supabase.from('powerup_receipts').select('card_id, player_wallet, accepted, deposit_state, reconciled, match_id');
-  const draws = await supabase.from('powerup_draws').select('card_id, recipient, transfer_status, transfer_sig, transfer_confirmed_at, match_id');
+  const deposits = await supabase.from('powerup_receipts').select('card_id, player_wallet, accepted, deposit_state, reconciled, match_id, created_at').order('created_at', { ascending: true }).order('card_id', { ascending: true });
+  const draws = await supabase.from('powerup_draws').select('card_id, recipient, transfer_status, transfer_sig, transfer_confirmed_at, match_id, created_at').order('created_at', { ascending: true }).order('card_id', { ascending: true });
   const registry = await supabase.from('cards').select('uid_hex, status, card_type').eq('card_type', 'ntag424');
   if (error) {
     console.error(error.message);
