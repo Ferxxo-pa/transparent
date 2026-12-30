@@ -20,7 +20,7 @@ import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, 
 import { eligibleQuestionVoters, questionVoteLabel } from '../lib/week1';
 import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../components/GameChrome';
 import { MuteButton, PromptStage, SpotlightCard, TensionBar, VoterDots } from '../components/StageBits';
-import { interruptionActive, interruptionDeadline } from '../lib/sharedRound';
+import { interruptionActive } from '../lib/sharedRound';
 import { tapFeedback } from '../utils/feedback';
 
 export const GamePlayPage: React.FC = () => {
@@ -233,8 +233,8 @@ export const GamePlayPage: React.FC = () => {
     <>
     <TensionBar
       phase={phase}
-      deadline={interruptionActive(gameState.digDeeper?.crackedAt) ? interruptionDeadline(gameState.digDeeper?.crackedAt) : gameState.phaseDeadlineAt}
-      totalSeconds={interruptionActive(gameState.digDeeper?.crackedAt) ? 10 : undefined}
+      deadline={gameState.phaseDeadlineAt}
+      totalSeconds={undefined}
     />
     <div className="top-bar">
       <BackButton onClick={() => setShowMenu(m => !m)} />

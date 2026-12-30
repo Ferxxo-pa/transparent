@@ -130,6 +130,40 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
   try { return JSON.parse(raw); } catch { return {}; }
 }
 
+function seedCustody() {
+  if (db.powerup_cards.some((card) => card.edition === 'e2e-custody')) return;
+  for (const kind of ['reverse', 'double', 'crack']) {
+    const asset = Keypair.generate().publicKey.toBase58();
+    db.powerup_cards.push({
+      id: `custody-${kind}`,
+      serial: `c-${kind}`,
+      kind,
+      owner_wallet: 'unclaimed',
+      mint_address: asset,
+      asset_id: asset,
+      escrow_wallet: Keypair.generate().publicKey.toBase58(),
+      games_played: 0,
+      tables_played: 0,
+      uses: 0,
+      game_key: false,
+      edition: 'e2e-custody',
+      chain_status: 'minted',
+      nfc_serial: `04${kind === 'reverse' ? 'AA' : kind === 'double' ? 'BB' : 'CC'}00000001`,
+    });
+  }
+}
+
+function claimCustody(wallet: string) {
+  seedCustody();
+  if (db.powerup_cards.some((card) => card.owner_wallet === wallet && card.edition === 'e2e')) return;
+  for (const kind of ['reverse', 'double', 'crack']) {
+    const card = db.powerup_cards.find((row) => row.edition === 'e2e-custody' && row.kind === kind && row.owner_wallet === 'unclaimed');
+    if (!card) continue;
+    const asset = Keypair.generate().publicKey.toBase58();
+    db.powerup_cards.push({ ...card, id: `${wallet.slice(0, 8)}-${kind}`, serial: String(1000 + db.powerup_cards.length).padStart(4, '0'), owner_wallet: wallet, mint_address: asset, asset_id: asset, edition: 'e2e' });
+  }
+}
+
 function seedCard() {
   if (db.cards.length) return;
   db.cards.push({
@@ -818,7 +852,9 @@ const server = http.createServer(async (req, res) => {
         if (prior?.transfer_status === 'transferred') continue;
         const seed = String(prior?.seed ?? `${game.match_id}:${play.cardId}`);
         const cardOwner = db.powerup_cards.find((c) => c.id === play.cardId)?.owner_wallet;
-        const pool = roster.filter((id) => id !== play.playerWallet && id !== cardOwner);
+        const seen = new Set(db.powerup_history.filter((row) => row.card_id === play.cardId).map((row) => String(row.to_wallet)));
+        const pool = roster.filter((id) => id !== play.playerWallet && id !== cardOwner && !seen.has(id));
+        if (!pool.length) pool.push(...roster.filter((id) => id !== play.playerWallet && id !== cardOwner));
         let hash = 2166136261;
         for (let i = 0; i < seed.length; i += 1) {
           hash ^= seed.charCodeAt(i);
@@ -836,7 +872,9 @@ const server = http.createServer(async (req, res) => {
           if (logged) {
             logged.transfer_status = 'transferred';
             logged.counts_applied = true;
+            logged.transfer_sig = `fixture-${game.match_id}-${play.cardId}`;
           }
+          db.powerup_history.push({ card_id: play.cardId, from_wallet: cardOwner, to_wallet: to, tx_sig: `fixture-${game.match_id}-${play.cardId}`, event: 'transfer' });
         }
         draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
         if (to) {
@@ -862,17 +900,11 @@ const server = http.createServer(async (req, res) => {
     }
     return json(res, 200, { ok: true, powerups: last });
   }
-  if (url.pathname === '/e2e/claim-powerups' && req.method === 'POST') {
+  if (url.pathname === '/functions/v1/claim-powerup' && req.method === 'POST') {
     const body = await readBody(req) as Row;
     const wallet = String(body.wallet ?? '');
     if (!wallet) return json(res, 400, { error: 'wallet required' });
-    if (!db.powerup_cards.some((card) => card.owner_wallet === wallet)) {
-      const game = db.games.find((g) => g.id === body.gameId) ?? db.games[db.games.length - 1];
-      if (game) {
-        const players = db.players.filter((p) => p.wallet_address === wallet);
-        if (players.length) provisionHands({ ...game, id: game.id });
-      }
-    }
+    claimCustody(wallet);
     return json(res, 200, { ok: true });
   }
   if (url.pathname.startsWith('/functions/v1/powerup-escrow') && req.method === 'POST') {
@@ -901,6 +933,17 @@ const server = http.createServer(async (req, res) => {
     }
     if (body.action === 'accept' || body.action === 'confirm') {
       if (!body.txSig) return json(res, 400, { error: 'signed asset transfer required' });
+      if (body.transaction) {
+        try {
+          const { decodeCoreTransfer } = await import('../src/lib/coreEscrow.ts');
+          const decoded = decodeCoreTransfer(String(body.transaction));
+          if (decoded.asset !== asset || decoded.authority !== owner || decoded.newOwner !== escrow) {
+            return json(res, 409, { error: 'confirmed transfer does not match the card, owner, and escrow' });
+          }
+        } catch {
+          return json(res, 409, { error: 'confirmed transaction is not a Core TransferV1' });
+        }
+      }
       const receipt = db.powerup_receipts.find((r) => r.id === id);
       if (!receipt) db.powerup_receipts.push({ id, pending_sig: body.txSig, match_id: db.games.find((g) => g.id === body.gameId)?.match_id ?? null, accepted: false });
       if (body.txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });

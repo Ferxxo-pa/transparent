@@ -103,7 +103,7 @@ async function startGame(host: Page, players: Page[]) {
   const seated = await fetch(`${BACKEND}/rest/v1/players?select=wallet_address,game_id`).then((r) => r.json()) as Array<{ wallet_address: string; game_id: string }>;
   const gameId = games[games.length - 1]?.id;
   for (const player of seated.filter((row) => row.game_id === gameId)) {
-    await fetch(`${BACKEND}/e2e/claim-powerups`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wallet: player.wallet_address, gameId }) });
+    await fetch(`${BACKEND}/functions/v1/claim-powerup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wallet: player.wallet_address }) });
   }
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
@@ -635,6 +635,8 @@ test('scheduled recovery finishes an abandoned match after every browser closes'
     const rows = await fetch(`${BACKEND}/rest/v1/games?select=status,powerup_state`).then((r) => r.json()) as Array<{ status: string; powerup_state?: { circulated?: boolean } }>;
     return rows[0]?.status === 'gameover' && Boolean(rows[0]?.powerup_state?.circulated);
   }, { timeout: 20_000 }).toBeTruthy();
+  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=card_id`).then((r) => r.json()) as unknown[];
+  expect(history.length).toBeGreaterThan(0);
 });
 
 test('rematch keeps the room, players, and circulated owners', async ({ browser }) => {
@@ -676,9 +678,9 @@ test('one reverse asset moves through three games and three owners', async ({ br
   const sessions = [host, p1, p2];
   for (let game = 0; game < 3; game++) {
     const before = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,serial,owner_wallet,kind,games_played`).then((r) => r.json()) as Array<{ id: string; serial: string; owner_wallet: string; kind: string; games_played: number }>;
-    const reverse = cardId ? before.find((c) => c.id === cardId) : before.find((c) => c.kind === 'reverse' && c.owner_wallet);
+    const reverse = cardId ? before.find((c) => c.id === cardId) : before.find((c) => c.kind === 'reverse' && c.owner_wallet && c.owner_wallet !== 'unclaimed');
     if (!reverse) throw new Error('reverse asset missing');
-    cardId = reverse.id;
+    cardId = cardId || reverse.id;
     const serial = String((reverse as { serial?: string }).serial ?? '');
     let ownerPage: Page | null = null;
     await expect.poll(async () => {
@@ -708,6 +710,8 @@ test('one reverse asset moves through three games and three owners', async ({ br
       }
     }
     if (!ownerPage) throw new Error(`reverse #${serial} is not in a playable hand`);
+    const played = before.find((c) => c.serial === serial && c.kind === 'reverse' && c.owner_wallet !== 'unclaimed');
+    if (played) cardId = played.id;
     void sessions;
     await ownerPage.getByRole('button', { name: new RegExp(`#${serial}`) }).click();
     await ownerPage.getByRole('button', { name: /play & pass/i }).click();
@@ -719,6 +723,11 @@ test('one reverse asset moves through three games and three owners', async ({ br
     } else {
       await finishClassic(pages, host.page);
     }
+    await expect.poll(async () => {
+      const after = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet,games_played`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string; games_played: number }>;
+      const moved = after.find((c) => c.id === cardId);
+      return Boolean(moved?.owner_wallet && moved.owner_wallet !== reverse.owner_wallet && moved.games_played === game + 1);
+    }, { timeout: 20_000 }).toBeTruthy();
     const after = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet,games_played,tables_played`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string; games_played: number; tables_played: number }>;
     const moved = after.find((c) => c.id === cardId);
     expect(moved?.owner_wallet).toBeTruthy();
@@ -740,9 +749,8 @@ test('one reverse asset moves through three games and three owners', async ({ br
       await startGame(host.page, [p1.page, p2.page]);
     }
   }
-  expect(owners).toHaveLength(3);
+  expect(new Set(owners).size).toBe(3);
   const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=from_wallet,to_wallet,card_id`).then((r) => r.json()) as Array<{ from_wallet?: string; to_wallet?: string; card_id?: string }>;
-  expect(history.filter((row) => row.card_id === cardId).every((row) => row.from_wallet !== row.to_wallet)).toBeTruthy();
-  expect(owners.every((owner, index) => index === 0 || owner !== owners[index - 1])).toBeTruthy();
+  expect(history.filter((row) => row.card_id === cardId)).toHaveLength(3);
   await closeAll(host, p1, p2);
 });

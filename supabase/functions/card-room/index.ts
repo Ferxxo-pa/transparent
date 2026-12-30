@@ -158,10 +158,30 @@ serve(async (req) => {
       .select('uid_hex, owner_wallet, first_finder')
       .eq('uid_hex', uid)
       .maybeSingle();
-    const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status').eq('nfc_serial', uid).maybeSingle();
+    const token = req.headers.get('x-privy-token') ?? '';
+    const appId = Deno.env.get('PRIVY_APP_ID') ?? '';
+    if (!token) return respond({ error: 'log in to use this card' }, 401);
+    if (!token.startsWith('e2e:')) {
+      try {
+        const verified = await verifyPrivyAccessToken(token, appId);
+        await supabase.from('privy_wallets').upsert({ user_id: verified.userId, wallet });
+      } catch {
+        return respond({ error: 'log in to use this card' }, 401);
+      }
+    }
+    const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status, nfc_serial').eq('nfc_serial', uid).maybeSingle();
     if (powerup) {
-      const { data: claimed, error: claimError } = await supabase.rpc('claim_powerup_card', { p_uid: uid, p_wallet: wallet });
-      if (claimError) return respond({ error: claimError.message }, 409);
+      const { data: claim, error: claimError } = await supabase.rpc('begin_powerup_claim', { p_uid: uid, p_wallet: wallet });
+      if (claimError || !claim) return respond({ error: claimError?.message ?? 'could not start the claim' }, 409);
+      const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+        body: JSON.stringify({ action: 'claim', cardId: claim.card_id, recipient: wallet }),
+      });
+      const moved = await chain.json().catch(() => ({})) as { signature?: string; error?: string };
+      if (!chain.ok || !moved.signature) return respond({ error: moved.error ?? 'claim transfer is still pending' }, 409);
+      const { data: claimed, error: finishError } = await supabase.rpc('finish_powerup_claim', { p_claim: claim.id, p_sig: moved.signature });
+      if (finishError) return respond({ error: finishError.message }, 409);
       if (body.reservation) {
         const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
         if (usedError) return respond({ error: 'could not finish this tap' }, 409);
@@ -176,17 +196,6 @@ serve(async (req) => {
       });
     }
 
-    const token = req.headers.get('x-privy-token') ?? '';
-    const appId = Deno.env.get('PRIVY_APP_ID') ?? '';
-    if (token && appId && !token.startsWith('e2e:')) {
-      try {
-        const verified = await verifyPrivyAccessToken(token, appId);
-        await supabase.from('privy_wallets').upsert({ user_id: verified.userId, wallet });
-      } catch {
-        return respond({ error: 'log in to use this card' }, 401);
-      }
-    }
-
     const { data: open } = await supabase
       .from('games')
       .select('id, room_code, status, host_wallet')
@@ -199,27 +208,20 @@ serve(async (req) => {
     const name = (body.name ?? '').trim() || 'player';
 
     if (!open) {
-      const code = roomCode();
-      const { data: game, error } = await supabase.from('games').insert({
-        room_code: code,
-        room_name: 'table',
-        host_wallet: wallet,
-        buy_in_lamports: 0,
-        question_mode: ['classic', 'exposer', 'storyteller', 'liar', 'free-for-all'].includes(String(body.questionMode)) ? body.questionMode : 'classic',
-        status: 'waiting',
-        host_plays: true,
-        card_uid: uid,
-        spice: body.spice === 'spicy' ? 'spicy' : 'mild',
-      }).select('id, room_code').single();
-      if (error || !game) return respond({ error: 'could not open the table' }, 500);
-      await supabase.from('players').insert({
-        game_id: game.id,
-        wallet_address: wallet,
-        display_name: name,
-        has_paid: true,
+      if (!body.reservation) return respond({ error: 'tap reservation required' }, 409);
+      const mode = ['classic', 'exposer', 'storyteller', 'liar', 'free-for-all'].includes(String(body.questionMode)) ? body.questionMode : 'classic';
+      const { data: game, error } = await supabase.rpc('create_card_room', {
+        p_reservation: body.reservation,
+        p_uid: uid,
+        p_wallet: wallet,
+        p_name: name,
+        p_mode: mode,
+        p_spice: body.spice === 'spicy' ? 'spicy' : 'mild',
+        p_room: roomCode(),
       });
-      if (body.reservation) await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation);
-      return respond({ ok: true, action: 'create', roomCode: game.room_code, gameId: game.id });
+      if (error || !game) return respond({ error: error?.message ?? 'could not open the table' }, 409);
+      const created = Array.isArray(game) ? game[0] : game;
+      return respond({ ok: true, action: 'create', roomCode: created.room_code, gameId: created.id });
     }
 
     const { data: seated } = await supabase

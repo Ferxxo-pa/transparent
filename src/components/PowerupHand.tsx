@@ -19,7 +19,7 @@ function confirmCopy(card: PowerupCard, targetName: string | null): string {
 
 export const PowerupHand: React.FC = () => {
   const { gameState, playPowerup } = useGame();
-  const { publicKey, playAndPass, getAccessToken } = usePrivyWallet();
+  const { publicKey, playAndPass, getAccessToken, signMessage } = usePrivyWallet();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<PowerupCard | null>(null);
   const [playError, setPlayError] = useState<string | null>(null);
@@ -49,27 +49,35 @@ export const PowerupHand: React.FC = () => {
     if (card.kind === 'reverse' && !targetId) return;
     const token = await getAccessToken();
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': token ?? '' };
-    const pendingKey = `transparent_pending_deposit:${receipt}`;
-    const pendingSig = localStorage.getItem(pendingKey);
+    const walletMessage = `transparent-wallet:${wallet}`;
+    const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
+    const walletSignature = signed ? btoa(String.fromCharCode(...signed)) : '';
+    const proof = { walletMessage, walletSignature };
+    const pendingRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'pending', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind, ...proof }),
+    });
+    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; card_id?: string } } | null;
+    const pendingSig = pendingBody?.receipt?.pending_sig;
     if (pendingSig) {
       const resumed = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ action: 'confirm', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind, txSig: pendingSig }),
+        body: JSON.stringify({ action: 'confirm', receiptId: pendingBody?.receipt?.id ?? receipt, gameId: gameState.gameId, cardId: pendingBody?.receipt?.card_id ?? card.id, wallet, round, kind: card.kind, txSig: pendingSig, ...proof }),
       });
       const resumedBody = await resumed.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; pot_raise?: import('../types/game').GameState['potRaise']; dig_deeper?: import('../types/game').GameState['digDeeper'] }; error?: string } | null;
       if (!resumed.ok) {
         setPlayError(resumedBody?.error || 'the deposit is still confirming');
         return;
       }
-      localStorage.removeItem(pendingKey);
       await playPowerup(card.id, resumedBody?.result ?? undefined);
       return;
     }
     const preparedRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind }),
+      body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind, ...proof }),
     });
     const prepared = await preparedRes.json().catch(() => null) as { transaction?: string; asset?: string; owner?: string; escrow?: string; error?: string } | null;
     if (!preparedRes.ok || !prepared?.transaction || !prepared.asset || !prepared.escrow) {
@@ -78,7 +86,6 @@ export const PowerupHand: React.FC = () => {
     }
     const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow });
     const txSig = await playAndPass(tx, receipt);
-    localStorage.setItem(pendingKey, txSig);
     const accepted = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
       method: 'POST',
       headers,
@@ -92,6 +99,7 @@ export const PowerupHand: React.FC = () => {
         kind: card.kind,
         txSig,
         transaction: prepared.transaction,
+        ...proof,
       }),
     });
     const payload = await accepted.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null } } | null;
@@ -99,7 +107,6 @@ export const PowerupHand: React.FC = () => {
       setPlayError((payload as { error?: string } | null)?.error || 'the card did not play');
       return;
     }
-    localStorage.removeItem(pendingKey);
     await playPowerup(card.id, payload?.result);
   };
 

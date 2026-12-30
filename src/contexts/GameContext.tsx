@@ -392,12 +392,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         (newPredictions: PredictionRow[]) => {
           setPredictions(newPredictions);
         },
+        (requests) => {
+          setGameState((prev) => prev && prev.gameId === gameId ? { ...prev, joinRequests: requests } : prev);
+        },
       );
-
-      channel.on('postgres_changes', { event: '*', schema: 'public', table: 'card_join_requests', filter: `game_id=eq.${gameId}` }, async () => {
-        const { data } = await supabase.from('card_join_requests').select('wallet, name').eq('game_id', gameId);
-        setGameState((prev) => prev && prev.gameId === gameId ? { ...prev, joinRequests: (data ?? []) as Array<{ wallet: string; name: string }> } : prev);
-      });
 
       // Listen for payout distribution (players receive this)
       channel.on('broadcast', { event: 'payout_distributed' }, (payload: { payload?: { payouts?: Record<string, number>; wallet?: string } }) => {
@@ -1856,18 +1854,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     void currentRound;
 
     if (advanced) {
-      const nextRound = (gameState.currentRound ?? 0) + 1;
-      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
-      if (nextRound >= totalRounds) {
-        await pollGameState();
-        return;
-      }
-      const nextPlayer = nextHotSeatId(gameState.players, hotSeatWallet);
-      const history = historyWith(gameState.hotSeatHistory, nextRound, nextPlayer);
-      const dealt = gameState.questionMode === 'free-for-all'
-        ? dealFromBag(gameState.ffaBag)
-        : { mode: activeRoundMode(gameState.questionMode, gameState.currentRoundMode), bag: gameState.ffaBag ?? [] };
-      await startRound(gid, { ...gameState, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
+      await pollGameState();
       return;
     }
 
@@ -2713,7 +2700,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     await persistCoins(next.coins, next.raise);
   }, []);
 
-  const playPowerup = useCallback(async (cardId: string, accepted?: { powerup_state?: GameState['powerupState']; hot_seat?: string | null; pot_raise?: PotRaise | null; dig_deeper?: GameState['digDeeper'] }) => {
+  const playPowerup = useCallback(async (cardId: string, accepted?: { powerup_state?: GameState['powerupState']; hot_seat?: string | null; pot_raise?: PotRaise | null; dig_deeper?: GameState['digDeeper']; phase_deadline_at?: string | null }) => {
     const state = gameStateRef.current;
     const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
     if (!state || !wallet) return;
@@ -2726,7 +2713,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         currentPlayerInHotSeat: accepted.hot_seat ?? prev.currentPlayerInHotSeat,
         potRaise: accepted.pot_raise ?? prev.potRaise,
         digDeeper: accepted.dig_deeper ?? prev.digDeeper,
-        phaseDeadlineAt: accepted.dig_deeper?.crackedAt ? new Date(Number(accepted.dig_deeper.crackedAt) + 20_000).toISOString() : prev.phaseDeadlineAt,
+        phaseDeadlineAt: accepted.phase_deadline_at ?? prev.phaseDeadlineAt,
       } : null);
       return;
     }
@@ -2958,8 +2945,6 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       });
     }
     await refreshPlayers();
-    const game = await getGameByRoomCode(state.roomCode);
-    if (game) setGameState((prev) => prev ? { ...prev, joinRequests: game.join_requests ?? [] } : null);
   }, [refreshPlayers]);
 
   const boostQuestion = useCallback(async (questionId: string) => {

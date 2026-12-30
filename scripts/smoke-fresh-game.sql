@@ -55,6 +55,19 @@ select public.reveal_and_score_storyteller('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1
 select public.start_liar_round('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', 'liar-token-1234567', 0, 'prompt', now(), null, '{}'::text[]);
 select public.reveal_and_score_liar('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', 'liar-token-1234567');
 reset role;
+insert into public.players (game_id, wallet_address, display_name) values
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'maya', 'maya'),
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'maya', 'maya');
+insert into public.question_submissions (game_id, match_id, round, submitter_wallet, question_text)
+values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3', 0, 'maya', 'what happened');
+select public.cast_question_vote(
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3',
+  0,
+  'host',
+  (select id from public.question_submissions where game_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3' limit 1)
+);
+select public.pass_and_advance('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'host', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 0, 'maya', 1, 1, 'next', 'classic');
+reset role;
 select set_config('request.jwt.claim.role', 'postgres', false);
-update public.games set status = 'gameover' where room_code in ('503-503', '504-504', '501-501', '502-502');
+update public.games set status = 'gameover' where room_code in ('501-501', '502-502', '503-503');
 

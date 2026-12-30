@@ -618,6 +618,7 @@ export function subscribeToGame(
   onVotesChange: (votes: VoteRow[]) => void,
   onQuestionsChange?: (questions: QuestionSubmissionRow[]) => void,
   onPredictionsChange?: (predictions: PredictionRow[]) => void,
+  onJoinRequestsChange?: (requests: Array<{ wallet: string; name: string }>) => void,
 ): RealtimeChannel {
   const channel = supabase
     .channel(`game-${gameId}`)
@@ -668,6 +669,15 @@ export function subscribeToGame(
         if (!onPredictionsChange) return;
         const predictions = await getPredictionsForGame(gameId);
         onPredictionsChange(predictions);
+      },
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'card_join_requests', filter: `game_id=eq.${gameId}` },
+      async () => {
+        if (!onJoinRequestsChange) return;
+        const { data } = await supabase.from('card_join_requests').select('wallet, name').eq('game_id', gameId);
+        onJoinRequestsChange((data ?? []) as Array<{ wallet: string; name: string }>);
       },
     )
     .subscribe(() => {

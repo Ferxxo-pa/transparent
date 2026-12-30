@@ -16,22 +16,14 @@ psql "$DB_URL" -v ON_ERROR_STOP=1 -c "do \$\$ begin create role authenticated no
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "do \$\$ begin create role service_role nologin; exception when duplicate_object then null; end \$\$;"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "create schema if not exists auth; create or replace function auth.role() returns text language sql stable as \$\$ select coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), 'anon') \$\$;"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "do \$\$ begin if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then create publication supabase_realtime; end if; end \$\$;"
-psql "$DB_URL" -v ON_ERROR_STOP=1 -f supabase/schema.sql
-for file in \
-  supabase/migrations/20260701_escrow_hardening.sql \
-  supabase/migrations/20260820_question_gen_rate.sql \
-  supabase/migrations/20261015_cards_and_credits.sql \
-  supabase/migrations/20261227010000_v1_game_design.sql \
-  supabase/migrations/20261227020000_shared_round_state.sql \
-  supabase/migrations/20261227030000_v2_scoring_sessions.sql \
-  supabase/migrations/20261227040000_liar_mode.sql \
-  supabase/migrations/20261227050000_ntag424_cards.sql \
-  supabase/migrations/20261228_crack_the_glass.sql \
-  supabase/migrations/20261230_week1_economy.sql \
-  supabase/migrations/20261231_audit_round2.sql \
-  supabase/migrations/20261231120000_audit_round3.sql \
-  supabase/migrations/20261231180000_audit_round4.sql \
-  supabase/migrations/20261231200000_audit_round5.sql
+for file in supabase/migrations/*.sql
+do
+  case "$file" in
+    supabase/migrations/[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_*.sql) ;;
+    *) echo "migration is missing a 14-digit timestamp: $file" >&2; exit 1 ;;
+  esac
+done
+for file in $(ls supabase/migrations/*.sql | sort)
 do
   echo "applying $file"
   psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$file"

@@ -3,11 +3,11 @@
 Do not deploy until the new Supabase project ref is provided. This is not production.
 
 1. Create a new Supabase project. Do not reuse production.
-2. Apply migrations with `supabase db push` against that project, or run `scripts/apply-migrations.sh` with `DATABASE_URL` pointed at it. Do not set `TRANSPARENT_ALLOW_LOCAL_AUTH_STUB` on the hosted database.
+2. Apply the timestamped files in `supabase/migrations` with `supabase db push`. The first file is the baseline schema. Do not run `supabase/schema.sql` separately, and do not set `TRANSPARENT_ALLOW_LOCAL_AUTH_STUB` on the hosted database.
 3. Deploy these Edge Functions with `verify_jwt = true` in `supabase/config.toml`: `advance-phase`, `settle-game`, `card-room`, `claim-card`, `powerup-escrow`, `powerup-settle`, `powerup-chain`, `credits-balance`, `generate-questions`. Browser calls send the anon JWT and `x-privy-token`.
 4. Set secrets: `PRIVY_APP_ID`, `SOLANA_NETWORK=devnet`, `SOLANA_RPC`, `SOLANA_DEVNET_PAYER_SECRET`, `SOLANA_SPONSOR_PUBKEY`, `POWERUP_COLLECTION`, `POWERUP_CHAIN_ENABLED=true`, `NTAG424_SDM_META_KEY`, `NTAG424_MASTER_KEY_1`, `ALLOWED_ORIGINS`.
 5. Create the devnet Core collection and record `POWERUP_COLLECTION`.
-6. Confirm both cron jobs exist: `recover-abandoned-matches` and `settle-abandoned-matches`. After one minute, `scheduler_runs.last_success_at` must be set for `recover-abandoned-matches` and `powerup-settle`. The settle job posts to `/functions/v1/powerup-settle` with the service role JWT.
+6. Store the project URL and service role key in Vault as `supabase_url` and `service_role_key`. Confirm both cron jobs exist: `recover-abandoned-matches` and `settle-abandoned-matches`. A scheduled settle records `scheduler_runs.last_success_at` only when settlement finishes. A client-triggered settle does not write that row.
 7. Point a Vercel preview at the new project URL and anon key. Set `VITE_USE_EDGE_GAME_AUTH=true` and `VITE_SOLANA_NETWORK=devnet`.
 8. Run `FOUNDER_MANIFEST=... FOUNDER_CUSTODY=... node scripts/verify-founder-assets.mjs` before any physical handoff.
 

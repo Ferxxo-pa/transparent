@@ -29,7 +29,7 @@ test('default question pool is mild and keeps sexual prompts out', () => {
 });
 
 test('card migration is append-only, locked down, and not a mint', () => {
-  const sql = readFileSync(new URL('../supabase/migrations/20261015_cards_and_credits.sql', import.meta.url), 'utf8');
+  const sql = readFileSync(new URL('../supabase/migrations/20261015000000_cards_and_credits.sql', import.meta.url), 'utf8');
   assert.match(sql, /credits_ledger is append-only/);
   assert.match(sql, /revoke all on table public.cards from public, anon, authenticated/);
   assert.match(sql, /revoke all on table public.credits_ledger from public, anon, authenticated/);

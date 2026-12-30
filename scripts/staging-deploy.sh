@@ -17,7 +17,7 @@ if ! command -v supabase >/dev/null; then
   exit 2
 fi
 supabase link --project-ref "$SUPABASE_PROJECT_REF"
-supabase db push --linked
+supabase db push --linked --include-all
 for fn in advance-phase settle-game card-room claim-card powerup-escrow powerup-settle powerup-chain credits-balance generate-questions; do
   supabase functions deploy "$fn" --project-ref "$SUPABASE_PROJECT_REF"
 done

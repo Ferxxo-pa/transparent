@@ -22,6 +22,8 @@ serve(async (req) => {
   const respond = (body: unknown, status = 200) => jsonResponse(body, status, cors);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if (req.method !== 'POST') return respond({ error: 'method not allowed' }, 405);
+  const service = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+  if ((req.headers.get('authorization') ?? '') !== `Bearer ${service}`) return respond({ error: 'service authorization required' }, 401);
 
   const network = Deno.env.get('SOLANA_NETWORK') ?? 'devnet';
   if (network !== 'devnet') return respond({ error: 'power-up chain is devnet only' }, 400);
@@ -57,8 +59,35 @@ serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   );
 
+  if (body.action === 'claim') {
+    if (!body.cardId || !body.recipient) return respond({ error: 'card and recipient required' }, 400);
+    const { data: claim } = await supabase.from('powerup_claims').select('*').eq('card_id', body.cardId).eq('wallet', body.recipient).eq('status', 'pending').maybeSingle();
+    if (!claim) return respond({ error: 'claim is not pending' }, 409);
+    if (claim.tx_sig) return respond({ ok: true, signature: claim.tx_sig });
+    const { data: card } = await supabase.from('powerup_cards').select('mint_address, owner_wallet').eq('id', body.cardId).maybeSingle();
+    if (!card?.mint_address) return respond({ error: 'card is not minted' }, 409);
+    const asset = await fetchAsset(umi, card.mint_address);
+    if (String(asset.owner) === body.recipient) return respond({ error: 'claim signature missing for an asset already moved' }, 409);
+    const custody = Deno.env.get('FOUNDER_CUSTODY') ?? String(keypair.publicKey);
+    if (String(asset.owner) !== custody) return respond({ error: 'asset is not in founder custody' }, 409);
+    const result = await transfer(umi, {
+      asset,
+      newOwner: publicKey(body.recipient),
+      collection: { publicKey: publicKey(collection) },
+    }).sendAndConfirm(umi);
+    if (result.result?.value?.err) return respond({ error: 'claim confirmation failed' }, 409);
+    const signature = base58.deserialize(result.signature)[0];
+    const moved = await fetchAsset(umi, card.mint_address);
+    if (String(moved.owner) !== body.recipient) return respond({ error: 'claim ownership was not confirmed' }, 409);
+    await supabase.from('powerup_claims').update({ tx_sig: signature }).eq('id', claim.id);
+    return respond({ ok: true, signature });
+  }
+
   if (body.action === 'transfer') {
     if (!body.cardId || !body.recipient) return respond({ error: 'card and recipient required' }, 400);
+    const { data: draw } = await supabase.from('powerup_draws').select('recipient, transfer_status, transfer_sig').eq('card_id', body.cardId).eq('recipient', body.recipient).neq('transfer_status', 'transferred').maybeSingle();
+    if (!draw) return respond({ error: 'transfer does not match the persisted draw' }, 409);
+    if (draw.transfer_sig) return respond({ ok: true, stubbed: false, signature: draw.transfer_sig });
     const { data: card } = await supabase.from('powerup_cards').select('mint_address, owner_wallet').eq('id', body.cardId).maybeSingle();
     if (!card?.mint_address) return respond({ error: 'card is not minted' }, 409);
     const asset = await fetchAsset(umi, card.mint_address);

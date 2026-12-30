@@ -5,6 +5,7 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
+import { verifyPrivyAccessToken } from '../_shared/privyAuth.ts';
 
 function draw(roster: string[], playedBy: string, seed: string, owner?: string): string | null {
   const pool = roster.filter((id) => id && id !== playedBy && id !== owner);
@@ -22,7 +23,17 @@ serve(async (req) => {
   const respond = (body: unknown, status = 200) => jsonResponse(body, status, cors);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
   if ((Deno.env.get('SOLANA_NETWORK') ?? 'devnet') !== 'devnet') return respond({ error: 'devnet only' }, 400);
-  if (!(req.headers.get('authorization') ?? '').startsWith('Bearer ')) return respond({ error: 'authorization required' }, 401);
+  const authorization = req.headers.get('authorization') ?? '';
+  if (!authorization.startsWith('Bearer ')) return respond({ error: 'authorization required' }, 401);
+  const scheduled = authorization === `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? ''}`;
+  if (!scheduled) {
+    const privy = req.headers.get('x-privy-token') ?? '';
+    try {
+      await verifyPrivyAccessToken(privy, Deno.env.get('PRIVY_APP_ID') ?? '');
+    } catch {
+      return respond({ error: 'player login required' }, 401);
+    }
+  }
 
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) as { gameId?: string } : {};
@@ -69,7 +80,7 @@ serve(async (req) => {
       const proposed = draw(roster, play.playerWallet, seed, owned?.owner_wallet ?? undefined);
       if (!proposed) continue;
       const owner = crypto.randomUUID();
-      const { data: claimed } = await supabase.rpc('claim_draw', {
+      const { data: claimed, error: claimError } = await supabase.rpc('claim_draw', {
         p_match_id: matchId,
         p_game_id: gameId,
         p_card_id: play.cardId,
@@ -79,7 +90,10 @@ serve(async (req) => {
       });
       const logged = Array.isArray(claimed) ? claimed[0] : claimed;
       const recipient = logged?.recipient ?? proposed;
-      if (!logged) continue;
+      if (claimError || !logged) {
+        pending = true;
+        continue;
+      }
       if (logged?.transfer_status === 'transferred' && logged?.counts_applied) {
         if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
         continue;
@@ -90,7 +104,19 @@ serve(async (req) => {
       }
       let signature = logged.transfer_sig as string | null;
       const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
+      if (logged.transfer_attempt_at && !signature) {
+        const { data: current } = await supabase.from('powerup_cards').select('owner_wallet').eq('id', play.cardId).maybeSingle();
+        if (current?.owner_wallet === recipient) {
+          pending = true;
+          continue;
+        }
+      }
       if (chainOn && !signature) {
+        const { error: attemptError } = await supabase.from('powerup_draws').update({ transfer_attempt_at: new Date().toISOString() }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
+        if (attemptError) {
+          pending = true;
+          continue;
+        }
         const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
@@ -106,15 +132,28 @@ serve(async (req) => {
           continue;
         }
         signature = result.signature;
-        await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
+        const { error: sigError } = await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
+        if (sigError) {
+          pending = true;
+          continue;
+        }
       }
-      if (!chainOn && !signature) signature = `local-${matchId}-${play.cardId}`;
+      const { data: minted } = await supabase.from('powerup_cards').select('mint_address').eq('id', play.cardId).maybeSingle();
+      if (!chainOn && minted?.mint_address && Deno.env.get('POWERUP_LOCAL_FIXTURE') !== 'true') {
+        pending = true;
+        continue;
+      }
+      if (!chainOn && !signature) signature = `fixture-${matchId}-${play.cardId}`;
       if (!signature) {
         pending = true;
         continue;
       }
       if (!chainOn) {
-        await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
+        const { error: sigError } = await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
+        if (sigError) {
+          pending = true;
+          continue;
+        }
       }
       const { error: finalizeError } = await supabase.rpc('finalize_transfer', { p_match_id: matchId, p_card_id: play.cardId, p_recipient: recipient, p_sig: signature, p_lease_owner: owner });
       if (finalizeError) {
@@ -148,6 +187,13 @@ serve(async (req) => {
     }).eq('id', gameId).eq('match_id', matchId);
     last = powerups;
   }
-  await supabase.from('scheduler_runs').upsert({ job: 'powerup-settle', last_success_at: new Date().toISOString(), last_error: null });
-  return respond({ ok: true, powerups: last });
+  const incomplete = Boolean(last && (last as { settlement?: string }).settlement === 'pending');
+  if (scheduled) {
+    await supabase.from('scheduler_runs').upsert({
+      job: 'powerup-settle',
+      last_success_at: incomplete ? null : new Date().toISOString(),
+      last_error: incomplete ? 'settlement pending' : null,
+    });
+  }
+  return respond({ ok: !incomplete, scheduled, powerups: last }, incomplete ? 409 : 200);
 });

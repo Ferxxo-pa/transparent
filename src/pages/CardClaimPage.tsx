@@ -193,11 +193,13 @@ const CardClaimInner: React.FC<{
       });
       if (opened.action === 'claim-powerup') {
         sessionStorage.removeItem(TAP_KEY);
+        sessionStorage.removeItem('transparent_tap_reservation');
         setResult({ ok: true, granted: 0, balance: 0, card: { id: opened.card?.id ?? '', serial: opened.card?.serial ?? '', role: 'player' } });
         return;
       }
       if (!opened.roomCode) throw new Error('could not open the table');
       sessionStorage.removeItem(TAP_KEY);
+      sessionStorage.removeItem('transparent_tap_reservation');
       const joined = await joinGame(opened.roomCode, seatName);
       if (!joined) throw new Error('could not sit down');
       navigate('/waiting');
