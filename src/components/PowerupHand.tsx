@@ -73,9 +73,9 @@ export const PowerupHand: React.FC = () => {
       return res;
     };
     const pendingRes = await callEscrow({ action: 'pending', gameId: gameState.gameId, wallet });
-    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; card_id?: string; round?: number; intent_kind?: string } } | null;
+    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; signed_tx?: string; player_sig?: string; card_id?: string; round?: number; intent_kind?: string; deposit_state?: string } } | null;
     const pendingReceipt = pendingBody?.receipt;
-    if (pendingReceipt?.id && !pendingReceipt.pending_sig) {
+    if (pendingReceipt?.id && !pendingReceipt.pending_sig && !pendingReceipt.signed_tx) {
       const cancelled = await callEscrow({ action: 'cancel', receiptId: pendingReceipt.id, gameId: gameState.gameId, wallet });
       if (!cancelled.ok) {
         const cancelledBody = await cancelled.json().catch(() => null) as { error?: string } | null;
@@ -87,6 +87,25 @@ export const PowerupHand: React.FC = () => {
       receipt = `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}:${crypto.randomUUID()}`;
       sessionStorage.setItem(attemptKey, receipt);
     } else if (pendingReceipt?.id) {
+      let resumeSig = pendingReceipt.pending_sig ?? '';
+      if (!resumeSig && pendingReceipt.signed_tx) {
+        const broadcast = await callEscrow({
+          action: 'broadcast',
+          receiptId: pendingReceipt.id,
+          gameId: gameState.gameId,
+          cardId: pendingReceipt.card_id,
+          wallet,
+          round: pendingReceipt.round,
+          txSig: pendingReceipt.player_sig,
+          signedTransaction: pendingReceipt.signed_tx,
+        });
+        const broadcastBody = await broadcast.json().catch(() => null) as { error?: string; signature?: string } | null;
+        if (!broadcast.ok || !broadcastBody?.signature) {
+          setPlayError(broadcastBody?.error || 'the deposit is still confirming');
+          return;
+        }
+        resumeSig = broadcastBody.signature;
+      }
       const resumed = await callEscrow({
         action: 'confirm',
         receiptId: pendingReceipt.id,
@@ -95,7 +114,7 @@ export const PowerupHand: React.FC = () => {
         wallet,
         round: pendingReceipt.round,
         kind: pendingReceipt.intent_kind,
-        txSig: pendingReceipt.pending_sig,
+        txSig: resumeSig,
       });
       const resumedBody = await resumed.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; pot_raise?: import('../types/game').GameState['potRaise']; dig_deeper?: import('../types/game').GameState['digDeeper']; phase_deadline_at?: string | null }; reconciled?: boolean; error?: string } | null;
       if (!resumed.ok) {

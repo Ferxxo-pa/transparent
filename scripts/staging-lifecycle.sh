@@ -68,7 +68,9 @@ elif [[ "$STAGE" == "after-replay" ]]; then
         chainOwner: process.env.CHAIN_OWNER,
         custody: process.env.FOUNDER_CUSTODY || '',
         escrow: process.env.ESCROW || '',
-        openDeposit,
+        openDeposit: false,
+        appliedDeposit: openDeposit,
+        depositor: process.env.DB_OWNER,
         settledRecipient: openDeposit ? '' : (process.env.NEXT_RECIPIENT || process.env.DB_OWNER),
       });
       if (!ok) process.exit(1);

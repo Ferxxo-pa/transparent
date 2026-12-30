@@ -6,18 +6,22 @@ export function ownerAgrees({
   custody,
   escrow,
   openDeposit,
+  appliedDeposit,
+  depositor,
   settledRecipient,
 }) {
   if (dbOwner === 'unclaimed') return chainOwner === custody;
-  if (openDeposit && escrow && chainOwner === escrow) return true;
+  if ((openDeposit || appliedDeposit) && escrow && chainOwner === escrow) {
+    return Boolean(depositor) && dbOwner === depositor && chainOwner === escrow;
+  }
   if (settledRecipient) return chainOwner === settledRecipient && dbOwner === settledRecipient;
   if (escrow && dbOwner === escrow) return chainOwner === escrow;
   return Boolean(dbOwner) && chainOwner === dbOwner;
 }
 
-export function classifyOwnership({ dbOwner, openDeposit, settledRecipient }) {
+export function classifyOwnership({ dbOwner, openDeposit, appliedDeposit, settledRecipient }) {
   if (dbOwner === 'unclaimed') return 'unclaimed';
-  if (openDeposit) return 'deposited';
+  if (openDeposit || appliedDeposit) return 'deposited';
   if (settledRecipient) return 'settled';
   return 'held';
 }

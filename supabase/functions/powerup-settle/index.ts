@@ -54,6 +54,28 @@ serve(async (req) => {
       continue;
     }
     const matchId = game.match_id;
+    const recover = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-escrow`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+      body: JSON.stringify({ action: 'recover' }),
+    }).catch(() => null);
+    if (recover && !recover.ok && recover.status !== 409) {
+      failures.push({ gameId, error: 'deposit recovery is still pending' });
+      continue;
+    }
+    const { data: openReceipts, error: receiptError } = await supabase.from('powerup_receipts')
+      .select('id, deposit_state, accepted, reconciled')
+      .eq('game_id', gameId)
+      .eq('reconciled', false)
+      .in('deposit_state', ['broadcast', 'confirmed', 'return_pending']);
+    if (receiptError) {
+      failures.push({ gameId, error: receiptError.message });
+      continue;
+    }
+    if ((openReceipts ?? []).length > 0) {
+      failures.push({ gameId, error: 'unresolved deposit receipts remain' });
+      continue;
+    }
     const state = (game.powerup_state ?? {}) as {
       hands?: Record<string, Array<Record<string, unknown>>>;
       plays?: Array<{ cardId: string; playerWallet: string; kind: string }>;

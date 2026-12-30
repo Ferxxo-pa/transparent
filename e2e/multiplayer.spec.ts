@@ -99,31 +99,46 @@ async function finishAnswerAndGrill(pages: Page[]) {
 }
 
 async function startGame(host: Page, players: Page[]) {
+  await expect(host).toHaveURL(/\/waiting/, { timeout: 20_000 });
   const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
   const seated = await fetch(`${BACKEND}/rest/v1/players?select=wallet_address,game_id`).then((r) => r.json()) as Array<{ wallet_address: string; game_id: string }>;
   const gameId = games[games.length - 1]?.id;
   for (const player of seated.filter((row) => row.game_id === gameId)) {
+    const owned = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet,kind`).then((r) => r.json()) as Array<{ id: string; owner_wallet?: string; kind?: string }>;
+    if (owned.some((row) => row.owner_wallet === player.wallet_address)) continue;
     for (const kind of ['reverse', 'double', 'crack']) {
       const custody = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,nfc_serial,owner_wallet,kind`).then((r) => r.json()) as Array<{ id: string; nfc_serial?: string; owner_wallet?: string; kind?: string }>;
       const card = custody.find((row) => row.kind === kind && row.owner_wallet === 'unclaimed' && row.nfc_serial);
       if (!card?.nfc_serial) continue;
+      const sun = await mintSun();
+      const reserved = await fetch(`${BACKEND}/functions/v1/card-room`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-anon-key' },
+        body: JSON.stringify({ action: 'reserve', picc: sun.picc, cmac: sun.cmac, savedAt: Date.now() }),
+      });
+      const reservedBody = await reserved.json().catch(() => ({})) as { reservation?: string };
       const claimed = await fetch(`${BACKEND}/functions/v1/card-room`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-anon-key', 'x-privy-token': 'e2e:claim' },
-        body: JSON.stringify({ wallet: player.wallet_address, nfc: card.nfc_serial, savedAt: Date.now(), dev: true }),
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-anon-key', 'x-privy-token': `e2e:${player.wallet_address}` },
+        body: JSON.stringify({ wallet: player.wallet_address, nfc: card.nfc_serial, savedAt: Date.now(), reservation: reservedBody.reservation }),
       });
       if (!claimed.ok) throw new Error(`card-room claim failed for ${card.nfc_serial}`);
     }
   }
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
-  await start.evaluate((button: HTMLElement) => button.click());
+  await start.click();
   try {
     await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
-  } catch (err) {
-    const alert = host.getByRole('alert');
-    const detail = (await alert.isVisible().catch(() => false)) ? await alert.innerText() : host.url();
-    throw new Error(`start game stayed off /game: ${detail}`);
+  } catch {
+    if (await start.isEnabled().catch(() => false)) await start.click();
+    try {
+      await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
+    } catch {
+      const alert = host.getByRole('alert');
+      const detail = (await alert.isVisible().catch(() => false)) ? await alert.innerText() : host.url();
+      throw new Error(`start game stayed off /game: ${detail}`);
+    }
   }
   for (const player of players) {
     await expect(player).toHaveURL(/\/game/, { timeout: 20_000 });

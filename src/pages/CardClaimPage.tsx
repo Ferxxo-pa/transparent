@@ -97,6 +97,7 @@ const CardClaimInner: React.FC<{
   const [spice, setSpice] = useState('mild');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
   const { joinGame } = useGame();
   const { publicKey, displayName, signMessage } = usePrivyWallet();
   const tapGeneration = useRef(0);
@@ -448,9 +449,28 @@ const CardClaimInner: React.FC<{
                 ? 'This card has moved on. Game-key cards stay with the finder.'
                 : 'In your hand'}
             </p>
-            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => (result?.result === 'owner_tap' ? play() : undefined)}>
+            <button
+              type="button"
+              className="btn btn-degen"
+              style={{ width: '100%', marginTop: 22 }}
+              onClick={() => {
+                if (result?.result === 'owner_tap') {
+                  navigate(`/create?card=${encodeURIComponent(result.card?.id ?? '')}&serial=${encodeURIComponent(serial ?? '')}`);
+                  return;
+                }
+                setShowHistory(true);
+              }}
+            >
               {result?.result === 'owner_tap' ? 'play' : 'card history'}
             </button>
+            {showHistory && result?.result !== 'owner_tap' && (
+              <ul className="mono" style={{ paddingLeft: 18, margin: '12px 0 0', fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.6 }}>
+                {(result?.history ?? []).length === 0 && <li>No ownership changes yet.</li>}
+                {(result?.history ?? []).map((row, index) => (
+                  <li key={`${row.event ?? 'move'}-${index}`}>{row.event ?? 'move'}: {row.from_wallet || 'custody'} → {row.to_wallet || 'unknown'}</li>
+                ))}
+              </ul>
+            )}
           </>
         )}
 

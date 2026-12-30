@@ -308,6 +308,15 @@ const restServer = http.createServer(async (req, res) => {
       });
       return json(res, chain.status, await chain.json().catch(() => ({})));
     }
+    if (url.pathname === '/functions/v1/powerup-escrow' && req.method === 'POST') {
+      const body = await readBody(req);
+      const escrow = await fetch(`http://127.0.0.1:${ESCROW_PORT}/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: req.headers.authorization ?? `Bearer ${SERVICE}` },
+        body: JSON.stringify(body),
+      });
+      return json(res, escrow.status, await escrow.json().catch(() => ({})));
+    }
     if (url.pathname.startsWith('/rest/v1/')) return await rest(req, res, url);
     return json(res, 404, { message: 'not found' });
   } catch (err) {

@@ -74,6 +74,15 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
           PGPASSWORD: postgres
         run: node scripts/round11-lifecycle.mjs
+      - name: Round 12 abandoned deposit, refund, and recovery
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+          PGPASSWORD: postgres
+        run: node scripts/round12-lifecycle.mjs
+      - name: Round 12 missing hand, roster, and return attempt
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round12-regression.sql
       - name: Round 11 signature, return, and draw uniqueness
         env:
           PGPASSWORD: postgres

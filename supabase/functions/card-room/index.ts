@@ -188,9 +188,7 @@ serve(async (req) => {
         const { data: history } = await supabase.from('powerup_history').select('from_wallet, to_wallet, event, created_at, tx_sig').eq('card_id', started.card_id).order('created_at', { ascending: true });
         const currentHolder = String(owned?.owner_wallet ?? '');
         const firstFinder = owned?.first_finder ?? null;
-        const tapState = currentHolder === wallet
-          ? (firstFinder === wallet && (history ?? []).length === 0 ? 'first_claim' : 'current_owner')
-          : 'former_owner';
+        const tapState = currentHolder === wallet ? 'current_owner' : 'former_owner';
         if (body.reservation) {
           const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
           if (usedError) return respond({ error: 'could not finish this tap' }, 409);
@@ -199,7 +197,7 @@ serve(async (req) => {
           ok: true,
           action: 'claim-powerup',
           tapState,
-          journey: tapState !== 'first_claim',
+          journey: true,
           card: owned,
           history: history ?? [],
           firstFinder,

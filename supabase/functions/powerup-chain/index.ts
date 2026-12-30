@@ -88,9 +88,10 @@ serve(async (req) => {
         await supabase.from('powerup_claims').update({ confirmed_at: new Date().toISOString() }).eq('id', claim.id);
         return respond({ ok: true, signature: verified.signature });
       }
-      if (verified.pending) return respond({ error: verified.error }, 409);
-      const expired = verified.failed || await blockhashExpired(umi, claim.tx_last_valid_height);
+      if (verified.pending || verified.rpcError) return respond({ error: verified.error }, 409);
+      const expired = await blockhashExpired(umi, claim.tx_last_valid_height);
       if (!expired) return respond({ error: verified.error }, 409);
+      if (!verified.missing) return respond({ error: verified.error }, 409);
       await supabase.from('powerup_claims').update({ tx_sig: null, tx_blockhash: null, tx_last_valid_height: null }).eq('id', claim.id).eq('status', 'pending');
     }
     const asset = await fetchAsset(umi, card.mint_address);
@@ -158,9 +159,10 @@ serve(async (req) => {
         }).eq('match_id', body.matchId).eq('card_id', body.cardId);
         return respond({ ok: true, stubbed: false, signature: verified.signature });
       }
-      if (verified.pending) return respond({ error: verified.error }, 409);
-      const expired = Boolean(verified.failed) || await blockhashExpired(umi, draw.transfer_last_valid_height);
+      if (verified.pending || verified.rpcError) return respond({ error: verified.error }, 409);
+      const expired = await blockhashExpired(umi, draw.transfer_last_valid_height);
       if (!expired) return respond({ error: verified.error }, 409);
+      if (!verified.missing) return respond({ error: verified.error }, 409);
       await supabase.from('powerup_draws').update({ transfer_sig: null, transfer_blockhash: null, transfer_last_valid_height: null }).eq('match_id', body.matchId).eq('card_id', body.cardId).eq('lease_owner', body.leaseOwner);
     }
     const asset = await fetchAsset(umi, card.mint_address);

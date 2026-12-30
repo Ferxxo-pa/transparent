@@ -43,7 +43,7 @@ if (isMain) {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const supabase = createClient(url, key);
   const { data, error } = await supabase.from('powerup_cards').select('id, serial, kind, nfc_serial, mint_address, owner_wallet, chain_status, sdm_bound').eq('edition', 'founder');
-  const deposits = await supabase.from('powerup_receipts').select('card_id, accepted, deposit_state, reconciled');
+  const deposits = await supabase.from('powerup_receipts').select('card_id, player_wallet, accepted, deposit_state, reconciled');
   const draws = await supabase.from('powerup_draws').select('card_id, recipient, transfer_status, transfer_sig, transfer_confirmed_at, match_id');
   const registry = await supabase.from('cards').select('uid_hex, status, card_type').eq('card_type', 'ntag424');
   if (error) {
@@ -76,10 +76,14 @@ if (isMain) {
     let expectedOwner = dbOwner;
     if (dbOwner === 'unclaimed') expectedOwner = custody;
     else if (escrow && dbOwner === escrow) expectedOwner = escrow;
-    const openDeposit = (deposits.data ?? []).some((receipt) => receipt.card_id === row.id && !receipt.reconciled && ['broadcast', 'confirmed', 'return_pending'].includes(String(receipt.deposit_state)));
+    const openReceipt = (deposits.data ?? []).find((receipt) => receipt.card_id === row.id && !receipt.reconciled && ['broadcast', 'confirmed', 'return_pending'].includes(String(receipt.deposit_state)));
+    const appliedReceipt = (deposits.data ?? []).find((receipt) => receipt.card_id === row.id && receipt.accepted && String(receipt.deposit_state) === 'applied');
+    const openDeposit = Boolean(openReceipt);
+    const appliedDeposit = Boolean(appliedReceipt) && !openDeposit;
+    const depositor = String(openReceipt?.player_wallet ?? appliedReceipt?.player_wallet ?? '');
     const settled = (draws.data ?? []).find((draw) => draw.card_id === row.id && draw.transfer_status === 'transferred' && draw.transfer_sig && draw.transfer_confirmed_at && draw.recipient === dbOwner);
     const collectionAddress = asset.updateAuthority?.type === 'Collection' ? String(asset.updateAuthority.address) : '';
-    if (!ownerAgrees({ dbOwner, chainOwner: owner, custody, escrow, openDeposit, settledRecipient: settled?.recipient }) || collectionAddress !== collection) continue;
+    if (!ownerAgrees({ dbOwner, chainOwner: owner, custody, escrow, openDeposit, appliedDeposit, depositor, settledRecipient: settled?.recipient }) || collectionAddress !== collection) continue;
     matched += 1;
   }
   const report = {
