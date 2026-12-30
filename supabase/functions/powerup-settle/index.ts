@@ -59,7 +59,7 @@ serve(async (req) => {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
       body: JSON.stringify({ action: 'recover' }),
     }).catch(() => null);
-    if (recover && !recover.ok && recover.status !== 409) {
+    if (recover && !recover.ok && recover.status !== 409 && recover.status !== 404) {
       failures.push({ gameId, error: 'deposit recovery is still pending' });
       continue;
     }

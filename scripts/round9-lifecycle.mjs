@@ -120,6 +120,9 @@ async function rest(req, res, url) {
 const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`);
+    if (url.pathname === '/functions/v1/powerup-escrow' && req.method === 'POST') {
+      return json(res, 200, { ok: true, recovered: 0 });
+    }
     if (url.pathname === '/functions/v1/powerup-chain' && req.method === 'POST') {
       const body = await readBody(req);
       if (!confirmations) return json(res, 409, { error: 'transfer not confirmed' });

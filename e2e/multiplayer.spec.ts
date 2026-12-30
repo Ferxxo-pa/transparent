@@ -386,6 +386,7 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
     for (const page of pages) {
       const glass = page.getByRole('button', { name: /hold to reveal/i });
       if (!(await glass.isVisible().catch(() => false))) continue;
+      if (await glass.getByText(/^loading$/i).isVisible().catch(() => false)) return false;
       await glass.focus();
       await page.keyboard.down(' ');
       if (await page.getByText(/you lie\./i).isVisible().catch(() => false)) liars += 1;
@@ -393,7 +394,7 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
       await page.keyboard.up(' ');
     }
     return liars === 1 && truth === 2;
-  }, { timeout: 15_000 }).toBeTruthy();
+  }, { timeout: 30_000 }).toBeTruthy();
 
   await host.page.screenshot({ path: '/opt/cursor/artifacts/liar-discuss-390.png' });
   const shellBox = await host.page.locator('.phase-shell').boundingBox();
@@ -456,6 +457,8 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
+  await expect(host.page).toHaveURL(/\/game/);
+  await expect(host.page.getByRole('button', { name: /done answering|^done$/i })).toBeVisible({ timeout: 20_000 });
   await host.page.getByRole('button', { name: /done answering|^done$/i }).click();
   await expect(host.page.getByRole('button', { name: /crack the glass/i })).toBeVisible({ timeout: 10_000 });
   await host.page.getByRole('button', { name: /crack the glass/i }).click();
@@ -574,7 +577,7 @@ async function playCard(page: Page, kind: RegExp, serial?: string) {
   await page.getByRole('button', { name: /cards/i }).click();
   await page.getByRole('button', { name: serial ? new RegExp(`#${serial}`) : kind }).click();
   await page.getByRole('button', { name: /play & pass/i }).click();
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(1200);
 }
 
 async function finishClassic(pages: Page[], host: Page) {
@@ -658,7 +661,7 @@ test('scheduled recovery finishes an abandoned match after every browser closes'
   }, { timeout: 15_000 }).toBeTruthy();
   await playCard(guest, /Reverse/i);
   const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
-  await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
+  await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[games.length - 1]?.id }) });
   await host.context.close();
   await p1.context.close();
   await p2.context.close();

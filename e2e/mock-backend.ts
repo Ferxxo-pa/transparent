@@ -936,6 +936,13 @@ const server = http.createServer(async (req, res) => {
         if (body.gameId) return json(res, 400, { error: 'circulation needs 3 players' });
         continue;
       }
+      for (const receipt of db.powerup_receipts) {
+        if (receipt.game_id !== game.id || receipt.reconciled || receipt.accepted) continue;
+        if (receipt.deposit_state === 'return_pending' && Number(receipt.return_after ?? 0) <= Date.now()) {
+          receipt.deposit_state = 'returned';
+          receipt.reconciled = true;
+        }
+      }
       const open = db.powerup_receipts.filter((receipt) => receipt.game_id === game.id && !receipt.reconciled && ['broadcast', 'confirmed', 'return_pending'].includes(String(receipt.deposit_state)));
       if (open.length) {
         if (body.gameId) return json(res, 409, { error: 'unresolved deposit receipts remain' });
@@ -1013,10 +1020,10 @@ const server = http.createServer(async (req, res) => {
     return json(res, 404, { error: 'use card-room to claim a physical card' });
   }
   if (url.pathname.startsWith('/functions/v1/powerup-escrow') && req.method === 'POST') {
-    if (!String(req.headers.authorization ?? '').startsWith('Bearer ') || !req.headers['x-privy-token']) {
+    const body = await readBody(req) as Row;
+    if (body.action !== 'recover' && (!String(req.headers.authorization ?? '').startsWith('Bearer ') || !req.headers['x-privy-token'])) {
       return json(res, 401, { error: 'authorization required' });
     }
-    const body = await readBody(req) as Row;
     const game = db.games.find((g) => g.id === body.gameId);
     if (body.action === 'recover') {
       if (!String(req.headers.authorization ?? '').includes('e2e-scheduler') && !String(req.headers.authorization ?? '').startsWith('Bearer ')) {
@@ -1142,13 +1149,14 @@ const server = http.createServer(async (req, res) => {
         return json(res, 409, { error: 'this deposit signature was already used' });
       }
       prior.pending_sig = prior.pending_sig ?? txSig;
+      if (prior.confirm_after && Date.now() < Number(prior.confirm_after)) {
+        await new Promise((resolve) => setTimeout(resolve, Number(prior.confirm_after) - Date.now()));
+      }
+      if (txSig === 'fail-confirm') return json(res, 409, { error: 'transfer confirmation failed' });
       prior.deposit_state = 'confirmed';
       if (!game) return json(res, 404, { error: 'missing game' });
       const kind = String(prior.intent_kind ?? card?.kind);
       const bounty = Number((game.pot_raise as { bounty?: number } | undefined)?.bounty ?? 0);
-      if (prior.confirm_after && Date.now() < Number(prior.confirm_after)) {
-        return json(res, 409, { error: 'transfer not confirmed' });
-      }
       if (game.status === 'gameover' || game.current_round !== prior.round || (kind === 'reverse' && game.game_phase !== 'answering') || (kind === 'double' && (game.game_phase !== 'answering' || bounty !== 20)) || (kind === 'crack' && !['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(String(game.game_phase)))) {
         prior.deposit_state = 'return_pending';
         prior.return_after = Date.now() + 400;
