@@ -118,7 +118,13 @@ async function startGame(host: Page, players: Page[]) {
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.evaluate((button: HTMLElement) => button.click());
-  await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
+  try {
+    await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
+  } catch (err) {
+    const alert = host.getByRole('alert');
+    const detail = (await alert.isVisible().catch(() => false)) ? await alert.innerText() : host.url();
+    throw new Error(`start game stayed off /game: ${detail}`);
+  }
   for (const player of players) {
     await expect(player).toHaveURL(/\/game/, { timeout: 20_000 });
   }
@@ -681,6 +687,7 @@ test('rematch keeps the room, players, and circulated owners', async ({ browser 
     const ready = page.getByRole('button', { name: /ready up/i });
     if (await ready.isVisible().catch(() => false)) await ready.click();
   }
+  await expect(host.page.getByRole('button', { name: /let's go/i })).toBeEnabled({ timeout: 20_000 });
   await startGame(host.page, [p1.page, p2.page]);
   const after = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string }>;
   expect(after.find((c) => c.id === moved!.id)?.owner_wallet).toBe(moved!.owner_wallet);
