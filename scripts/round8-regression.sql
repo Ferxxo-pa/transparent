@@ -60,12 +60,15 @@ begin
   end;
   perform public.mark_game_server();
   update public.games set match_id = 'b5111111-1111-1111-1111-111111111111' where id = 'a4111111-1111-1111-1111-111111111111';
-  begin
-    perform public.accept_play('r8-imm', 'a4111111-1111-1111-1111-111111111111', 'r8-imm', 'alice', 0, 'reverse', 'sig-imm');
+  if (public.accept_play('r8-imm', 'a4111111-1111-1111-1111-111111111111', 'r8-imm', 'alice', 0, 'reverse', 'sig-imm')->>'return') is distinct from 'true' then
     raise exception 'later match accepted';
-  exception when others then
-    if sqlerrm = 'later match accepted' then raise; end if;
-  end;
+  end if;
+  if (select accepted from public.powerup_receipts where id = 'r8-imm') then
+    raise exception 'later match accepted';
+  end if;
+  if (select deposit_state from public.powerup_receipts where id = 'r8-imm') <> 'return_pending' then
+    raise exception 'later match did not persist a return obligation';
+  end if;
   perform public.mark_game_server();
   update public.games set match_id = 'b4111111-1111-1111-1111-111111111111' where id = 'a4111111-1111-1111-1111-111111111111';
   update public.powerup_cards set mint_address = 'mint-changed' where id = 'r8-imm';
