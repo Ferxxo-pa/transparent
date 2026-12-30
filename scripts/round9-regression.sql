@@ -6,8 +6,8 @@ begin
   if not has_table_privilege('anon', 'public.games', 'select') then
     raise exception 'anon is missing select on games';
   end if;
-  if not has_table_privilege('anon', 'public.players', 'insert') then
-    raise exception 'anon is missing insert on players';
+  if has_table_privilege('anon', 'public.players', 'insert') then
+    raise exception 'anon can still insert players';
   end if;
   if not has_table_privilege('anon', 'public.powerup_cards', 'select') then
     raise exception 'anon is missing select on powerup_cards';

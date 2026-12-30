@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { afterpartyHeadline, afterpartyLine, buildAfterparty } from '../lib/afterparty';
-import { supabase } from '../lib/supabase';
+import { readPlayerSession } from '../lib/supabase';
+import { callGameAction } from '../lib/gameAction';
 
 export const AfterpartyCard: React.FC<{ onRematch: () => void }> = ({ onRematch }) => {
   const { gameState } = useGame();
@@ -51,9 +52,14 @@ export const AfterpartyCard: React.FC<{ onRematch: () => void }> = ({ onRematch 
           onChange={(e) => {
             const show = e.target.checked;
             if (!gameState.gameId || !gameState.matchId) return;
-            void supabase.from('name_consent').upsert({ game_id: gameState.gameId, match_id: gameState.matchId, wallet, show_name: show }).then(({ error }) => {
-              if (!error) setConsented(show ? [wallet] : []);
-            });
+            void callGameAction({
+              action: 'name_consent',
+              gameId: gameState.gameId,
+              wallet,
+              sessionToken: readPlayerSession(gameState.gameId),
+              matchId: gameState.matchId,
+              showName: show,
+            }).then(() => setConsented(show ? [wallet] : [])).catch(() => undefined);
           }}
         />
         show my name

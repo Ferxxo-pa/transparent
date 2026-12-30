@@ -16,14 +16,14 @@ export function setGameActionWallet(wallet: string | null) {
 export async function callGameAction<T>(body: Record<string, unknown>): Promise<T> {
   if (!SUPABASE_FUNCTIONS_URL) throw new Error('Supabase Functions URL not configured');
   const token = await readAccessToken();
-  if (!token) throw new Error('player login required');
+  if (!token && body.action !== 'waitlist_join') throw new Error('player login required');
   const res = await fetch(`${SUPABASE_FUNCTIONS_URL}/game-action`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
       apikey: SUPABASE_ANON_KEY,
-      'x-privy-token': token,
+      'x-privy-token': token ?? '',
     },
     body: JSON.stringify({ ...body, wallet: body.wallet || currentWallet }),
   });

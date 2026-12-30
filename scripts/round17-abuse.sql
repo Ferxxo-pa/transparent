@@ -115,7 +115,7 @@ begin
 
   failed := false;
   begin
-    perform public.start_liar_round('a1711111-1111-1111-1111-111111111111', 'host-session-token-17', 0, 'prompt', now(), null, null, null, null, null, null, null);
+    perform public.start_liar_round('a1711111-1111-1111-1111-111111111111'::uuid, 'host-session-token-17'::text, 0, 'prompt'::text, now(), null, null, null, null, null, null, null);
   exception when insufficient_privilege then failed := true;
   end;
   if not failed then raise exception 'anon started a liar round'; end if;
@@ -146,6 +146,47 @@ begin
   end if;
 end $$;
 
+do $$
+declare
+  failed boolean;
+begin
+  failed := false;
+  begin
+    delete from public.players where game_id = 'a1711111-1111-1111-1111-111111111111' and wallet_address = 'mayamaymaya';
+  exception when insufficient_privilege then failed := true;
+  end;
+  if not failed then raise exception 'anon deleted a seated player'; end if;
+
+  failed := false;
+  begin
+    insert into public.votes (game_id, match_id, round, voter_wallet, vote)
+    values ('a1711111-1111-1111-1111-111111111111', 'b1711111-1111-1111-1111-111111111111', 0, 'mayamaymaya', 'fake');
+  exception when insufficient_privilege then failed := true;
+  end;
+  if not failed then raise exception 'anon inserted a victim vote'; end if;
+
+  failed := false;
+  begin
+    update public.games set current_question_text = 'HACKED' where id = 'a1711111-1111-1111-1111-111111111111';
+  exception when insufficient_privilege then failed := true;
+  end;
+  if not failed then raise exception 'anon updated the question text'; end if;
+end $$;
+
+reset role;
+
+set role authenticated;
+do $$
+declare
+  failed boolean;
+begin
+  failed := false;
+  begin
+    delete from public.players where game_id = 'a1711111-1111-1111-1111-111111111111' and wallet_address = 'riorioriorio';
+  exception when insufficient_privilege then failed := true;
+  end;
+  if not failed then raise exception 'authenticated deleted a seated player'; end if;
+end $$;
 reset role;
 
 do $$

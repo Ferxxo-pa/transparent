@@ -1,6 +1,6 @@
 import { createClient, RealtimeChannel } from '@supabase/supabase-js';
-import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_EDGE_GAME_AUTH } from './config';
-import { advancePhaseViaEdge, settleGameViaEdge } from './gameAuth';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config';
+import { settleGameViaEdge } from './gameAuth';
 import { callGameAction } from './gameAction';
 
 // ============================================================
@@ -135,10 +135,9 @@ export async function createGameInDB(data: {
   const insertOnce = async (includeSpice: boolean) => {
     const dbData: Record<string, unknown> = { ...data };
     if (!includeSpice) delete dbData.spice;
-    const { data: game, error } = await supabase.from('games').insert(dbData).select().single();
-    if (error) throw error;
+    const game = await callGameAction<GameRow>({ action: 'create_game', wallet: data.host_wallet, game: dbData });
     if (game.question_mode) game.question_mode = modeFromDb(game.question_mode) as GameRow['question_mode'];
-    return game as GameRow;
+    return game;
   };
   try {
     return await insertOnce(true);
@@ -164,34 +163,16 @@ export async function getGameByRoomCode(roomCode: string): Promise<GameRow | nul
   return data ?? null;
 }
 
-/** Columns the escrow-hardening migration protects at the DB level — anon
- *  clients cannot write them directly; changes must go through the
- *  advance-phase Edge Function, which verifies a wallet signature. */
-const PROTECTED_GAME_COLUMNS = new Set([
-  'status',
-  'game_phase',
-  'current_round',
-  'current_question_index',
-  'current_hot_seat_player',
-  'storyteller_choice',
-  'current_round_mode',
-  'storyteller_prompt',
-  'current_question_text',
-  'phase_deadline_at',
-  'hot_seat_history',
-]);
-
 export async function updateGameStatus(
   gameId: string,
   updates: Partial<GameRow>
 ) {
-  const touchesProtected = Object.keys(updates).some((k) => PROTECTED_GAME_COLUMNS.has(k));
-  if (USE_EDGE_GAME_AUTH && touchesProtected) {
-    await advancePhaseViaEdge(gameId, updates as Record<string, unknown>);
-    return;
-  }
-  const { error } = await supabase.from('games').update(updates).eq('id', gameId);
-  if (error) throw error;
+  await callGameAction({
+    action: 'update_game',
+    gameId,
+    sessionToken: readPlayerSession(gameId),
+    updates,
+  });
 }
 
 export async function addPlayerToDB(data: {
@@ -201,22 +182,21 @@ export async function addPlayerToDB(data: {
   has_paid: boolean;
   joined_round?: number;
 }): Promise<PlayerRow> {
-  const { data: player, error } = await supabase
-    .from('players')
-    .upsert(data, { onConflict: 'game_id,wallet_address', ignoreDuplicates: false })
-    .select()
-    .single();
-  if (error) throw error;
-  return player;
+  return callGameAction<PlayerRow>({
+    action: 'join_player',
+    gameId: data.game_id,
+    wallet: data.wallet_address,
+    name: data.display_name,
+  });
 }
 
 export async function readyUpPlayer(gameId: string, walletAddress: string): Promise<void> {
-  const { error } = await supabase
-    .from('players')
-    .update({ is_ready: true })
-    .eq('game_id', gameId)
-    .eq('wallet_address', walletAddress);
-  if (error) throw error;
+  await callGameAction({
+    action: 'ready_player',
+    gameId,
+    wallet: walletAddress,
+    sessionToken: readPlayerSession(gameId),
+  });
 }
 
 export async function getPlayersForGame(gameId: string): Promise<PlayerRow[]> {
@@ -236,13 +216,15 @@ export async function insertVote(data: {
   voter_wallet: string;
   vote: 'transparent' | 'fake';
 }): Promise<VoteRow> {
-  const { data: vote, error } = await supabase
-    .from('votes')
-    .insert(data)
-    .select()
-    .single();
-  if (error) throw error;
-  return vote;
+  return callGameAction<VoteRow>({
+    action: 'cast_vote',
+    gameId: data.game_id,
+    wallet: data.voter_wallet,
+    sessionToken: readPlayerSession(data.game_id),
+    matchId: data.match_id,
+    round: data.round,
+    vote: data.vote,
+  });
 }
 
 export async function getVotesForRound(gameId: string, round: number, matchId?: string | null): Promise<VoteRow[]> {
@@ -266,13 +248,15 @@ export async function submitQuestionToDB(data: {
   submitter_wallet: string;
   question_text: string;
 }): Promise<QuestionSubmissionRow> {
-  const { data: question, error } = await supabase
-    .from('question_submissions')
-    .insert(data)
-    .select()
-    .single();
-  if (error) throw error;
-  return question;
+  return callGameAction<QuestionSubmissionRow>({
+    action: 'submit_question',
+    gameId: data.game_id,
+    wallet: data.submitter_wallet,
+    sessionToken: readPlayerSession(data.game_id),
+    matchId: data.match_id,
+    round: data.round,
+    questionText: data.question_text,
+  });
 }
 
 export async function voteForQuestionInDB(
@@ -511,13 +495,15 @@ export async function placePrediction(data: {
   predicted_winner_wallet: string;
   amount_lamports: number;
 }): Promise<PredictionRow> {
-  const { data: row, error } = await supabase
-    .from('predictions')
-    .insert(data)
-    .select()
-    .single();
-  if (error) throw error;
-  return row;
+  return callGameAction<PredictionRow>({
+    action: 'place_prediction',
+    gameId: data.game_id,
+    wallet: data.bettor_wallet,
+    sessionToken: readPlayerSession(data.game_id),
+    bettorName: data.bettor_name,
+    predictedWinner: data.predicted_winner_wallet,
+    amountLamports: data.amount_lamports,
+  });
 }
 
 export async function getPredictionsForGame(gameId: string): Promise<PredictionRow[]> {
@@ -531,17 +517,7 @@ export async function getPredictionsForGame(gameId: string): Promise<PredictionR
 }
 
 export async function settlePredictions(gameId: string): Promise<void> {
-  if (USE_EDGE_GAME_AUTH) {
-    // Hardened mode: anon cannot update predictions — the settle-game
-    // function verifies the host's signature and marks them settled.
-    await settleGameViaEdge({ gameId, action: 'settle_predictions' });
-    return;
-  }
-  const { error } = await supabase
-    .from('predictions')
-    .update({ settled: true })
-    .eq('game_id', gameId);
-  if (error) throw error;
+  await settleGameViaEdge({ gameId, action: 'settle_predictions' });
 }
 
 // ── Player Stats ───────────────────────────────────────────
@@ -585,16 +561,19 @@ export async function upsertPlayerStats(
 
     const c = existing ?? { games_played: 0, sol_won: 0, sol_lost: 0, total_transparent_votes: 0, total_fake_votes: 0 };
 
-    await supabase.from('player_stats').upsert({
-      wallet_address: walletAddress,
-      display_name: displayName,
-      games_played: c.games_played + delta.games,
-      sol_won: c.sol_won + delta.solWon,
-      sol_lost: c.sol_lost + delta.solLost,
-      total_transparent_votes: c.total_transparent_votes + delta.transparentVotes,
-      total_fake_votes: c.total_fake_votes + delta.fakeVotes,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'wallet_address' });
+    await callGameAction({
+      action: 'upsert_stats',
+      gameId: 'stats',
+      wallet: walletAddress,
+      displayName,
+      stats: {
+        games_played: c.games_played + delta.games,
+        sol_won: c.sol_won + delta.solWon,
+        sol_lost: c.sol_lost + delta.solLost,
+        total_transparent_votes: c.total_transparent_votes + delta.transparentVotes,
+        total_fake_votes: c.total_fake_votes + delta.fakeVotes,
+      },
+    });
   } catch (err) {
     console.warn('[stats] upsertPlayerStats failed:', err);
   }

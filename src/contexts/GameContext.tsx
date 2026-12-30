@@ -2081,7 +2081,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (!stillThisRoom()) return;
       const game = gameRes.data;
       if (!gameRes.error && game && walletRef.current?.publicKey?.toBase58() === game.host_wallet) {
-        await supabase.from('games').update({ host_seen_at: new Date().toISOString() }).eq('id', gameId);
+        await callGameAction({ action: 'update_game', gameId, sessionToken: readPlayerSession(gameId), updates: { host_seen_at: new Date().toISOString() } });
       }
       if (gameRes.error || !game) {
         setRefreshError('Your saved game may be out of date. We could not refresh it.');
@@ -2299,11 +2299,11 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
 
         // Remove player from DB
-        await supabase
-          .from('players')
-          .delete()
-          .eq('game_id', gameId)
-          .eq('wallet_address', wallet.publicKey.toBase58());
+        await callGameAction({
+          action: 'leave_player',
+          gameId,
+          sessionToken: readPlayerSession(gameId),
+        });
 
         // If host leaves, cancel the game so all clients get notified
         if (isHost) {
@@ -2373,11 +2373,12 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     // Remove player from DB
     try {
-      await supabase
-        .from('players')
-        .delete()
-        .eq('game_id', gameId)
-        .eq('wallet_address', playerWallet);
+      await callGameAction({
+        action: 'leave_player',
+        gameId,
+        sessionToken: readPlayerSession(gameId),
+        target: playerWallet,
+      });
     } catch (err) {
       console.warn('[approveLeave] Remove failed:', err);
     }
@@ -2992,6 +2993,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return;
     }
     if (!matchId) { setError('could not reset the match'); return; }
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (wallet) await bindPlayerSession(state.gameId, wallet);
     const players = await getPlayersForGame(state.gameId);
     setGameState((prev) => prev ? {
       ...prev,

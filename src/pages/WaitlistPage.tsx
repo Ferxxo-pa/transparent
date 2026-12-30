@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
-import { supabase } from '../lib/supabase';
+import { callGameAction } from '../lib/gameAction';
 import { Blobs, BackButton } from '../components';
 import { errorMessage } from '../lib/errors';
 
@@ -20,10 +20,7 @@ export const WaitlistPage: React.FC = () => {
     setLoading(true);
     setError(null);
     try {
-      const { error: err } = await supabase
-        .from('waitlist')
-        .upsert({ email: email.trim().toLowerCase(), name: name.trim() || null }, { onConflict: 'email', ignoreDuplicates: true });
-      if (err) throw err;
+      await callGameAction({ action: 'waitlist_join', email: email.trim().toLowerCase(), displayName: name.trim() || null });
       setDone(true);
     } catch (e) {
       setError(errorMessage(e, 'something went wrong — try again'));

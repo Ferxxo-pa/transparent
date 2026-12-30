@@ -101,6 +101,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round17-abuse.sql
+      - name: Round 18 write lockdown and session expiry
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round18-regression.sql
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:
@@ -114,7 +118,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Deno transaction message tests
-        run: deno test --allow-net --allow-env --node-modules-dir=none tests/tx-message.deno.ts
+        run: deno test --allow-net --allow-env --node-modules-dir=none tests/tx-message.deno.ts tests/privy-auth.deno.ts
       - run: npm run typecheck
       - name: Typecheck Edge Functions
         run: |

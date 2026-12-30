@@ -61,8 +61,7 @@ export async function verifyPrivyAccessToken(
   if (typeof iss !== 'string' || !allowedIss.has(iss)) throw new Error('unexpected privy issuer');
   if (payload.aud !== appId) throw new Error('privy token audience mismatch');
 
-  const exp = payload.exp;
-  if (typeof exp !== 'number' || exp * 1000 < Date.now() - 30_000) throw new Error('privy token expired');
+  assertPrivyClaims(payload);
   const sub = payload.sub;
   if (typeof sub !== 'string' || !sub.startsWith('did:privy:')) throw new Error('unexpected privy subject');
 
@@ -85,4 +84,18 @@ export async function verifyPrivyAccessToken(
   );
   if (!ok) throw new Error('invalid privy signature');
   return { userId: sub };
+}
+
+const PRIVY_LEEWAY_MS = 30_000;
+
+export function assertPrivyClaims(payload: Record<string, unknown>, now = Date.now()): void {
+  const exp = payload.exp;
+  if (typeof exp !== 'number' || exp * 1000 < now - PRIVY_LEEWAY_MS) throw new Error('privy token expired');
+  const nbf = payload.nbf;
+  if (nbf !== undefined && (typeof nbf !== 'number' || nbf * 1000 > now + PRIVY_LEEWAY_MS)) {
+    throw new Error('privy token is not valid yet');
+  }
+  const iat = payload.iat;
+  if (typeof iat !== 'number' || iat * 1000 > now + PRIVY_LEEWAY_MS) throw new Error('privy token issued in the future');
+  if (typeof exp === 'number' && iat > exp) throw new Error('privy token issued after expiry');
 }
