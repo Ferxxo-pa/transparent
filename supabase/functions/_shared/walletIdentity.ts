@@ -17,7 +17,9 @@ export function solanaLinkedWallet(accounts: LinkedAccount[] | undefined): strin
 }
 
 export function localFixtureEnabled(): boolean {
-  return Deno.env.get('POWERUP_LOCAL_FIXTURE') === 'true';
+  if (Deno.env.get('POWERUP_LOCAL_FIXTURE') !== 'true') return false;
+  const url = Deno.env.get('SUPABASE_URL') ?? '';
+  return url.includes('localhost') || url.includes('127.0.0.1');
 }
 
 export async function resolveSolanaWallet(opts: {

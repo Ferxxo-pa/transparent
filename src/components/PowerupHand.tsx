@@ -68,7 +68,9 @@ export const PowerupHand: React.FC = () => {
     const pendingRes = await callEscrow({ action: 'pending', gameId: gameState.gameId, wallet });
     const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; card_id?: string; round?: number; intent_kind?: string } } | null;
     const pendingReceipt = pendingBody?.receipt;
-    if (pendingReceipt?.id) {
+    if (pendingReceipt?.id && !pendingReceipt.pending_sig) {
+      await callEscrow({ action: 'cancel', receiptId: pendingReceipt.id, gameId: gameState.gameId, wallet });
+    } else if (pendingReceipt?.id) {
       const resumed = await callEscrow({
         action: 'confirm',
         receiptId: pendingReceipt.id,

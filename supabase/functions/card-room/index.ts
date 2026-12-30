@@ -68,19 +68,17 @@ serve(async (req) => {
         const { data: card } = await supabaseEarly.from('cards').select('id, last_counter, status').eq('uid_hex', uid).maybeSingle();
         if (!card || card.status === 'blocked') return respond({ error: 'this tap could not be verified' }, 400);
         if (verified.counter <= Number(card.last_counter ?? 0)) return respond({ error: 'Tap your card again to get a fresh link' }, 409);
-        const { error: bumpErr } = await supabaseEarly.from('cards').update({ last_counter: verified.counter, last_tap_at: new Date().toISOString() }).eq('id', card.id).lt('last_counter', verified.counter);
-        if (bumpErr) return respond({ error: 'could not reserve this tap' }, 500);
       }
       const reservation = crypto.randomUUID();
-      await supabaseEarly.from('tap_reservations').insert({
-        id: reservation,
-        picc: body.picc ?? null,
-        cmac: body.cmac ?? null,
-        dev: Boolean(body.dev),
-        uid_hex: uid || null,
-        tap_counter: counter,
-        expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+      const { error: reserveError } = await supabaseEarly.rpc('reserve_card_tap', {
+        p_id: reservation,
+        p_uid: uid,
+        p_counter: counter,
+        p_picc: body.picc ?? null,
+        p_cmac: body.cmac ?? null,
+        p_dev: Boolean(body.dev && Deno.env.get('CARD_KEY_DEV') === 'true'),
       });
+      if (reserveError) return respond({ error: reserveError.message }, 409);
       return respond({ ok: true, reservation });
     }
     if (body.action === 'approve') {

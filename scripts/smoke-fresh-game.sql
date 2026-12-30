@@ -73,10 +73,7 @@ select public.cast_question_vote(
   (select id from public.question_submissions where game_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3' limit 1)
 );
 select public.initialize_next_round('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3', 0, 'maya', false);
-do $$ begin
-  perform public.mark_game_server();
-  update public.games set game_phase = 'voting-question' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3';
-end $$;
+select public.advance_phase_server('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3', 'submitting-questions', 'voting-question');
 insert into public.question_submissions (game_id, match_id, round, submitter_wallet, question_text)
 values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3', 1, 'host', 'what happened next');
 select public.cast_question_vote(
@@ -101,11 +98,16 @@ begin
     raise exception 'FFA liar deadline missing';
   end if;
 end $$;
+select public.advance_phase_server('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 'liar-discuss', 'liar-vote');
+insert into public.player_sessions (game_id, wallet, token)
+values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'host', 'ffa-token-12345678');
+select public.reveal_and_score_liar('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'ffa-token-12345678');
 do $$ begin
   perform public.mark_game_server();
-  update public.games set game_phase = 'answering', current_hot_seat_player = 'maya' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4';
+  update public.games set ffa_bag = array['classic'] where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4';
 end $$;
-select public.pass_and_advance('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'maya', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 1, 'rio', 2, 2, 'done', 'classic');
+select public.initialize_next_round('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 1, 'rio', false);
+select public.pass_and_advance('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'rio', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 2, 'host', 3, 2, 'done', 'classic');
 reset role;
 select set_config('request.jwt.claim.role', 'postgres', false);
 update public.games set status = 'gameover' where room_code in ('501-501', '502-502', '503-503');

@@ -40,7 +40,7 @@ test('mock claims transfer the existing custody asset', () => {
 
 test('lifecycle script requires match, card, sender, and recipient', () => {
   const source = readFileSync(new URL('../scripts/staging-lifecycle.sh', import.meta.url), 'utf8');
-  for (const key of ['MATCH_ID', 'CARD_ID', 'SENDER', 'RECIPIENT', 'NEXT_MATCH_ID']) {
+  for (const key of ['MATCH_ID', 'CARD_ID', 'SENDER', 'RECIPIENT', 'STAGE', 'NEXT_MATCH_ID']) {
     assert.match(source, new RegExp(key));
   }
   assert.match(source, /verify-founder-assets/);

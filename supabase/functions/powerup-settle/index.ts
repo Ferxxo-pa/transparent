@@ -106,7 +106,21 @@ serve(async (req) => {
         continue;
       }
       if (logged?.transfer_status === 'transferred' && logged?.counts_applied) {
+        const { data: settledCard } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
+        const moved = {
+          id: play.cardId,
+          serial: String(settledCard?.serial ?? ''),
+          kind: String(settledCard?.kind ?? play.kind),
+          ownerWallet: recipient,
+          edition: String(settledCard?.edition ?? 'first'),
+          gamesPlayed: Number(settledCard?.games_played ?? 0),
+          tablesPlayed: Number(settledCard?.tables_played ?? 0),
+          uses: Number(settledCard?.uses ?? 0),
+        };
         if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
+        for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
+        hands[recipient] = [...(hands[recipient] ?? []).filter((c) => c.id !== play.cardId), moved];
+        archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []).filter((c) => c.id !== play.cardId), moved];
         continue;
       }
       if (logged.lease_owner !== owner) {
@@ -115,7 +129,7 @@ serve(async (req) => {
       }
       let signature = logged.transfer_sig as string | null;
       const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
-      if (chainOn && !signature) {
+      if (chainOn) {
         const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },

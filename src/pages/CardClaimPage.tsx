@@ -122,8 +122,11 @@ const CardClaimInner: React.FC<{
       pendingReservation = Promise.resolve(existing);
     } else if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
       sessionStorage.removeItem('transparent_tap_reservation');
+      const started = tapKey;
       pendingReservation = reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
         .then((held) => {
+          if (sessionStorage.getItem('transparent_tap_reservation_key') === 'cancelled') return held.reservation;
+          if (started !== `${queryPicc}:${queryCmac}:${queryDev ? 'dev' : ''}`) return held.reservation;
           sessionStorage.setItem('transparent_tap_reservation', held.reservation);
           sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
           return held.reservation;
@@ -183,11 +186,12 @@ const CardClaimInner: React.FC<{
           dev: queryDev || (!tap && !stored),
         });
         reservation = held.reservation;
-        sessionStorage.setItem('transparent_tap_reservation', reservation);
+        if (sessionStorage.getItem('transparent_tap_reservation_key') !== 'cancelled') {
+          sessionStorage.setItem('transparent_tap_reservation', reservation);
+        }
       }
       const walletMessage = `transparent-wallet:${wallet}`;
-      const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
-      const opened = await openCardRoom({
+      const openOnce = (walletSignature: string) => openCardRoom({
         picc: tap?.picc ?? stored?.picc,
         cmac: tap?.cmac ?? stored?.cmac,
         savedAt: stored?.savedAt ?? Date.now(),
@@ -199,8 +203,17 @@ const CardClaimInner: React.FC<{
         questionMode,
         spice,
         walletMessage,
-        walletSignature: signed ? btoa(String.fromCharCode(...signed)) : '',
+        walletSignature,
       });
+      let opened;
+      try {
+        opened = await openOnce('');
+      } catch (err) {
+        if (!(err instanceof Error) || !/wallet ownership proof|log in/i.test(err.message)) throw err;
+        const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
+        opened = await openOnce(signed ? btoa(String.fromCharCode(...signed)) : '');
+      }
+      if (sessionStorage.getItem('transparent_tap_reservation_key') === 'cancelled') return;
       if (opened.action === 'claim-powerup') {
         sessionStorage.removeItem(TAP_KEY);
         sessionStorage.removeItem('transparent_tap_reservation');
@@ -369,7 +382,7 @@ const CardClaimInner: React.FC<{
               style={{ width: '100%', marginTop: 10, height: 48 }}
               onClick={() => {
                 sessionStorage.removeItem('transparent_tap_reservation');
-                sessionStorage.removeItem('transparent_tap_reservation_key');
+                sessionStorage.setItem('transparent_tap_reservation_key', 'cancelled');
                 sessionStorage.removeItem(TAP_KEY);
                 pendingReservation = null;
                 navigate('/');

@@ -41,6 +41,14 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round7-regression.sql
+      - name: Round 8 acceptance, deposit, vote, and question regressions
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round8-regression.sql
+      - name: Simulated chain lifecycle on Postgres
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round9-lifecycle.sql
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:

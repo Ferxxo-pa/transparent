@@ -756,7 +756,10 @@ test('one reverse asset moves through three games and three owners', async ({ br
       await startGame(host.page, [p1.page, p2.page]);
     }
   }
-  expect(new Set(owners).size).toBe(3);
+  const draws = await fetch(`${BACKEND}/rest/v1/powerup_draws?select=card_id,recipient,transfer_status`).then((r) => r.json()) as Array<{ card_id?: string; recipient?: string; transfer_status?: string }>;
+  const cardDraws = draws.filter((row) => row.card_id === cardId && row.transfer_status === 'transferred');
+  expect(cardDraws).toHaveLength(3);
+  expect(cardDraws.map((row) => row.recipient)).toEqual(owners);
   const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=from_wallet,to_wallet,card_id`).then((r) => r.json()) as Array<{ from_wallet?: string; to_wallet?: string; card_id?: string }>;
   expect(history.filter((row) => row.card_id === cardId)).toHaveLength(3);
   await closeAll(host, p1, p2);

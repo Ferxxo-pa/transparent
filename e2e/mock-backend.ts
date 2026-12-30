@@ -437,6 +437,10 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     if (!game || game.current_round !== body.p_round || game.game_phase !== 'voting-question') {
       return json(res, 409, { message: 'vote is for another round' });
     }
+    const q = db.question_submissions.find((row) => row.id === body.p_question_id);
+    if (!q || q.match_id !== game.match_id || q.round !== body.p_round) {
+      return json(res, 409, { message: 'question not found for this match' });
+    }
     const exists = db.question_votes.find((v) => v.match_id === game.match_id && v.round === body.p_round && v.voter_wallet === body.p_voter);
     if (exists) return json(res, 409, { message: 'already voted on a question this round' });
     db.question_votes.push({
@@ -447,7 +451,6 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
       voter_wallet: body.p_voter,
       question_id: body.p_question_id,
     });
-    const q = db.question_submissions.find((row) => row.id === body.p_question_id);
     if (q) q.votes = Number(q.votes ?? 0) + 1;
     return json(res, 200, null);
   }
@@ -1029,6 +1032,14 @@ const server = http.createServer(async (req, res) => {
         return json(res, 200, { ok: true, reconciled: true, receipt: prior.id });
       }
       const kind = String(prior.intent_kind ?? card?.kind);
+      if (game.match_id !== prior.match_id) return json(res, 409, { error: 'play intent does not match this deposit' });
+      if (kind === 'reverse' && game.game_phase !== 'answering') return json(res, 409, { error: 'reverse is not playable now' });
+      if (kind === 'double' && (game.game_phase !== 'answering' || Number((game.pot_raise as { bounty?: number } | undefined)?.bounty ?? 0) !== 20)) {
+        return json(res, 409, { error: 'double it needs a 20 pot' });
+      }
+      if (kind === 'crack' && !['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(String(game.game_phase))) {
+        return json(res, 409, { error: 'crack the glass during the grill' });
+      }
       const state = (game.powerup_state ?? { hands: {}, plays: [] }) as { hands: Record<string, Row[]>; plays: Row[] };
       state.hands[owner] = (state.hands[owner] ?? []).filter((row) => row.id !== prior.card_id);
       state.plays = [...(state.plays ?? []), { cardId: prior.card_id, playerWallet: owner, round: prior.round, kind }];

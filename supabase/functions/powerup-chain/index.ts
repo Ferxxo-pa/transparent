@@ -17,6 +17,25 @@ function payerBytes(secret: string): Uint8Array {
   return base58.serialize(trimmed);
 }
 
+async function verifyCoreMove(
+  umi: ReturnType<typeof createUmi>,
+  signature: string,
+  mint: string,
+  recipient: string,
+): Promise<{ ok: true } | { ok: false; missing?: boolean; error: string }> {
+  const status = (await umi.rpc.getSignatureStatuses([base58.serialize(signature)]))?.[0];
+  if (!status) return { ok: false, missing: true, error: 'transfer signature not found' };
+  if (status.error) return { ok: false, error: 'transfer failed' };
+  if (status.commitment !== 'confirmed' && status.commitment !== 'finalized') {
+    return { ok: false, error: 'transfer not confirmed' };
+  }
+  const fetched = await umi.rpc.getTransaction(base58.serialize(signature));
+  if (!fetched || fetched.meta?.err) return { ok: false, error: 'transfer transaction missing' };
+  const asset = await fetchAsset(umi, mint);
+  if (String(asset.owner) !== recipient) return { ok: false, error: 'chain owner does not match the recipient' };
+  return { ok: true };
+}
+
 async function recentSignature(rpcUrl: string, mint: string): Promise<string | null> {
   const res = await fetch(rpcUrl, {
     method: 'POST',
@@ -75,14 +94,20 @@ serve(async (req) => {
     if (!body.cardId || !body.recipient) return respond({ error: 'card and recipient required' }, 400);
     const { data: claim } = await supabase.from('powerup_claims').select('*').eq('card_id', body.cardId).eq('wallet', body.recipient).in('status', ['pending', 'claimed']).order('created_at', { ascending: false }).limit(1).maybeSingle();
     if (!claim) return respond({ error: 'claim is not pending' }, 409);
-    if (claim.tx_sig) return respond({ ok: true, signature: claim.tx_sig });
     const { data: card } = await supabase.from('powerup_cards').select('mint_address, owner_wallet').eq('id', body.cardId).maybeSingle();
     if (!card?.mint_address) return respond({ error: 'card is not minted' }, 409);
+    if (claim.tx_sig) {
+      const verified = await verifyCoreMove(umi, claim.tx_sig, card.mint_address, body.recipient);
+      if (!verified.ok) return respond({ error: verified.error }, 409);
+      return respond({ ok: true, signature: claim.tx_sig });
+    }
     const asset = await fetchAsset(umi, card.mint_address);
     if (String(asset.owner) === body.recipient) {
-      const recovered = claim.tx_sig || await recentSignature(rpc, card.mint_address);
+      const recovered = await recentSignature(rpc, card.mint_address);
       if (!recovered) return respond({ error: 'claim signature missing for an asset already moved' }, 409);
-      const { error } = await supabase.from('powerup_claims').update({ tx_sig: recovered }).eq('id', claim.id);
+      const verified = await verifyCoreMove(umi, recovered, card.mint_address, body.recipient);
+      if (!verified.ok) return respond({ error: verified.error }, 409);
+      const { error } = await supabase.from('powerup_claims').update({ tx_sig: recovered, confirmed_at: new Date().toISOString() }).eq('id', claim.id);
       if (error) return respond({ error: error.message }, 500);
       return respond({ ok: true, signature: recovered });
     }
@@ -118,17 +143,19 @@ serve(async (req) => {
       .neq('transfer_status', 'transferred')
       .maybeSingle();
     if (!draw) return respond({ error: 'transfer does not match the persisted draw' }, 409);
-    if (draw.transfer_sig) {
-      const status = (await umi.rpc.getSignatureStatuses([base58.serialize(draw.transfer_sig)]))?.[0];
-      if (status && !status.error && (status.commitment === 'confirmed' || status.commitment === 'finalized')) {
-        return respond({ ok: true, stubbed: false, signature: draw.transfer_sig });
-      }
-    }
     const { data: card } = await supabase.from('powerup_cards').select('mint_address, owner_wallet').eq('id', body.cardId).maybeSingle();
     if (!card?.mint_address) return respond({ error: 'card is not minted' }, 409);
+    if (draw.transfer_sig) {
+      const verified = await verifyCoreMove(umi, draw.transfer_sig, card.mint_address, body.recipient);
+      if (verified.ok) {
+        await supabase.from('powerup_draws').update({ transfer_confirmed_at: new Date().toISOString() }).eq('match_id', body.matchId).eq('card_id', body.cardId);
+        return respond({ ok: true, stubbed: false, signature: draw.transfer_sig });
+      }
+      if (!verified.missing) return respond({ error: verified.error }, 409);
+    }
     const asset = await fetchAsset(umi, card.mint_address);
-    if (String(asset.owner) === body.recipient && draw.transfer_sig) {
-      return respond({ ok: true, stubbed: false, signature: draw.transfer_sig });
+    if (String(asset.owner) === body.recipient) {
+      return respond({ error: 'destination already holds the asset but the transfer is not confirmed' }, 409);
     }
     const builder = transfer(umi, {
       asset,
@@ -143,7 +170,7 @@ serve(async (req) => {
       .eq('match_id', body.matchId)
       .eq('card_id', body.cardId)
       .eq('lease_owner', body.leaseOwner)
-      .is('transfer_sig', null);
+      .eq('recipient', body.recipient);
     if (persistError) return respond({ error: persistError.message }, 500);
     const { data: persisted } = await supabase.from('powerup_draws').select('transfer_sig').eq('match_id', body.matchId).eq('card_id', body.cardId).maybeSingle();
     if (persisted?.transfer_sig !== signature) return respond({ error: 'could not persist the signed transfer' }, 409);
