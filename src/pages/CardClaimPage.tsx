@@ -1,0 +1,409 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { usePrivy } from '@privy-io/react-auth';
+import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
+import { openCardRoom, reserveCardTap } from '../lib/cardRoom';
+import { supabase } from '../lib/supabase';
+import { cardHistoryLine, tapHeadline, type PowerupCard } from '../lib/week1';
+import { useGame } from '../contexts/GameContext';
+import { usePrivyWallet } from '../contexts/PrivyContext';
+import { parseCardToken } from '../../supabase/functions/_shared/cards';
+import { isE2EAuth, readE2ESession } from '../lib/e2eAuth';
+import { ConfettiBurst } from '../components/StageBits';
+
+let pendingReservation: Promise<string> | null = null;
+
+const TAP_KEY = 'transparent_ntag_tap';
+const ROOM_KEY = 'transparent_active_room';
+const TAP_TTL_MS = 5 * 60 * 1000;
+
+interface StoredTap {
+  picc: string;
+  cmac: string;
+  savedAt: number;
+}
+
+function readStoredTap(): StoredTap | null {
+  try {
+    const raw = sessionStorage.getItem(TAP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as StoredTap;
+    if (!parsed?.picc || !parsed?.cmac) return null;
+    if (Date.now() - parsed.savedAt > TAP_TTL_MS) {
+      sessionStorage.removeItem(TAP_KEY);
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function PrivyClaimSession() {
+  const privy = usePrivy();
+  return {
+    ready: privy.ready,
+    authenticated: privy.authenticated,
+    login: privy.login,
+    logout: privy.logout,
+    getAccessToken: privy.getAccessToken,
+  };
+}
+
+function e2eClaimSession() {
+  const session = readE2ESession();
+  return {
+    ready: true,
+    authenticated: Boolean(session),
+    login: () => {
+      window.location.assign('/');
+    },
+    logout: async () => {
+      localStorage.removeItem('transparent_e2e_session');
+      window.location.reload();
+    },
+    getAccessToken: async () => (session ? `e2e:${session.userId}` : null),
+  };
+}
+
+export const CardClaimPage: React.FC = () => {
+  if (isE2EAuth()) return <CardClaimInner session={e2eClaimSession()} />;
+  return <PrivyCardClaim />;
+};
+
+const PrivyCardClaim: React.FC = () => {
+  const session = PrivyClaimSession();
+  return <CardClaimInner session={session} />;
+};
+
+const CardClaimInner: React.FC<{
+  session: {
+    ready: boolean;
+    authenticated: boolean;
+    login: () => void;
+    logout: () => Promise<void> | void;
+    getAccessToken: () => Promise<string | null>;
+  };
+}> = ({ session: auth }) => {
+  const { ready, authenticated, login, getAccessToken, logout } = auth;
+  const { cardToken = '' } = useParams<{ cardToken: string }>();
+  const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const [working, setWorking] = useState(false);
+  const [asset, setAsset] = useState<PowerupCard | null>(null);
+  const [holderName, setHolderName] = useState('');
+  const [nickname, setNickname] = useState('');
+  const [questionMode, setQuestionMode] = useState('classic');
+  const [spice, setSpice] = useState('mild');
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<ClaimResult | null>(null);
+  const { joinGame } = useGame();
+  const { publicKey, displayName } = usePrivyWallet();
+
+  const queryPicc = searchParams.get('picc') ?? '';
+  const queryDev = searchParams.get('dev') === '1';
+  const queryCmac = searchParams.get('cmac') ?? '';
+  const queryRoom = (searchParams.get('room') ?? '').replace(/[^0-9]/g, '');
+  const ntagTap = Boolean(queryPicc || queryCmac || (!cardToken && readStoredTap()));
+  const activeRoom = queryRoom || (typeof sessionStorage !== 'undefined' ? (sessionStorage.getItem(ROOM_KEY) ?? '') : '');
+
+  useEffect(() => {
+    if (queryRoom) sessionStorage.setItem(ROOM_KEY, queryRoom);
+    if (!queryPicc && !queryCmac && !queryRoom) return;
+    if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      const stored: StoredTap = { picc: queryPicc.toUpperCase(), cmac: queryCmac.toUpperCase(), savedAt: Date.now() };
+      sessionStorage.setItem(TAP_KEY, JSON.stringify(stored));
+    }
+    window.history.replaceState({}, '', '/c');
+    const existing = sessionStorage.getItem('transparent_tap_reservation');
+    if (existing) {
+      pendingReservation = Promise.resolve(existing);
+    } else if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      pendingReservation = reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
+        .then((held) => {
+          sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          return held.reservation;
+        });
+      void pendingReservation.catch(() => undefined);
+    } else if (queryDev) {
+      pendingReservation = reserveCardTap({ savedAt: Date.now(), dev: true })
+        .then((held) => {
+          sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          return held.reservation;
+        });
+      void pendingReservation.catch(() => undefined);
+    }
+  }, [queryPicc, queryCmac, queryRoom, queryDev]);
+
+  const tap = useMemo(() => {
+    if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      return { picc: queryPicc.toUpperCase(), cmac: queryCmac.toUpperCase() };
+    }
+    return readStoredTap();
+  }, [queryPicc, queryCmac]);
+
+  const parsed = cardToken ? parseCardToken(decodeURIComponent(cardToken)) : null;
+  const devPreview = import.meta.env.DEV && cardToken === 'demo-player';
+  const canClaim = Boolean(parsed || devPreview || tap || queryDev);
+
+  const play = async () => {
+    const wallet = publicKey?.toBase58();
+    if (!wallet) {
+      login();
+      return;
+    }
+    const seatName = nickname.trim() || displayName;
+    if (!seatName) {
+      setError('add a nickname');
+      return;
+    }
+    setWorking(true);
+    setError(null);
+    try {
+      const stored = readStoredTap();
+      const token = await getAccessToken();
+      if (!token) {
+        setError('log in to sit down');
+        setWorking(false);
+        return;
+      }
+      let reservation = sessionStorage.getItem('transparent_tap_reservation');
+      if (!reservation && pendingReservation) reservation = await pendingReservation;
+      if (!reservation && (tap || stored || queryDev)) {
+        const held = await reserveCardTap({
+          picc: tap?.picc ?? stored?.picc,
+          cmac: tap?.cmac ?? stored?.cmac,
+          savedAt: stored?.savedAt ?? Date.now(),
+          dev: queryDev || (!tap && !stored),
+        });
+        reservation = held.reservation;
+        sessionStorage.setItem('transparent_tap_reservation', reservation);
+      }
+      const opened = await openCardRoom({
+        picc: tap?.picc ?? stored?.picc,
+        cmac: tap?.cmac ?? stored?.cmac,
+        savedAt: stored?.savedAt ?? Date.now(),
+        wallet,
+        name: seatName,
+        dev: queryDev || (!tap && !stored),
+        accessToken: token,
+        reservation: reservation ?? undefined,
+        questionMode,
+        spice,
+      });
+      if (opened.action === 'claim-powerup') {
+        sessionStorage.removeItem(TAP_KEY);
+        sessionStorage.removeItem('transparent_tap_reservation');
+        setResult({ ok: true, granted: 0, balance: 0, card: { id: opened.card?.id ?? '', serial: opened.card?.serial ?? '', role: 'player' } });
+        return;
+      }
+      if (!opened.roomCode) throw new Error('could not open the table');
+      sessionStorage.removeItem(TAP_KEY);
+      sessionStorage.removeItem('transparent_tap_reservation');
+      const joined = await joinGame(opened.roomCode, seatName);
+      if (!joined) throw new Error('could not sit down');
+      navigate('/waiting');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'could not open the table');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const claim = async () => {
+    if (devPreview) {
+      setResult({
+        ok: true,
+        granted: 100,
+        balance: 100,
+        card: { id: 'demo', serial: 'P0001', role: 'player' },
+      });
+      return;
+    }
+    setWorking(true);
+    setError(null);
+    try {
+      const token = await getAccessToken();
+      if (tap) {
+        if (!token) throw new Error('Log in to claim this card');
+        const claimed = await claimNtag424(tap.picc, tap.cmac, token);
+        sessionStorage.removeItem(TAP_KEY);
+        setResult(claimed);
+        return;
+      }
+      if (!parsed) return;
+      if (!token) throw new Error('Log in to claim this card');
+      const claimed = await claimCard(parsed.id + '.' + parsed.signature, token);
+      setResult(claimed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not claim this card');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const role = result?.card?.role;
+  const serial = result?.card?.serial;
+  const genuineLaterTap = result?.result === 'owner_tap' || result?.result === 'other_owner_tap';
+
+  useEffect(() => {
+    const serial = result?.card?.serial;
+    if (!serial) return;
+    void (async () => {
+      const { data } = await supabase.from('powerup_cards').select('*').eq('serial', serial).maybeSingle();
+      if (!data) return;
+      setAsset({
+        id: String(data.id),
+        serial: String(data.serial),
+        kind: (data.kind as PowerupCard['kind']) ?? 'reverse',
+        ownerWallet: String(data.owner_wallet ?? ''),
+        edition: String(data.edition ?? 'first'),
+        gamesPlayed: Number(data.games_played ?? 0),
+        tablesPlayed: Number(data.tables_played ?? 0),
+        uses: Number(data.uses ?? 0),
+        mintAddress: (data.mint_address as string | null) ?? null,
+      });
+      setHolderName(String(data.first_finder ?? ''));
+    })();
+  }, [result?.card?.serial]);
+
+  return (
+    <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24, position: 'relative' }}>
+      <ConfettiBurst active={Boolean(result?.ok && !genuineLaterTap)} />
+      <div className="glass glass-strong claim-shimmer" style={{ width: '100%', maxWidth: 440, padding: '28px 24px', borderRadius: 28 }}>
+        <p className="mono" style={{ fontSize: 11, letterSpacing: '0.16em', textTransform: 'uppercase', color: 'var(--acid)' }}>
+          nfc card
+        </p>
+        <h1 className="display" style={{ fontSize: 34, margin: '8px 0 12px' }}>
+          {result
+            ? (result.result === 'other_owner_tap'
+              ? 'Currently with another player'
+              : result.result === 'owner_tap'
+                ? 'In your hand'
+                : role === 'host' ? 'host card' : 'player card')
+            : (tap || queryDev ? 'claim card' : 'claim card')}
+        </h1>
+        {asset && (
+          <p className="mono" style={{ fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
+            {tapHeadline(genuineLaterTap ? (result?.result === 'owner_tap' ? 'hand' : 'moved') : 'first', holderName || undefined, asset.gamesPlayed, asset.tablesPlayed)}
+            {' · '}
+            {cardHistoryLine(asset)}
+            {asset.mintAddress ? ` · ${asset.mintAddress.slice(0, 6)}` : ' · asset pending'}
+          </p>
+        )}
+
+        {!canClaim && (
+          <p role="alert" style={{ color: 'var(--coral)' }}>
+            {ntagTap ? 'Tap your card again to get a fresh link.' : 'This card link is not valid.'}
+          </p>
+        )}
+
+        {canClaim && !result && (
+          <>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
+              this card opens the table
+            </p>
+            {authenticated && (tap || queryDev) && (
+              <input
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
+                placeholder="nickname"
+                aria-label="nickname"
+                style={{ width: '100%', marginTop: 14, height: 48, borderRadius: 16, border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(255,255,255,0.06)', color: '#fff', padding: '0 14px' }}
+              />
+            )}
+            {authenticated && (tap || queryDev) && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 10 }}>
+                <select aria-label="mode" value={questionMode} onChange={(e) => setQuestionMode(e.target.value)} style={{ height: 44, borderRadius: 14, background: '#141414', color: '#fff', border: '1px solid rgba(255,255,255,0.12)' }}>
+                  <option value="classic">Classic</option>
+                  <option value="exposer">Exposer</option>
+                  <option value="storyteller">Storyteller</option>
+                  <option value="liar">Liar</option>
+                  <option value="free-for-all">Free for all</option>
+                </select>
+                <select aria-label="spice" value={spice} onChange={(e) => setSpice(e.target.value)} style={{ height: 44, borderRadius: 14, background: '#141414', color: '#fff', border: '1px solid rgba(255,255,255,0.12)' }}>
+                  <option value="mild">Mild</option>
+                  <option value="spicy">Spicy</option>
+                </select>
+              </div>
+            )}
+            {error && (
+              <p role="alert" style={{ color: 'var(--coral)', marginTop: 14 }}>{error}</p>
+            )}
+            <button
+              type="button"
+              className="btn btn-degen"
+              style={{ width: '100%', marginTop: 22 }}
+              disabled={working || !ready}
+              onClick={() => {
+                if (!authenticated && !devPreview) { login(); return; }
+                if (tap || queryDev) void play();
+                else void claim();
+              }}
+            >
+              {working ? 'opening…' : authenticated || devPreview ? ((tap || queryDev) ? 'play' : 'claim card') : 'log in'}
+            </button>
+            {activeRoom.length >= 6 && (
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ width: '100%', marginTop: 10, height: 48, borderRadius: 100 }}
+                onClick={() => navigate(`/join/${activeRoom}`)}
+              >
+                join room
+              </button>
+            )}
+            {authenticated && (
+              <button type="button" onClick={() => logout()} className="mono" style={{ marginTop: 12, minHeight: 44, background: 'none', border: 'none', color: 'rgba(255,255,255,0.78)', cursor: 'pointer', textDecoration: 'underline' }}>
+                use another email
+              </button>
+            )}
+          </>
+        )}
+
+        {result?.ok && genuineLaterTap && (
+          <>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
+              {result?.result === 'other_owner_tap'
+                ? 'This card has moved on. Game-key cards stay with the finder.'
+                : 'In your hand'}
+            </p>
+            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => (result?.result === 'owner_tap' ? play() : navigate('/'))}>
+              {result?.result === 'owner_tap' ? 'play' : 'follow its journey'}
+            </button>
+          </>
+        )}
+
+        {result?.ok && !genuineLaterTap && role === 'host' && (
+          <>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
+              Card {serial} is yours. Start a free-play room. The room name is filled in.
+            </p>
+            <button
+              type="button"
+              className="btn btn-degen"
+              style={{ width: '100%', marginTop: 22 }}
+              onClick={() => navigate(`/create?card=${encodeURIComponent(result.card?.id ?? '')}&serial=${encodeURIComponent(serial ?? '')}`)}
+            >
+              start room
+            </button>
+          </>
+        )}
+
+        {result?.ok && !genuineLaterTap && role === 'player' && (
+          <>
+            <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
+              {result.alreadyClaimed
+                ? `Card ${serial} was already on this account.`
+                : `Card ${serial} is on this account.`}
+              {' '}Each game starts at 100 tokens.
+            </p>
+            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate('/join')}>
+              join room
+            </button>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,169 @@
+import React, { useState } from 'react';
+import { useGame } from '../contexts/GameContext';
+import { usePrivyWallet } from '../contexts/PrivyContext';
+import { canPlayPowerup, cardPlayable, reverseTarget, type PowerupCard, type PowerupKind } from '../lib/week1';
+import { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } from '../lib/config';
+import { assertEscrowTransfer } from '../lib/coreEscrow';
+
+const AURA: Record<PowerupKind, string> = {
+  reverse: 'rgba(255, 92, 140, 0.55)',
+  double: 'rgba(255, 206, 69, 0.55)',
+  crack: 'rgba(77, 168, 255, 0.55)',
+};
+
+function confirmCopy(card: PowerupCard, targetName: string | null): string {
+  if (card.kind === 'reverse') return `${targetName ?? 'Someone'} answers instead.`;
+  if (card.kind === 'double') return 'The pot grows by 20.';
+  return 'A harder follow-up, and more time.';
+}
+
+export const PowerupHand: React.FC = () => {
+  const { gameState, playPowerup } = useGame();
+  const { publicKey, playAndPass, getAccessToken, signMessage } = usePrivyWallet();
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState<PowerupCard | null>(null);
+  const [playError, setPlayError] = useState<string | null>(null);
+  const wallet = publicKey?.toBase58() ?? '';
+  if (!gameState || !wallet) return null;
+  const roster = gameState.powerupState?.roster?.length ?? gameState.players.length;
+  const hand = ((gameState.powerupState?.hands?.[wallet] ?? []) as PowerupCard[]).filter((card) => cardPlayable({
+    kind: card.kind,
+    phase: gameState.gamePhase ?? '',
+    bounty: gameState.potRaise?.bounty ?? 0,
+    roster,
+  }));
+  const targetId = reverseTarget({
+    hotSeat: gameState.currentPlayerInHotSeat ?? '',
+    author: gameState.winningQuestionAuthor,
+    players: gameState.players,
+  });
+  const targetName = gameState.players.find((p) => p.id === targetId)?.name ?? null;
+
+  const play = async (card: PowerupCard) => {
+    const round = gameState.currentRound ?? 0;
+    const receipt = `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}`;
+    if (!playAndPass) { setPlayError('wallet is not ready'); return; }
+    const plays = gameState.powerupState?.plays ?? [];
+    if (!canPlayPowerup({ plays, wallet, round })) { setPlayError('one card a round, two a game'); return; }
+    if (!cardPlayable({ kind: card.kind, phase: gameState.gamePhase ?? '', bounty: gameState.potRaise?.bounty ?? 0, roster })) return;
+    if (card.kind === 'reverse' && !targetId) return;
+    const token = await getAccessToken();
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': token ?? '' };
+    const walletMessage = `transparent-wallet:${wallet}`;
+    const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
+    const walletSignature = signed ? btoa(String.fromCharCode(...signed)) : '';
+    const proof = { walletMessage, walletSignature };
+    const pendingRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'pending', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind, ...proof }),
+    });
+    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; card_id?: string } } | null;
+    const pendingSig = pendingBody?.receipt?.pending_sig;
+    if (pendingSig) {
+      const resumed = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action: 'confirm', receiptId: pendingBody?.receipt?.id ?? receipt, gameId: gameState.gameId, cardId: pendingBody?.receipt?.card_id ?? card.id, wallet, round, kind: card.kind, txSig: pendingSig, ...proof }),
+      });
+      const resumedBody = await resumed.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; pot_raise?: import('../types/game').GameState['potRaise']; dig_deeper?: import('../types/game').GameState['digDeeper'] }; error?: string } | null;
+      if (!resumed.ok) {
+        setPlayError(resumedBody?.error || 'the deposit is still confirming');
+        return;
+      }
+      await playPowerup(card.id, resumedBody?.result ?? undefined);
+      return;
+    }
+    const preparedRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind, ...proof }),
+    });
+    const prepared = await preparedRes.json().catch(() => null) as { transaction?: string; asset?: string; owner?: string; escrow?: string; error?: string } | null;
+    if (!preparedRes.ok || !prepared?.transaction || !prepared.asset || !prepared.escrow) {
+      setPlayError(prepared?.error || 'could not prepare the card');
+      return;
+    }
+    const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow });
+    const txSig = await playAndPass(tx, receipt);
+    const accepted = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        action: 'accept',
+        receiptId: receipt,
+        gameId: gameState.gameId,
+        cardId: card.id,
+        wallet,
+        round,
+        kind: card.kind,
+        txSig,
+        transaction: prepared.transaction,
+        ...proof,
+      }),
+    });
+    const payload = await accepted.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null } } | null;
+    if (!accepted.ok) {
+      setPlayError((payload as { error?: string } | null)?.error || 'the card did not play');
+      return;
+    }
+    await playPowerup(card.id, payload?.result);
+  };
+
+  return (
+    <>
+      {playError && <p className="mono" role="alert">{playError}</p>}
+      {hand.length > 0 && (
+      <button type="button" className="btn btn-ghost" style={{ height: 48 }} onClick={() => setOpen(true)}>
+        cards · {hand.length}
+      </button>
+      )}
+      {open && (
+        <div className="card-sheet-scrim" onClick={() => { setOpen(false); setPicked(null); }}>
+          <div className="card-sheet" onClick={(e) => e.stopPropagation()}>
+            {!picked ? (
+              <div className="card-row">
+                {hand.map((card) => (
+                  <button
+                    key={card.id}
+                    type="button"
+                    className="card-face"
+                    style={{ boxShadow: `0 0 28px ${AURA[card.kind]}` }}
+                    onClick={() => setPicked(card)}
+                  >
+                    <span className="card-serial">#{card.serial}</span>
+                    <span className="display card-title">{card.kind === 'double' ? 'Double It' : card.kind === 'crack' ? 'Crack' : 'Reverse'}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div>
+                <p className="display" style={{ fontSize: 28, margin: 0 }}>
+                  {(picked.kind === 'double' ? 'DOUBLE IT' : picked.kind === 'crack' ? 'CRACK THE GLASS' : 'REVERSE')} #{picked.serial}
+                </p>
+                <p style={{ marginTop: 10 }}>{confirmCopy(picked, targetName)}</p>
+                <p style={{ marginTop: 8, color: 'rgba(255,255,255,0.62)' }}>This card passes to someone else after the game.</p>
+                <button
+                  type="button"
+                  className="btn btn-degen"
+                  style={{ width: '100%', height: 56, marginTop: 16 }}
+                  onClick={() => {
+                    const card = picked;
+                    setPicked(null);
+                    setOpen(false);
+                    void play(card);
+                  }}
+                >
+                  play & pass
+                </button>
+                <button type="button" className="btn btn-ghost" style={{ width: '100%', height: 48, marginTop: 10 }} onClick={() => setPicked(null)}>
+                  Cancel
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}

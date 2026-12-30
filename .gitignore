@@ -22,6 +22,9 @@ dist-ssr
 *.sw?
 .env
 .vercel
+test-results/
+playwright-report/
+deno.lock
 
 # Rust / Anchor build artifacts
 target/

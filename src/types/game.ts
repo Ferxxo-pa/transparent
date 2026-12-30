@@ -5,9 +5,11 @@ export interface Player {
   isHost?: boolean;
   walletAddress?: string;
   isReady?: boolean;
+  /** Round index when this player becomes eligible to vote. Late drop-ins sit out the current round. */
+  joinedRound?: number;
 }
 
-export type QuestionMode = 'classic' | 'exposer' | 'storyteller' | 'free-for-all';
+export type QuestionMode = 'classic' | 'exposer' | 'storyteller' | 'liar' | 'free-for-all';
 
 export type ClassicSubMode = 'all-or-nothing' | 'chip-away';
 
@@ -43,7 +45,7 @@ export function calculateSplitPayouts(
   // Calculate what each player keeps and build penalty pool
   for (const wallet of wallets) {
     const s = scores[wallet];
-    const timesVotedFake = s.fake; // number of rounds majority voted them fake
+    const timesVotedFake = typeof s.fakeRounds === 'number' ? s.fakeRounds : s.fake; // fake rounds, not individual votes
     const deduction = Math.min(timesVotedFake * penaltyPerRound, buyIn); // can't lose more than buy-in
     keeps[wallet] = buyIn - deduction;
     penaltyPool += deduction;
@@ -75,11 +77,15 @@ export type GamePhase =
   | 'exposer-bidding'       // Exposer: players bid SOL to boost their question
   | 'picking-question'
   | 'answering'
+  | 'cross-exam'            // Table grills the speaker before voting
   | 'voting-honesty'
   | 'storyteller-prep'      // Hot-seat player sees prompt + chooses truth/fake
   | 'storyteller-telling'   // Hot-seat player tells their story to the group
   | 'storyteller-voting'    // Group votes with their stake: real or cap?
-  | 'storyteller-reveal';   // Reveal if it was truth or fake + settle stakes
+  | 'storyteller-reveal'   // Reveal if it was truth or fake + settle stakes
+  | 'liar-discuss'
+  | 'liar-vote'
+  | 'liar-reveal';
 
 export interface SubmittedQuestion {
   id: string;
@@ -92,6 +98,11 @@ export interface PlayerScore {
   transparent: number;
   fake: number;
   rounds: number;
+  /** Ranking points for the current mode mix */
+  points?: number;
+  /** Rounds where the table majority called this player fake */
+  fakeRounds?: number;
+  skipped?: boolean;
 }
 
 export interface GameState {
@@ -109,14 +120,82 @@ export interface GameState {
   winner: string | null;
   /** Supabase game UUID — set when using real backend */
   gameId?: string;
+  matchId?: string | null;
   /** Host wallet address */
   hostWallet?: string;
   /** Question mode for this game */
   questionMode: QuestionMode;
+  /** Mild is the default. Spicy is an 18+ opt-in for the room. */
+  spice?: 'mild' | 'spicy';
+  /** Chill: skipping is free. Degen 18+: skipping costs tokens and the bidding war is on. */
+  skipMode?: 'chill' | 'degen';
   /** Payout mode */
   payoutMode: PayoutMode;
-  /** Number of questions/rounds (0 = one per player) */
+  /** Number of questions/rounds (0 = auto 1x around the table, -2 = auto 2x) */
   numQuestions: number;
+  /** Host is on the player roster and plays from their phone */
+  hostPlays?: boolean;
+  /** Remaining shuffled free-for-all modes */
+  ffaBag?: Array<'classic' | 'exposer' | 'storyteller' | 'liar'>;
+  usedLiarPrompts?: string[];
+  /** Private role for the local player. Never includes the liar wallet before reveal. */
+  liarIsMe?: boolean | null;
+  /** Published only during liar-reveal. */
+  liarWallet?: string | null;
+  liarVotes?: Record<string, string>;
+  usedStorytellerPrompts?: string[];
+  digDeeper?: {
+    used?: string[];
+    extra?: Record<string, number>;
+    callout?: { wallet: string; name: string } | null;
+    prompt?: string | null;
+    crackedAt?: number | null;
+    lifetime?: number;
+  };
+  winningQuestionAuthor?: string | null;
+  lastRoundDeltas?: Record<string, number>;
+  playerCredits?: Record<string, number>;
+  cardUid?: string | null;
+  potRaise?: {
+    skipCost: number;
+    bounty: number;
+    raises: number;
+    status: 'open' | 'closed';
+    escrow: Record<string, number>;
+  } | null;
+  powerupState?: {
+    hands: Record<string, Array<{
+      id: string;
+      serial: string;
+      kind: 'reverse' | 'double' | 'crack';
+      ownerWallet: string;
+      edition: string;
+      gamesPlayed: number;
+      tablesPlayed: number;
+      uses: number;
+    }>>;
+    plays: Array<{ cardId: string; playerWallet: string; round: number; kind: 'reverse' | 'double' | 'crack'; receipt?: string }>;
+    circulated?: boolean;
+    settledAt?: number;
+    biggestPot?: number;
+    roster?: string[];
+    archive?: Record<string, Array<{
+      id: string;
+      serial: string;
+      kind: 'reverse' | 'double' | 'crack';
+      ownerWallet: string;
+      edition: string;
+      gamesPlayed: number;
+      tablesPlayed: number;
+      uses: number;
+    }>>;
+    draws?: Array<{ cardId: string; from: string; to: string; seed: string }>;
+    revealUntil?: number | null;
+  } | null;
+  joinRequests?: Array<{ wallet: string; name: string }>;
+  roundsMode?: 'auto' | 'auto2' | 'fixed';
+  /** Round indexes that have already been scored. Prevents double-counting. */
+  scoredRounds?: number[];
   /** Custom questions (for custom mode, set by host at creation) */
   customQuestions?: string[];
   /** Track used question indices to prevent repeats */
@@ -148,9 +227,15 @@ export interface GameState {
   /** Storyteller mode: stake-based votes — wallet -> { vote, stakeAmount } */
   stakeVotes?: Record<string, { vote: 'transparent' | 'fake'; stake: number }>;
   /** Free-for-all: which mode is active for the current round */
-  currentRoundMode?: 'classic' | 'exposer' | 'storyteller';
+  currentRoundMode?: 'classic' | 'exposer' | 'storyteller' | 'liar';
   /** Whether the host controls question author visibility in exposer mode */
   exposerShowAuthors?: boolean;
+  /** Shared phase deadline (ISO) so every device shows the same timer */
+  phaseDeadlineAt?: string | null;
+  /** Hot-seat wallet for each round index, used to rebuild scores */
+  hotSeatHistory?: Record<string, string>;
+  myPayout?: number;
+  potDistributed?: boolean;
 }
 
 // ── 30+ Party Questions ─────────────────────────────────────
@@ -285,6 +370,9 @@ export const QUESTIONS: string[] = [
   "Have you ever stalked an ex's new partner online? How deep did you go?",
   "What secret would end a friendship if it came out right now?",
   "What's something you've done that you'd literally pay money for people to forget?",
+  "What's a small lie you tell so often it barely feels like lying?",
+  "What's the most childish thing you still do when nobody is watching?",
+  "Who in this room would survive a zombie apocalypse the longest, and why?",
 ];
 
 /**

@@ -16,10 +16,12 @@ export interface GameRow {
   room_name: string;
   host_wallet: string;
   buy_in_lamports: number;
-  status: 'waiting' | 'playing' | 'voting' | 'gameover';
+  status: 'waiting' | 'playing' | 'voting' | 'gameover' | 'cancelled';
+
   current_question_index: number;
   current_hot_seat_player: string | null;
-  question_mode: 'classic' | 'exposer' | 'storyteller' | 'free-for-all' | 'custom' | 'hot-take' | 'ai';
+  question_mode: 'classic' | 'exposer' | 'storyteller' | 'liar' | 'free-for-all' | 'custom' | 'hot-take' | 'ai';
+  spice?: 'mild' | 'spicy' | null;
   custom_questions: string[] | null;
   game_phase: string | null;
   current_round: number;
@@ -30,6 +32,35 @@ export interface GameRow {
   question_pick_votes?: Record<string, number> | null;
   storyteller_choice?: 'truth' | 'fake' | null;
   game_pda?: string | null;
+  current_round_mode?: 'classic' | 'exposer' | 'storyteller' | 'liar' | null;
+  liar_wallet?: string | null;
+  liar_votes?: Record<string, string> | null;
+  used_liar_prompts?: string[] | null;
+  storyteller_prompt?: string | null;
+  classic_sub_mode?: 'all-or-nothing' | 'chip-away' | null;
+  current_question_text?: string | null;
+  phase_deadline_at?: string | null;
+  used_question_indices?: number[] | null;
+  hot_seat_history?: Record<string, string> | null;
+  scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number; fakeRounds?: number; skipped?: boolean }> | null;
+  stake_votes?: Record<string, { vote: 'transparent' | 'fake'; stake: number }> | null;
+  host_plays?: boolean | null;
+  ffa_bag?: string[] | null;
+  used_storyteller_prompts?: string[] | null;
+  dig_deeper?: Record<string, unknown> | null;
+  winning_question_author?: string | null;
+  last_round_deltas?: Record<string, number> | null;
+  player_credits?: Record<string, number> | null;
+  card_uid?: string | null;
+  pot_raise?: Record<string, unknown> | null;
+  powerup_state?: Record<string, unknown> | null;
+  match_id?: string | null;
+  room_id?: string | null;
+  host_seen_at?: string | null;
+  join_requests?: Array<{ wallet: string; name: string }> | null;
+  skip_mode?: 'chill' | 'degen' | null;
+  rounds_mode?: string | null;
+  scored_rounds?: number[] | null;
   created_at: string;
 }
 
@@ -41,9 +72,11 @@ export interface PlayerRow {
   has_paid: boolean;
   is_ready: boolean;
   joined_at: string;
+  joined_round?: number | null;
 }
 
 export interface VoteRow {
+  match_id?: string | null;
   id: string;
   game_id: string;
   round: number;
@@ -55,6 +88,7 @@ export interface VoteRow {
 export interface QuestionSubmissionRow {
   id: string;
   game_id: string;
+  match_id?: string | null;
   round: number;
   submitter_wallet: string;
   question_text: string;
@@ -99,17 +133,31 @@ export async function createGameInDB(data: {
   payout_mode?: string;
   num_questions?: number | null;
   game_pda?: string | null;
+  spice?: 'mild' | 'spicy';
+  classic_sub_mode?: 'all-or-nothing' | 'chip-away' | null;
+  host_plays?: boolean;
+  rounds_mode?: string | null;
 }): Promise<GameRow> {
-  const dbData = { ...data };
-  if (dbData.question_mode) dbData.question_mode = modeToDb(dbData.question_mode);
-  const { data: game, error } = await supabase
-    .from('games')
-    .insert(dbData)
-    .select()
-    .single();
-  if (error) throw error;
-  if (game.question_mode) game.question_mode = modeFromDb(game.question_mode) as any;
-  return game;
+  const insertOnce = async (includeSpice: boolean) => {
+    const dbData: Record<string, unknown> = { ...data };
+    if (!includeSpice) delete dbData.spice;
+    if (typeof dbData.question_mode === 'string') dbData.question_mode = modeToDb(dbData.question_mode);
+    const { data: game, error } = await supabase.from('games').insert(dbData).select().single();
+    if (error) throw error;
+    if (game.question_mode) game.question_mode = modeFromDb(game.question_mode) as GameRow['question_mode'];
+    return game as GameRow;
+  };
+  try {
+    return await insertOnce(true);
+  } catch (err) {
+    const message = typeof err === 'object' && err && 'message' in err
+      ? String((err as { message: unknown }).message)
+      : String(err);
+    if (data.spice && /spice|schema cache|column/i.test(message)) {
+      return insertOnce(false);
+    }
+    throw err;
+  }
 }
 
 export async function getGameByRoomCode(roomCode: string): Promise<GameRow | null> {
@@ -119,7 +167,7 @@ export async function getGameByRoomCode(roomCode: string): Promise<GameRow | nul
     .eq('room_code', roomCode)
     .single();
   if (error && error.code !== 'PGRST116') throw error; // PGRST116 = not found
-  if (data?.question_mode) data.question_mode = modeFromDb(data.question_mode) as any;
+  if (data?.question_mode) data.question_mode = modeFromDb(data.question_mode) as GameRow['question_mode'];
   return data ?? null;
 }
 
@@ -133,6 +181,11 @@ const PROTECTED_GAME_COLUMNS = new Set([
   'current_question_index',
   'current_hot_seat_player',
   'storyteller_choice',
+  'current_round_mode',
+  'storyteller_prompt',
+  'current_question_text',
+  'phase_deadline_at',
+  'hot_seat_history',
 ]);
 
 export async function updateGameStatus(
@@ -153,6 +206,7 @@ export async function addPlayerToDB(data: {
   wallet_address: string;
   display_name: string;
   has_paid: boolean;
+  joined_round?: number;
 }): Promise<PlayerRow> {
   const { data: player, error } = await supabase
     .from('players')
@@ -184,6 +238,7 @@ export async function getPlayersForGame(gameId: string): Promise<PlayerRow[]> {
 
 export async function insertVote(data: {
   game_id: string;
+  match_id?: string | null;
   round: number;
   voter_wallet: string;
   vote: 'transparent' | 'fake';
@@ -197,12 +252,14 @@ export async function insertVote(data: {
   return vote;
 }
 
-export async function getVotesForRound(gameId: string, round: number): Promise<VoteRow[]> {
-  const { data, error } = await supabase
+export async function getVotesForRound(gameId: string, round: number, matchId?: string | null): Promise<VoteRow[]> {
+  let query = supabase
     .from('votes')
     .select('*')
     .eq('game_id', gameId)
     .eq('round', round);
+  if (matchId) query = query.eq('match_id', matchId);
+  const { data, error } = await query;
   if (error) throw error;
   return data ?? [];
 }
@@ -211,6 +268,7 @@ export async function getVotesForRound(gameId: string, round: number): Promise<V
 
 export async function submitQuestionToDB(data: {
   game_id: string;
+  match_id?: string | null;
   round: number;
   submitter_wallet: string;
   question_text: string;
@@ -224,7 +282,22 @@ export async function submitQuestionToDB(data: {
   return question;
 }
 
-export async function voteForQuestionInDB(questionId: string): Promise<void> {
+export async function voteForQuestionInDB(
+  questionId: string,
+  opts?: { gameId: string; round: number; voter: string },
+): Promise<void> {
+  if (opts) {
+    const { error } = await supabase.rpc('cast_question_vote', {
+      p_game_id: opts.gameId,
+      p_round: opts.round,
+      p_voter: opts.voter,
+      p_question_id: questionId,
+    });
+    if (!error) return;
+    if (/already voted/i.test(error.message)) throw error;
+    // Fall through only when the new RPC is not deployed yet.
+    if (!/cast_question_vote|schema cache|function/i.test(error.message)) throw error;
+  }
   // Atomic increment via Supabase RPC to avoid race conditions
   const { error } = await supabase.rpc('increment_question_votes', { question_id: questionId });
   if (error) {
@@ -243,16 +316,197 @@ export async function voteForQuestionInDB(questionId: string): Promise<void> {
   }
 }
 
+export async function getQuestionVotesForRound(
+  gameId: string,
+  round: number,
+  matchId?: string | null,
+): Promise<Record<string, string>> {
+  let query = supabase
+    .from('question_votes')
+    .select('voter_wallet, question_id')
+    .eq('game_id', gameId)
+    .eq('round', round);
+  if (matchId) query = query.eq('match_id', matchId);
+  const { data, error } = await query;
+  if (error) return {};
+  const map: Record<string, string> = {};
+  for (const row of data ?? []) {
+    map[row.voter_wallet as string] = row.question_id as string;
+  }
+  return map;
+}
+
+export async function putStorytellerSecret(
+  gameId: string,
+  round: number,
+  choice: 'truth' | 'fake',
+  wallet: string,
+): Promise<void> {
+  const { error } = await supabase.rpc('put_storyteller_secret', {
+    p_game_id: gameId,
+    p_round: round,
+    p_choice: choice,
+    p_wallet: wallet,
+  });
+  if (error) throw error;
+}
+
+const SESSION_PREFIX = 'transparent_player_session_';
+
+export function savePlayerSession(gameId: string, token: string) {
+  try { sessionStorage.setItem(`${SESSION_PREFIX}${gameId}`, token); } catch { /* ignore */ }
+}
+
+export function readPlayerSession(gameId: string): string | null {
+  try { return sessionStorage.getItem(`${SESSION_PREFIX}${gameId}`); } catch { return null; }
+}
+
+export function newPlayerSessionToken(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function issuePlayerSession(
+  gameId: string,
+  wallet: string,
+  token: string,
+  previousToken?: string | null,
+): Promise<void> {
+  const { error } = await supabase.rpc('issue_player_session', {
+    p_game_id: gameId,
+    p_wallet: wallet,
+    p_token: token,
+    p_previous_token: previousToken ?? null,
+  });
+  if (error) throw error;
+}
+
+export async function revealAndScoreStoryteller(gameId: string): Promise<{
+  choice: 'truth' | 'fake' | null;
+  scores: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+  deltas: Record<string, number>;
+  scoredRounds: number[];
+} | null> {
+  const { data, error } = await supabase.rpc('reveal_and_score_storyteller', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  const row = data as {
+    choice?: string;
+    scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+    deltas?: Record<string, number>;
+    scored_rounds?: number[];
+  };
+  return {
+    choice: row.choice === 'truth' || row.choice === 'fake' ? row.choice : null,
+    scores: row.scores ?? {},
+    deltas: row.deltas ?? {},
+    scoredRounds: row.scored_rounds ?? [],
+  };
+}
+
+export async function getLiarRole(gameId: string): Promise<boolean | null> {
+  const { data, error } = await supabase.rpc('get_liar_role', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  return Boolean((data as { isLiar?: boolean }).isLiar);
+}
+
+export async function startLiarRound(args: {
+  gameId: string;
+  round: number;
+  prompt: string;
+  deadline: string | null;
+  scores?: unknown;
+  ffaBag?: unknown;
+  usedPrompts?: string[];
+  history?: unknown;
+  numQuestions?: number;
+  credits?: unknown;
+  status?: string;
+}): Promise<boolean> {
+  const { error } = await supabase.rpc('start_liar_round', {
+    p_game_id: args.gameId,
+    p_token: readPlayerSession(args.gameId),
+    p_round: args.round,
+    p_prompt: args.prompt,
+    p_deadline: args.deadline,
+    p_scores: args.scores ?? null,
+    p_ffa_bag: args.ffaBag ?? null,
+    p_used_prompts: args.usedPrompts ?? null,
+    p_hot_seat_history: args.history ?? null,
+    p_num_questions: args.numQuestions ?? null,
+    p_player_credits: args.credits ?? null,
+    p_status: args.status ?? null,
+  });
+  return !error;
+}
+
+export async function castLiarVote(gameId: string, target: string): Promise<Record<string, string> | null> {
+  const { data, error } = await supabase.rpc('cast_liar_vote', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+    p_target: target,
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  return data as Record<string, string>;
+}
+
+export async function revealAndScoreLiar(gameId: string): Promise<{
+  liar: string;
+  scores: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+  deltas: Record<string, number>;
+  scoredRounds: number[];
+  votes: Record<string, string>;
+} | null> {
+  const { data, error } = await supabase.rpc('reveal_and_score_liar', {
+    p_game_id: gameId,
+    p_token: readPlayerSession(gameId),
+  });
+  if (error || !data || typeof data !== 'object') return null;
+  const row = data as {
+    liar?: string;
+    scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
+    deltas?: Record<string, number>;
+    scored_rounds?: number[];
+    votes?: Record<string, string>;
+  };
+  if (!row.liar) return null;
+  return {
+    liar: row.liar,
+    scores: row.scores ?? {},
+    deltas: row.deltas ?? {},
+    scoredRounds: row.scored_rounds ?? [],
+    votes: row.votes ?? {},
+  };
+}
+
+export async function getStorytellerChoice(gameId: string, wallet: string): Promise<'truth' | 'fake' | null> {
+  const { data, error } = await supabase.rpc('get_storyteller_choice', {
+    p_game_id: gameId,
+    p_wallet: wallet,
+    p_token: readPlayerSession(gameId),
+  });
+  if (error || (data !== 'truth' && data !== 'fake')) return null;
+  return data;
+}
+
 export async function getQuestionsForRound(
   gameId: string,
   round: number,
+  matchId?: string | null,
 ): Promise<QuestionSubmissionRow[]> {
-  const { data, error } = await supabase
+  let query = supabase
     .from('question_submissions')
     .select('*')
     .eq('game_id', gameId)
-    .eq('round', round)
-    .order('created_at', { ascending: true });
+    .eq('round', round);
+  if (matchId) query = query.eq('match_id', matchId);
+  const { data, error } = await query.order('created_at', { ascending: true });
   if (error) throw error;
   return data ?? [];
 }
@@ -364,6 +618,7 @@ export function subscribeToGame(
   onVotesChange: (votes: VoteRow[]) => void,
   onQuestionsChange?: (questions: QuestionSubmissionRow[]) => void,
   onPredictionsChange?: (predictions: PredictionRow[]) => void,
+  onJoinRequestsChange?: (requests: Array<{ wallet: string; name: string }>) => void,
 ): RealtimeChannel {
   const channel = supabase
     .channel(`game-${gameId}`)
@@ -391,7 +646,7 @@ export function subscribeToGame(
       async (payload) => {
         // Re-fetch votes for the current round
         const vote = payload.new as VoteRow;
-        const votes = await getVotesForRound(gameId, vote.round);
+        const votes = await getVotesForRound(gameId, vote.round, vote.match_id);
         onVotesChange(votes);
       },
     )
@@ -401,8 +656,10 @@ export function subscribeToGame(
       async (payload) => {
         if (!onQuestionsChange) return;
         const q = payload.new as QuestionSubmissionRow;
-        const questions = await getQuestionsForRound(gameId, q.round);
-        onQuestionsChange(questions);
+        if (q.match_id && gameId && q.game_id === gameId) {
+          const questions = await getQuestionsForRound(gameId, q.round, q.match_id);
+          onQuestionsChange(questions);
+        }
       },
     )
     .on(
@@ -412,6 +669,15 @@ export function subscribeToGame(
         if (!onPredictionsChange) return;
         const predictions = await getPredictionsForGame(gameId);
         onPredictionsChange(predictions);
+      },
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'card_join_requests', filter: `game_id=eq.${gameId}` },
+      async () => {
+        if (!onJoinRequestsChange) return;
+        const { data } = await supabase.from('card_join_requests').select('wallet, name').eq('game_id', gameId);
+        onJoinRequestsChange((data ?? []) as Array<{ wallet: string; name: string }>);
       },
     )
     .subscribe(() => {

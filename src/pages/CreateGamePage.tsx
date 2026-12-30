@@ -3,16 +3,24 @@ import { useNavigate } from 'react-router-dom';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { useSolPrice } from '../hooks/useSolPrice';
+import { useSearchParams } from 'react-router-dom';
 import { QuestionMode, PayoutMode, ClassicSubMode } from '../types/game';
 import { Blobs, BackButton, SolMark, WalletChip, parseAmt, usdEstimate } from '../components';
+import { isDevMode } from '../lib/ui';
+import { solStakesAllowed } from '../lib/config';
+import { hasAgeConfirmation } from '../components/AgeGate';
+import type { SpiceSetting } from '../lib/spice';
 
 /* ── Mode definitions ────────────────────────────────────── */
 
-const MODES: { id: QuestionMode; label: string; sub: string; emoji: string }[] = [
-  { id: 'classic',       label: 'classic',       sub: 'answer the question or lose money. no dodging.',              emoji: '🤥' },
-  { id: 'exposer',       label: 'exposer',       sub: 'your friends write the questions. they bid to force them.',  emoji: '🌶️' },
-  { id: 'storyteller',   label: 'storyteller',   sub: 'tell your best stories. real or not. table decides.',        emoji: '🎭' },
-  { id: 'free-for-all',  label: 'free for all',  sub: 'all modes mixed. questions, stories, anything goes.',       emoji: '🔥' },
+const MODE_COLOR: Record<string, string> = { classic: 'var(--acid)', exposer: 'var(--pink)', storyteller: 'var(--tangerine)', liar: 'var(--coral)', 'free-for-all': 'var(--azure)' };
+
+const MODES: { id: QuestionMode; label: string; free: string; staked: string }[] = [
+  { id: 'classic',      label: 'classic',      free: 'answer. room votes.', staked: 'answer or dodge.' },
+  { id: 'exposer',      label: 'exposer',      free: 'friends write questions.', staked: 'friends write questions.' },
+  { id: 'storyteller',  label: 'storyteller',  free: 'truth or bluff.', staked: 'truth or bluff.' },
+  { id: 'liar',         label: 'liar',         free: 'one person lies.', staked: 'one person lies.' },
+  { id: 'free-for-all', label: 'free for all', free: 'modes mixed.', staked: 'modes mixed.' },
 ];
 
 /* ── Presets ─────────────────────────────────────────────── */
@@ -24,20 +32,29 @@ const ROUND_PRESETS = [3, 5, 7, 10];
 
 export const CreateGamePage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const cardSerial = searchParams.get('serial') ?? '';
+  const fromCard = Boolean(searchParams.get('card'));
+  const stakesOn = solStakesAllowed();
   const { createGame, createTestGame, loading, error } = useGame();
   const { connected, login } = usePrivyWallet();
   const solPrice = useSolPrice();
 
   const [mode, setMode]               = useState<QuestionMode>('classic');
   const [classicSub, setClassicSub]   = useState<ClassicSubMode>('all-or-nothing');
-  const [buyInRaw, setBuyInRaw]        = useState('0.1');
-  const [activePreset, setActivePreset] = useState('0.1');
-  const [rounds, setRounds]            = useState(5);
-  const [customRounds, setCustomRounds] = useState('');
+  const [spice, setSpice]             = useState<SpiceSetting>('mild');
+  const [buyInRaw, setBuyInRaw]        = useState('0');
+  const [activePreset, setActivePreset] = useState('0');
+  const [rounds, setRounds]            = useState(0);
+  const [roundsMode, setRoundsMode]    = useState<'auto' | 'auto2' | 'fixed'>('auto');
+  const [hostPlays, setHostPlays]      = useState(true);
+  const [playForSol, setPlayForSol]   = useState(false);
+  const isDev = isDevMode();
 
   const buyInNum = parseAmt(buyInRaw);
   const usdEst = usdEstimate(buyInNum, 'sol', solPrice);
   const customValue = activePreset !== buyInRaw ? buyInRaw : '';
+  const staked = stakesOn && playForSol && buyInNum > 0;
 
   const handleCreate = async () => {
     // If not connected, trigger wallet connection first
@@ -47,364 +64,186 @@ export const CreateGamePage: React.FC = () => {
     }
 
     const ok = await createGame(
-      buyInNum,
-      'Game Room',
+      staked ? buyInNum : 0,
+      fromCard && cardSerial ? `Card ${cardSerial}` : 'Game Room',
       mode,
       undefined,
       undefined,
       'split-pot' as PayoutMode,
-      rounds,
-      mode === 'classic' ? classicSub : undefined,
+      roundsMode === 'auto' ? 0 : roundsMode === 'auto2' ? -2 : rounds,
+      mode === 'classic' ? (staked ? classicSub : 'all-or-nothing') : undefined,
+      spice,
+      hostPlays,
     );
     if (ok) navigate('/waiting');
   };
 
+  const label: React.CSSProperties = { fontSize: 12, letterSpacing: '0.08em', textTransform: 'uppercase', color: 'rgba(255,255,255,0.78)', margin: '8px 0 4px' };
+  const seg = (active: boolean): React.CSSProperties => ({
+    flex: 1, height: 44, borderRadius: 22, cursor: 'pointer', fontFamily: 'inherit', fontSize: 15, fontWeight: 700,
+    border: active ? 'none' : '1px solid rgba(255,255,255,0.12)', background: active ? 'linear-gradient(180deg, #d4ff52, #b5f522)' : 'rgba(255,255,255,0.08)', color: active ? '#0A0A0A' : 'rgba(255,255,255,0.85)', boxShadow: active ? 'inset 0 1px 0 rgba(255,255,255,0.55)' : 'inset 0 1px 0 rgba(255,255,255,0.12)',
+  });
+
   return (
-    <div style={{ width: '100%', minHeight: '100dvh', position: 'relative' }}>
-
-      {/* Background */}
+    <div style={{ width: '100%', height: '100dvh', position: 'relative', overflow: 'hidden' }}>
+      {/* viewport shell */}
       <Blobs palette="create" />
-
-      {/* Content */}
-      <div
-        className="page page--form scroll-no-bar"
-        style={{
-          position: 'relative',
-          zIndex: 1,
-          overflowY: 'auto',
-        }}
-      >
-
-        {/* ── Header: back LEFT, wallet RIGHT ─────────────────── */}
-        <div style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          width: '100%',
-          flexShrink: 0,
-        }}>
+      <div className="phase-shell" style={{ position: 'relative', zIndex: 1, height: '100dvh', paddingBottom: 12 }}>
+        <div className="top-bar">
           <BackButton onClick={() => navigate('/')} />
-          <WalletChip />
+          <div className="top-bar-meta">{staked && <WalletChip />}</div>
+          <span />
         </div>
-
-        {/* ── Title ───────────────────────────────────────────── */}
-        <h2 className="display" style={{ fontSize: 36, marginTop: 20, marginBottom: 14, lineHeight: 1, width: '100%' }}>
+      <div className="phase-body" style={{ paddingTop: 8 }}>
+        <h2 className="display" style={{ fontSize: 26, lineHeight: '30px', marginTop: 4, width: '100%', color: '#fff' }}>
           set the <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--pink)' }}>vibe.</span>
         </h2>
+        {fromCard && (
+          <p className="mono" style={{ fontSize: 13, color: 'var(--acid)', marginTop: 8 }}>
+            host card {cardSerial || 'ready'} · free play room
+          </p>
+        )}
 
-        {/* ── Mode grid (2x2) ─────────────────────────────────── */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: '1fr 1fr',
-          gap: 8,
-          width: '100%',
-        }}>
+        {/* Mode */}
+        <p className="mono" style={label}>mode</p>
+        <div role="radiogroup" aria-label="mode" style={{ width: '100%', display: 'flex', flexDirection: 'column' }}>
           {MODES.map(m => {
-            const isActive = mode === m.id;
+            const active = mode === m.id;
             return (
               <button
                 key={m.id}
+                role="radio"
+                aria-checked={active}
                 onClick={() => setMode(m.id)}
-                className="glass"
-                style={{
-                  padding: '16px 14px',
-                  borderRadius: 20,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  border: isActive ? '1px solid rgba(196,255,60,0.5)' : '1px solid var(--glass-stroke)',
-                  background: isActive ? 'rgba(196,255,60,0.12)' : 'var(--glass-bg)',
-                  color: 'var(--ink)',
-                  fontFamily: 'inherit',
-                  transition: 'all 0.25s',
-                }}
+                style={{ display: 'flex', alignItems: 'center', gap: 10, minHeight: 36, padding: '1px 0', marginBottom: 0, background: 'none', border: 'none', borderBottom: '1px solid rgba(255,255,255,0.08)', cursor: 'pointer', textAlign: 'left', fontFamily: 'inherit', width: '100%' }}
               >
-                <span style={{ fontSize: 26, lineHeight: 1, marginBottom: 6 }}>{m.emoji}</span>
-                <span
-                  style={{
-                    fontSize: 15,
-                    fontWeight: 800,
-                    letterSpacing: '-0.02em',
-                    textTransform: 'uppercase',
-                    color: isActive ? 'var(--acid)' : 'var(--ink)',
-                    transition: 'color 0.15s',
-                  }}
-                >
-                  {m.label}
-                </span>
-                <span style={{
-                  fontSize: 10,
-                  color: 'var(--ink-faint)',
-                  marginTop: 2,
-                  fontWeight: 500,
-                }}>
-                  {m.sub}
+                <span style={{ width: 8, height: 8, borderRadius: 4, marginTop: 7, flexShrink: 0, background: active ? MODE_COLOR[m.id] : 'rgba(255,255,255,0.15)' }} />
+                <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <span style={{ fontSize: 16, fontWeight: 700, color: active ? MODE_COLOR[m.id] : 'rgba(255,255,255,0.75)' }}>{m.label}</span>
+                  {active && <span style={{ fontSize: 14, color: 'rgba(255,255,255,0.78)' }}>{staked ? m.staked : m.free}</span>}
                 </span>
               </button>
             );
           })}
         </div>
 
-        {/* ── Classic sub-mode toggle (only when classic selected) ── */}
-        {mode === 'classic' && (
-          <div
-            className="glass"
-            style={{ padding: 10, borderRadius: 18, marginTop: 10, width: '100%' }}
-          >
-            <div style={{ display: 'flex', gap: 4, background: 'rgba(255,255,255,0.04)', padding: 3, borderRadius: 100 }}>
-              {([
-                { id: 'all-or-nothing' as ClassicSubMode, label: 'all or nothing', sub: 'skip = lose entire buy-in' },
-                { id: 'chip-away' as ClassicSubMode, label: 'chip away', sub: 'skip = lose a fraction' },
-              ]).map(s => {
-                const isActive = classicSub === s.id;
-                return (
-                  <button
-                    key={s.id}
-                    onClick={() => setClassicSub(s.id)}
-                    className="mono"
-                    style={{
-                      flex: 1,
-                      padding: '8px 6px',
-                      borderRadius: 100,
-                      border: 'none',
-                      background: isActive ? 'var(--acid)' : 'transparent',
-                      color: isActive ? '#0A0810' : 'var(--ink-soft)',
-                      fontSize: 10,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      transition: 'all 0.2s',
-                      fontFamily: "'JetBrains Mono', monospace",
-                      letterSpacing: '0.02em',
-                    }}
-                  >
-                    {s.label}
-                  </button>
-                );
-              })}
-            </div>
-            <p className="mono" style={{
-              fontSize: 9,
-              color: 'var(--ink-faint)',
-              textAlign: 'center',
-              marginTop: 6,
-              fontWeight: 500,
-            }}>
-              {classicSub === 'all-or-nothing'
-                ? 'skip a question → lose your entire buy-in to the pot'
-                : 'skip a question → lose 15% of your buy-in each time'}
+        {/* Host role */}
+        <p className="mono" style={label}>host</p>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, width: '100%' }}>
+          <button type="button" onClick={() => setHostPlays(true)} style={{ ...seg(hostPlays), height: 48 }}>host plays</button>
+          <button type="button" onClick={() => setHostPlays(false)} style={{ ...seg(!hostPlays), height: 48 }}>host only</button>
+        </div>
+
+        {/* Rounds */}
+        <p className="mono" style={label}>rounds</p>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: 8, width: '100%' }}>
+          <button type="button" onClick={() => setRoundsMode('auto')} style={{ ...seg(roundsMode === 'auto'), minHeight: 44, minWidth: 0 }}>auto</button>
+          <button type="button" onClick={() => setRoundsMode('auto2')} style={{ ...seg(roundsMode === 'auto2'), minHeight: 44, minWidth: 0 }}>2x</button>
+          {ROUND_PRESETS.map(n => (
+            <button key={n} onClick={() => { setRoundsMode('fixed'); setRounds(n); }} style={{ ...seg(roundsMode === 'fixed' && rounds === n), minHeight: 44, minWidth: 0 }}>{n}</button>
+          ))}
+        </div>
+
+        {/* Spice */}
+        <p className="mono" style={label}>spice</p>
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, width: '100%' }}>
+          {(['mild', 'spicy'] as SpiceSetting[]).map((level) => {
+            const locked = level === 'spicy' && !hasAgeConfirmation();
+            return (
+              <button key={level} type="button" disabled={locked} onClick={() => setSpice(level)} style={{ ...seg(spice === level), height: 48, cursor: locked ? 'not-allowed' : 'pointer', opacity: locked ? 0.4 : 1 }}>
+                {level === 'mild' ? 'mild' : '18+'}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Stakes — only when the devnet stakes flag is on */}
+        {stakesOn && (
+          <>
+            <p className="mono" style={label}>stakes</p>
+            <button
+              role="switch"
+              aria-checked={playForSol}
+              onClick={() => setPlayForSol(v => !v)}
+              style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: 'none', border: 'none', padding: '8px 0', cursor: 'pointer', fontFamily: 'inherit' }}
+            >
+              <span style={{ fontSize: 16, color: '#fff' }}>play for SOL</span>
+              <span style={{ width: 44, height: 26, borderRadius: 13, background: playForSol ? 'var(--acid)' : 'rgba(255,255,255,0.15)', position: 'relative', transition: 'background 0.2s' }}>
+                <span style={{ position: 'absolute', top: 3, left: playForSol ? 21 : 3, width: 20, height: 20, borderRadius: 10, background: playForSol ? '#0A0A0A' : '#fff', transition: 'left 0.2s' }} />
+              </span>
+            </button>
+            {playForSol && (
+              <>
+                <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', margin: '0 0 12px' }}>devnet · test SOL only</p>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center', width: '100%' }}>
+                  {BUY_IN_PRESETS.filter(p => p !== '0').map(p => (
+                    <button key={p} onClick={() => { setBuyInRaw(p); setActivePreset(p); }} style={{ ...seg(activePreset === p && buyInRaw === p), fontSize: 13 }}>{p}</button>
+                  ))}
+                  <input
+                    type="text" inputMode="decimal" value={customValue}
+                    onChange={e => { setBuyInRaw(e.target.value); setActivePreset(''); }}
+                    placeholder="custom" aria-label="custom buy-in"
+                    style={{ flex: 1, height: 44, borderRadius: 22, border: 'none', background: 'rgba(255,255,255,0.06)', color: '#fff', textAlign: 'center', fontSize: 13, outline: 'none', fontFamily: 'inherit', minWidth: 0 }}
+                  />
+                </div>
+                {buyInNum > 0 && (
+                  <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 8 }}>
+                    {buyInRaw} SOL each{usdEst ? ` · ${usdEst}` : ''}
+                  </p>
+                )}
+                {mode === 'classic' && (
+                  <>
+                    <p className="mono" style={label}>skip rule</p>
+                    <div style={{ display: 'flex', gap: 8, width: '100%' }}>
+                      <button onClick={() => setClassicSub('all-or-nothing')} style={{ ...seg(classicSub === 'all-or-nothing'), fontSize: 14 }}>all or nothing</button>
+                      <button onClick={() => setClassicSub('chip-away')} style={{ ...seg(classicSub === 'chip-away'), fontSize: 14 }}>chip away</button>
+                    </div>
+                    <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 8 }}>
+                      {classicSub === 'all-or-nothing' ? 'skipping costs your whole buy-in.' : 'skipping costs 15% of your buy-in.'}
+                    </p>
+                  </>
+                )}
+              </>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="phase-dock" style={{ paddingTop: 0 }}>
+          {!connected && (
+            <p role="status" style={{ fontSize: 13, lineHeight: '18px', color: 'rgba(255,255,255,0.55)', margin: '0 0 12px' }}>
+              creating a room needs a quick email sign-in for now, even for free play. no money needed.
             </p>
-          </div>
-        )}
-
-        {/* ── Buy-in card ─────────────────────────────────────── */}
-        <div
-          className="glass"
-          style={{ padding: 14, borderRadius: 20, marginTop: 14, width: '100%' }}
-        >
-          {/* Header row */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
-            <span
-              className="mono"
-              style={{
-                fontSize: 10,
-                letterSpacing: '0.14em',
-                textTransform: 'uppercase',
-                color: 'var(--ink-faint)',
-              }}
-            >
-              buy-in
-            </span>
-            <span className="money" style={{ fontSize: 22, color: 'var(--acid)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <SolMark size={16} tone="ink" />
-              {' '}{buyInNum > 0 ? buyInRaw : '0'}
-              {usdEst && (
-                <span className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', fontWeight: 600 }}>{usdEst}</span>
-              )}
-            </span>
-          </div>
-
-          {/* Preset row */}
-          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-            {BUY_IN_PRESETS.map(p => {
-              const isActive = activePreset === p && buyInRaw === p;
-              return (
-                <button
-                  key={p}
-                  onClick={() => { setBuyInRaw(p); setActivePreset(p); }}
-                  className="mono"
-                  style={{
-                    flex: 1,
-                    padding: '6px 0',
-                    borderRadius: 100,
-                    border: `1px solid ${isActive ? 'var(--acid)' : 'rgba(255,255,255,0.10)'}`,
-                    background: isActive ? 'var(--acid)' : 'rgba(255,255,255,0.04)',
-                    color: isActive ? '#0A0810' : 'var(--ink-soft)',
-                    fontSize: 11,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    transition: 'all 0.2s',
-                    fontFamily: "'JetBrains Mono', monospace",
-                  }}
-                >
-                  {p === '0' ? 'FREE' : p}
-                </button>
-              );
-            })}
-            {/* Custom input */}
-            <input
-              type="text"
-              inputMode="decimal"
-              value={activePreset === buyInRaw ? '' : buyInRaw}
-              onChange={e => {
-                setBuyInRaw(e.target.value);
-                setActivePreset('');
-              }}
-              placeholder="custom"
-              style={{
-                flex: 0.8,
-                padding: '6px 4px',
-                borderRadius: 100,
-                border: `1px solid ${customValue ? 'rgba(196,255,60,0.5)' : 'rgba(255,255,255,0.10)'}`,
-                background: 'rgba(255,255,255,0.04)',
-                color: customValue ? 'var(--acid)' : 'var(--ink-soft)',
-                fontSize: 10,
-                fontWeight: 700,
-                textAlign: 'center',
-                outline: 'none',
-                fontFamily: "'JetBrains Mono', monospace",
-                transition: 'all 0.2s',
-              }}
-            />
-          </div>
-        </div>
-
-        {/* ── Rounds card ─────────────────────────────────────── */}
-        <div
-          className="glass"
-          style={{ padding: 12, borderRadius: 18, marginTop: 10, width: '100%' }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-            <span
-              className="mono"
-              style={{
-                fontSize: 10,
-                letterSpacing: '0.14em',
-                textTransform: 'uppercase',
-                color: 'var(--ink-faint)',
-              }}
-            >
-              rounds
-            </span>
-            <span className="money" style={{ fontSize: 16, fontWeight: 700, color: 'var(--ink)' }}>
-              {rounds}
-            </span>
-          </div>
-
-          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-            {ROUND_PRESETS.map(n => {
-              const isActive = rounds === n && !customRounds;
-              return (
-                <button
-                  key={n}
-                  onClick={() => { setRounds(n); setCustomRounds(''); }}
-                  style={{
-                    flex: 1,
-                    padding: '6px 0',
-                    borderRadius: 100,
-                    border: `1px solid ${isActive ? 'var(--ink)' : 'rgba(255,255,255,0.10)'}`,
-                    background: isActive ? 'var(--ink)' : 'rgba(255,255,255,0.04)',
-                    color: isActive ? '#0A0810' : 'var(--ink-soft)',
-                    fontSize: 11,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    transition: 'all 0.2s',
-                    fontFamily: "'JetBrains Mono', monospace",
-                  }}
-                >
-                  {n}
-                </button>
-              );
-            })}
-            <input
-              type="text"
-              inputMode="numeric"
-              value={customRounds}
-              onChange={e => {
-                const val = e.target.value.replace(/\D/g, '').slice(0, 2);
-                setCustomRounds(val);
-                const v = parseInt(val);
-                if (v > 0) setRounds(v);
-              }}
-              placeholder="custom"
-              style={{
-                flex: 0.8,
-                padding: '6px 4px',
-                borderRadius: 100,
-                border: `1px solid ${customRounds ? 'rgba(255,255,255,0.3)' : 'rgba(255,255,255,0.10)'}`,
-                background: 'rgba(255,255,255,0.04)',
-                color: 'var(--ink)',
-                fontSize: 10,
-                fontWeight: 700,
-                textAlign: 'center',
-                outline: 'none',
-                fontFamily: "'JetBrains Mono', monospace",
-                transition: 'all 0.2s',
-              }}
-            />
-          </div>
-        </div>
-
-        {/* ── Error ───────────────────────────────────────────── */}
-        {error && (
-          <div
-            style={{
-              background: 'rgba(255,92,92,0.10)',
-              border: '1px solid rgba(255,92,92,0.28)',
-              borderRadius: 16,
-              padding: '12px 14px',
-              color: '#FF5C5C',
-              fontSize: 13,
-              marginTop: 10,
-              width: '100%',
-            }}
-          >
-            {error}
-          </div>
-        )}
-
-        {/* ── CTA ─────────────────────────────────────────────── */}
-        <div style={{ marginTop: 'auto', paddingTop: 16, paddingBottom: 24, width: '100%', display: 'flex', flexDirection: 'column', gap: 8 }}>
+          )}
+          {error && connected && (
+            <p role="alert" style={{ fontSize: 13, color: 'var(--coral)', margin: '0 0 12px' }}>{error}</p>
+          )}
           <button
             className="btn btn-degen"
             onClick={handleCreate}
             disabled={loading}
-            style={{ width: '100%', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
+            aria-busy={loading}
+            style={{ width: '100%', height: 56, borderRadius: 28, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8 }}
           >
-            {loading ? 'creating...' : !connected ? (
-              'connect wallet to create'
-            ) : (
+            {loading ? (
               <>
-                spin it up · <SolMark size={14} tone="dark" />
-                {' '}{buyInNum > 0 ? buyInRaw : 'FREE'}
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" style={{ animation: 'spin 1s linear infinite' }}><path d="M21 12a9 9 0 1 1-6.219-8.56" /></svg>
+                creating…
               </>
-            )}
+            ) : !connected ? 'sign in to create' : staked ? (
+              <>create room · <SolMark size={14} tone="dark" /> {buyInRaw}</>
+            ) : 'create room'}
           </button>
-          <button
-            onClick={() => { createTestGame(mode, classicSub); navigate('/game'); }}
-            className="mono"
-            style={{
-              width: '100%', padding: '9px 0', borderRadius: 100, marginTop: 2,
-              background: 'none', border: '1px dashed rgba(255,255,255,0.12)',
-              color: 'var(--ink-faint)', fontSize: 9, fontWeight: 600, cursor: 'pointer',
-              letterSpacing: '0.1em', textTransform: 'uppercase',
-            }}
-          >
-            activate test · {MODES.find(m => m.id === mode)?.label ?? mode}
-          </button>
-        </div>
-
+          {isDev && (
+            <button
+              onClick={() => { createTestGame(mode, classicSub); navigate('/game?dev=1'); }}
+              className="mono"
+              style={{ width: '100%', padding: '8px 0', marginTop: 8, borderRadius: 100, background: 'none', border: '1px dashed rgba(255,255,255,0.2)', color: 'rgba(255,255,255,0.55)', fontSize: 11, cursor: 'pointer', textTransform: 'uppercase', letterSpacing: '0.08em' }}
+            >
+              dev · test room · {MODES.find(m => m.id === mode)?.label ?? mode}
+            </button>
+          )}
+      </div>
       </div>
     </div>
   );

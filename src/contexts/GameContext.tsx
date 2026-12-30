@@ -1,7 +1,60 @@
 import React, { createContext, useContext, useState, useRef, useCallback, useEffect, ReactNode } from 'react';
 import { PublicKey } from '@solana/web3.js';
+import { usePrivyWallet } from './PrivyContext';
 import { RealtimeChannel } from '@supabase/supabase-js';
-import { GameState, Player, QUESTIONS, QuestionMode, GamePhase, SubmittedQuestion, PayoutMode, ClassicSubMode, calculateSplitPayouts, calculateStorytellerRoundPayout } from '../types/game';
+import { GameState, Player, QuestionMode, GamePhase, SubmittedQuestion, PayoutMode, ClassicSubMode, calculateSplitPayouts } from '../types/game';
+import { pickQuestionIndex, questionText, type SpiceSetting } from '../lib/spice';
+import {
+  addCredits,
+  alreadyScoredRound,
+  applyClassicHonestyScore,
+  applyExposerWriterBonus,
+  applyHighlightSpend,
+  canSubmitExposerQuestion,
+  creditsOf,
+  dealFromBag,
+  markRoundScored,
+  DIG_DEEPER_COST,
+  EXPOSER_WRITER_CREDITS,
+  pickEscalatedQuestionIndex,
+  pickStorytellerPrompt,
+  pickLiarPrompt,
+  canCastLiarVote,
+  resolvedRoundCount,
+  roundMultiplier,
+  STARTER_PLAY_CREDITS,
+  eligibleVoterCount,
+  lateJoinRound,
+  assignTableAlias,
+  isGenericPlayerName,
+} from '../lib/gameDesign';
+import {
+  canPlayPowerup,
+  circulateCard,
+  declineBounty,
+  doubleOffer,
+  emptyRaise,
+  freshCoins,
+  offerCoins,
+  payToSkip,
+  reverseTarget,
+  starterCards,
+  takeBounty,
+  type PowerupCard,
+  type PowerupPlay,
+  type PotRaise,
+} from '../lib/week1';
+import { canApplyRoomRefresh } from '../lib/roomRefresh';
+import { solStakesAllowed } from '../lib/config';
+import {
+  activeRoundMode,
+  historyWith,
+  mapQuestions,
+  nextHotSeatId,
+  phaseDeadlineIso,
+  remainingSeconds,
+  sharedFieldsFromRow,
+} from '../lib/sharedRound';
 import {
   createGameInDB,
   getGameByRoomCode,
@@ -19,6 +72,19 @@ import {
   subscribeToGame,
   unsubscribeFromGame,
   upsertPlayerStats,
+  getQuestionsForRound,
+  getQuestionVotesForRound,
+  putStorytellerSecret,
+  getStorytellerChoice,
+  getLiarRole,
+  startLiarRound,
+  castLiarVote as castLiarVoteRpc,
+  revealAndScoreLiar,
+  issuePlayerSession,
+  newPlayerSessionToken,
+  readPlayerSession,
+  revealAndScoreStoryteller,
+  savePlayerSession,
   GameRow,
   PlayerRow,
   VoteRow,
@@ -26,6 +92,7 @@ import {
   PredictionRow,
   supabase,
 } from '../lib/supabase';
+import { SUPABASE_FUNCTIONS_URL } from '../lib/config';
 import {
   createGameOnChain,
   joinGameOnChainWithAmount,
@@ -47,6 +114,7 @@ import {
 } from '../lib/anchor-escrow';
 import { USE_ESCROW, USE_EDGE_GAME_AUTH } from '../lib/config';
 import { setGameAuthSigner, settleGameViaEdge } from '../lib/gameAuth';
+import { errorMessage } from '../lib/errors';
 
 // ============================================================
 // Game Context — Real multiplayer via Supabase + Solana
@@ -56,17 +124,22 @@ interface GameContextType {
   gameState: GameState | null;
   loading: boolean;
   error: string | null;
+  refreshError: string | null;
   predictions: PredictionRow[];
   predictionPot: number; // total lamports in prediction pot
-  createGame: (buyIn: number, roomName: string, questionMode?: QuestionMode, customQuestions?: string[], playerName?: string, payoutMode?: PayoutMode, numQuestions?: number, classicSubMode?: ClassicSubMode) => Promise<boolean>;
+  createGame: (buyIn: number, roomName: string, questionMode?: QuestionMode, customQuestions?: string[], playerName?: string, payoutMode?: PayoutMode, numQuestions?: number, classicSubMode?: ClassicSubMode, spice?: SpiceSetting, hostPlays?: boolean) => Promise<boolean>;
+  playDigDeeper: () => Promise<void>;
+  endGrilling: () => Promise<void>;
+  lockVotes: () => Promise<void>;
+  boostQuestion: (questionId: string) => Promise<void>;
   skipQuestion: () => Promise<void>;
   bidOnQuestion: (questionId: string, amount: number) => Promise<void>;
   castStakeVote: (vote: 'transparent' | 'fake', stakeAmount: number) => Promise<void>;
   joinGame: (roomCode: string, playerName?: string) => Promise<boolean>;
-  startGame: () => Promise<void>;
+  startGame: () => Promise<boolean>;
   castVote: (vote: 'transparent' | 'fake') => Promise<void>;
   submitQuestion: (text: string) => Promise<void>;
-  voteForQuestion: (questionId: string) => Promise<void>;
+  voteForQuestion: (questionId: string) => Promise<boolean>;
   advanceHotTakePhase: () => Promise<void>;
   selectWinner: (playerId: string) => void;
   distributeWinnings: (winnerWallet: string) => Promise<void>;
@@ -75,6 +148,17 @@ interface GameContextType {
   hostPickQuestion: (question: string, index: number) => Promise<void>;
   voteForQuestionOption: (optionIndex: number) => Promise<void>;
   raisePot: (amount: number) => Promise<void>;
+  offerAnswer: (amount: number) => Promise<void>;
+  takeOffer: () => Promise<void>;
+  declineOffer: () => Promise<void>;
+  playPowerup: (cardId: string, accepted?: { powerup_state?: GameState['powerupState']; hot_seat?: string | null; pot_raise?: PotRaise | null; dig_deeper?: GameState['digDeeper'] }) => Promise<void>;
+  circulatePowerups: () => Promise<void>;
+  requestCardJoin: (roomCode: string, name?: string) => Promise<boolean>;
+  approveCardJoin: (wallet: string) => Promise<void>;
+  setSkipMode: (mode: 'chill' | 'degen') => Promise<void>;
+  setQuestionMode: (mode: QuestionMode) => Promise<void>;
+  setRoomSpice: (spice: SpiceSetting) => Promise<void>;
+  rematchGame: () => Promise<void>;
   sendQuestionsToVote: (questions: string[], indices: number[]) => Promise<void>;
   endGameNow: () => Promise<void>;
   readyUp: () => Promise<void>;
@@ -82,6 +166,8 @@ interface GameContextType {
   requestLeave: () => void;
   storytellerChoose: (choice: 'truth' | 'fake') => Promise<void>;
   storytellerAdvance: () => Promise<void>;
+  castLiarVote: (targetWallet: string) => Promise<void>;
+  liarAdvance: () => Promise<void>;
   leaveRequests: string[];
   approveLeave: (playerWallet: string) => Promise<void>;
   refreshPlayers: () => Promise<void>;
@@ -98,17 +184,14 @@ const GameContext = createContext<GameContextType | undefined>(undefined);
 
 // ── Helpers ─────────────────────────────────────────────────
 
-/** Pick a random question index that hasn't been used yet */
-const pickUniqueQuestionIndex = (poolSize: number, used: number[]): number => {
-  if (used.length >= poolSize) {
-    return Math.floor(Math.random() * poolSize);
-  }
-  const available = [];
-  for (let i = 0; i < poolSize; i++) {
-    if (!used.includes(i)) available.push(i);
-  }
-  return available[Math.floor(Math.random() * available.length)];
-};
+async function bindPlayerSession(gameId: string, wallet: string) {
+  const existing = readPlayerSession(gameId);
+  const token = existing ?? newPlayerSessionToken();
+  savePlayerSession(gameId, token);
+  await issuePlayerSession(gameId, wallet, token, existing).catch((err) => {
+    console.warn('[session] could not bind player session:', err);
+  });
+}
 
 const generateRoomCode = (): string => {
   const part1 = Math.floor(100 + Math.random() * 900);
@@ -119,14 +202,21 @@ const generateRoomCode = (): string => {
 const LAMPORTS_PER_SOL = 1_000_000_000;
 
 function playerRowsToPlayers(rows: PlayerRow[], hostWallet: string): Player[] {
-  return rows.map((r) => ({
-    id: r.wallet_address,
-    name: r.display_name,
-    balance: 0,
-    isHost: r.wallet_address === hostWallet,
-    walletAddress: r.wallet_address,
-    isReady: r.is_ready ?? false,
-  }));
+  const taken: string[] = [];
+  return rows.map((r) => {
+    const raw = r.display_name;
+    const name = isGenericPlayerName(raw) ? assignTableAlias(r.wallet_address, taken) : raw;
+    taken.push(name);
+    return {
+      id: r.wallet_address,
+      name,
+      balance: 0,
+      isHost: r.wallet_address === hostWallet,
+      walletAddress: r.wallet_address,
+      isReady: r.is_ready ?? false,
+      joinedRound: r.joined_round ?? 0,
+    };
+  });
 }
 
 function derivePotAmount(
@@ -148,6 +238,8 @@ function derivePotAmount(
 const STORAGE_KEY = 'transparent_game_state';
 
 export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const { getAccessToken } = usePrivyWallet();
+  const accessToken = getAccessToken;
   const [gameState, setGameState] = useState<GameState | null>(() => {
     // Restore from localStorage on mount
     try {
@@ -157,13 +249,23 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [predictions, setPredictions] = useState<PredictionRow[]>([]);
   const [leaveRequests, setLeaveRequests] = useState<string[]>([]);
 
   const walletRef = useRef<WalletAdapter | null>(null);
   const channelRef = useRef<RealtimeChannel | null>(null);
   const gameIdRef = useRef<string | null>(null);
+  const roomGenRef = useRef(0);
   const gameStateRef = useRef<GameState | null>(null);
+
+  const commitRoom = useCallback((gameId: string | null) => {
+    if (gameIdRef.current !== gameId) {
+      roomGenRef.current += 1;
+      setRefreshError(null);
+    }
+    gameIdRef.current = gameId;
+  }, []);
 
   const setWalletAdapter = useCallback((adapter: WalletAdapter | null) => {
     walletRef.current = adapter;
@@ -191,46 +293,35 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         unsubscribeFromGame(channelRef.current);
       }
 
+      if (gameIdRef.current !== gameId) {
+        roomGenRef.current += 1;
+        setRefreshError(null);
+      }
       gameIdRef.current = gameId;
 
       const channel = subscribeToGame(
         gameId,
         // onGameChange
         (game: GameRow) => {
+          if (gameIdRef.current !== gameId) return;
           setGameState((prev) => {
-            if (!prev) return prev;
-            const questionMode = prev.questionMode;
-            let currentQuestion = prev.currentQuestion;
-
-            if (questionMode === 'classic' || questionMode === 'free-for-all') {
-              currentQuestion = QUESTIONS[game.current_question_index] || QUESTIONS[0];
-            }
-
-            // Reset votes whenever the round advances (syncs all clients)
-            const roundChanged = (game.current_round ?? 0) !== (prev.currentRound ?? 0);
-            const playerChanged = game.current_hot_seat_player !== prev.currentPlayerInHotSeat;
+            if (!prev || prev.gameId !== gameId) return prev;
+            const patch = sharedFieldsFromRow(game, prev);
+            const currentQuestion = patch.currentQuestion ?? prev.currentQuestion;
 
             return {
               ...prev,
-              gameStatus: game.status,
+              ...patch,
               currentQuestion,
-              currentPlayerInHotSeat: game.current_hot_seat_player,
-              gamePhase: (game.game_phase as GamePhase) || prev.gamePhase,
-              currentRound: game.current_round ?? prev.currentRound,
               currentPot: derivePotAmount(prev.players, prev.buyInAmount, game.current_pot, prev.currentPot),
-              questionOptions: game.question_options ?? prev.questionOptions,
-              questionPickVotes: game.question_pick_votes ?? prev.questionPickVotes,
-              // Clear votes for all clients when round or player changes
-              ...(roundChanged || playerChanged ? { votes: {}, voteCount: 0 } : {}),
-              // Restore storyteller choice from DB so hot-seat player can't cheat by refreshing
-              ...(game.storyteller_choice ? { storytellerChoice: game.storyteller_choice } : {}),
             };
           });
         },
         // onPlayersChange
         (players: PlayerRow[]) => {
+          if (gameIdRef.current !== gameId) return;
           setGameState((prev) => {
-            if (!prev) return prev;
+            if (!prev || prev.gameId !== gameId) return prev;
             const mapped = playerRowsToPlayers(players, hostWallet);
             return {
               ...prev,
@@ -242,8 +333,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         },
         // onVotesChange — runs on ALL clients, calculates scores when all votes in
         (votes: VoteRow[]) => {
+          if (gameIdRef.current !== gameId) return;
           setGameState((prev) => {
-            if (!prev) return prev;
+            if (!prev || prev.gameId !== gameId) return prev;
             const voteMap: Record<string, 'transparent' | 'fake'> = {};
             votes.forEach((v) => { voteMap[v.voter_wallet] = v.vote; });
 
@@ -253,22 +345,28 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             const isCurrentRound = voteRound === (prev.currentRound ?? 0);
 
             const hotSeatWallet = prev.currentPlayerInHotSeat;
-            const eligibleVoters = prev.players.filter(p => p.id !== hotSeatWallet).length;
+            const eligibleVoters = eligibleVoterCount(prev.players, prev.currentRound ?? 0, hotSeatWallet);
             const votesNeeded = Math.max(eligibleVoters, 1);
             let newScores = prev.scores ?? {};
 
-            if (isCurrentRound && votes.length >= votesNeeded && hotSeatWallet) {
-              const transparentVotes = votes.filter(v => v.vote === 'transparent').length;
-              const fakeVotes = votes.filter(v => v.vote === 'fake').length;
-              const existing = newScores[hotSeatWallet] ?? { transparent: 0, fake: 0, rounds: 0 };
-              newScores = {
-                ...newScores,
-                [hotSeatWallet]: {
-                  transparent: existing.transparent + transparentVotes,
-                  fake: existing.fake + fakeVotes,
-                  rounds: (existing.rounds ?? 0) + 1,
-                },
-              };
+            const phase = prev.gamePhase ?? '';
+            if (isCurrentRound && votes.length >= votesNeeded && hotSeatWallet && phase === 'voting-honesty') {
+              const round = prev.currentRound ?? 0;
+              if (!alreadyScoredRound(prev.scoredRounds, round)) {
+                newScores = applyClassicHonestyScore(
+                  newScores,
+                  hotSeatWallet,
+                  votes,
+                  roundMultiplier(round, resolvedRoundCount(prev.numQuestions, prev.players.length)),
+                );
+                return {
+                  ...prev,
+                  votes: voteMap,
+                  voteCount: votes.length,
+                  scores: newScores,
+                  scoredRounds: markRoundScored(prev.scoredRounds, round),
+                };
+              }
             }
 
             // If votes are stale (old round), just update the voteMap without overwriting
@@ -279,14 +377,11 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         },
         // onQuestionsChange (hot-take mode)
         (questions: QuestionSubmissionRow[]) => {
+          if (gameIdRef.current !== gameId) return;
           setGameState((prev) => {
-            if (!prev) return prev;
-            const mapped: SubmittedQuestion[] = questions.map((q) => ({
-              id: q.id,
-              text: q.question_text,
-              submitterId: q.submitter_wallet,
-              votes: q.votes,
-            }));
+            if (!prev || prev.gameId !== gameId) return prev;
+            const round = prev.currentRound ?? 0;
+            const mapped = mapQuestions(questions.filter((q) => q.round === round && (!prev.matchId || q.match_id === prev.matchId)));
             return {
               ...prev,
               submittedQuestions: mapped,
@@ -297,10 +392,13 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         (newPredictions: PredictionRow[]) => {
           setPredictions(newPredictions);
         },
+        (requests) => {
+          setGameState((prev) => prev && prev.gameId === gameId ? { ...prev, joinRequests: requests } : prev);
+        },
       );
 
       // Listen for payout distribution (players receive this)
-      channel.on('broadcast', { event: 'payout_distributed' }, (payload: any) => {
+      channel.on('broadcast', { event: 'payout_distributed' }, (payload: { payload?: { payouts?: Record<string, number>; wallet?: string } }) => {
         const myWallet = walletRef.current?.publicKey?.toBase58();
         if (myWallet && payload?.payload?.payouts) {
           const myPayout = payload.payload.payouts[myWallet];
@@ -325,11 +423,11 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       // Listen for host leaving (all players receive this)
       channel.on('broadcast', { event: 'host_leaving' }, () => {
-        setGameState(prev => prev ? { ...prev, gameStatus: 'cancelled' as any } : null);
+        setGameState(prev => prev ? { ...prev, gameStatus: 'cancelled' } : null);
       });
 
       // Listen for leave approvals (player receives this)
-      channel.on('broadcast', { event: 'leave_approved' }, (payload: any) => {
+      channel.on('broadcast', { event: 'leave_approved' }, (payload: { payload?: { payouts?: Record<string, number>; wallet?: string } }) => {
         const approvedWallet = payload?.payload?.wallet;
         const myWallet = walletRef.current?.publicKey?.toBase58();
         if (approvedWallet && approvedWallet === myWallet) {
@@ -338,7 +436,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             unsubscribeFromGame(channelRef.current);
             channelRef.current = null;
           }
-          gameIdRef.current = null;
+          commitRoom(null);
           setGameState(null);
           setError(null);
           setLoading(false);
@@ -367,19 +465,22 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // ── Create Game ────────────────────────────────────────
 
   const createGame = useCallback(
-    async (buyIn: number, roomName: string, questionMode: QuestionMode = 'classic', customQuestions?: string[], playerName?: string, payoutMode: PayoutMode = 'winner-takes-all', numQuestions: number = 0, classicSubMode?: ClassicSubMode) => {
+    async (buyIn: number, roomName: string, questionMode: QuestionMode = 'classic', customQuestions?: string[], playerName?: string, payoutMode: PayoutMode = 'winner-takes-all', numQuestions: number = 0, classicSubMode?: ClassicSubMode, spice: SpiceSetting = 'mild', hostPlays: boolean = true) => {
       const wallet = walletRef.current;
       if (!wallet) {
         setError('Please connect your wallet first');
         return false;
       }
 
+      const safeBuyIn = solStakesAllowed() ? buyIn : 0;
+      const roomSpice: SpiceSetting = spice === 'spicy' ? 'spicy' : 'mild';
+
       setLoading(true);
       setError(null);
 
       try {
         const roomCode = generateRoomCode();
-        const buyInLamports = Math.round(buyIn * LAMPORTS_PER_SOL);
+        const buyInLamports = Math.round(safeBuyIn * LAMPORTS_PER_SOL);
 
         // 1. Create on-chain
         let gamePdaStr: string | null = null;
@@ -407,25 +508,40 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           payout_mode: payoutMode,
           num_questions: numQuestions > 0 ? numQuestions : null,
           game_pda: gamePdaStr,
+          spice: roomSpice,
+          classic_sub_mode: questionMode === 'classic' ? (classicSubMode ?? 'all-or-nothing') : null,
+          host_plays: hostPlays,
+          rounds_mode: numQuestions === -2 ? 'auto2' : numQuestions > 0 ? 'fixed' : 'auto',
         });
 
-        // 3. Host does NOT join as a player (Kahoot model: host = screen/controller)
-        // Players join separately via room code
+        const hostWallet = wallet.publicKey.toBase58();
+        if (hostPlays) {
+          await addPlayerToDB({
+            game_id: game.id,
+            wallet_address: hostWallet,
+            display_name: playerName?.trim() || 'host',
+            has_paid: true,
+          });
+        }
+        await bindPlayerSession(game.id, hostWallet);
 
-        // 4. Fetch initial players (will be empty)
         const players = await getPlayersForGame(game.id);
 
         // 5. Determine first question
         const firstQuestion =
           questionMode === 'exposer'
             ? '' // Will be set during exposer flow
-            : QUESTIONS[0];
+            : questionText(null);
 
-        // 6. Set state
+        // 6. Set state. Bump the room generation first so an in-flight refresh
+        // of the previous room cannot overwrite this one.
+        try { sessionStorage.setItem('transparent_active_room', roomCode.replace(/[^0-9]/g, '')); } catch { /* ignore */ }
+        commitRoom(game.id);
         setGameState({
           roomCode,
           roomName: roomName || 'Game Room',
-          buyInAmount: buyIn,
+          buyInAmount: safeBuyIn,
+          spice: roomSpice,
           players: playerRowsToPlayers(players, wallet.publicKey.toBase58()),
           currentPot: 0,
           gameStatus: 'waiting',
@@ -439,7 +555,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           hostWallet: wallet.publicKey.toBase58(),
           questionMode,
           payoutMode,
-          numQuestions: numQuestions > 0 ? numQuestions : 0,
+          numQuestions,
+          hostPlays,
+          playerCredits: hostPlays ? { [wallet.publicKey.toBase58()]: STARTER_PLAY_CREDITS } : {},
           submittedQuestions: [],
           questionVotes: {},
           gamePhase: undefined,
@@ -453,15 +571,15 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         // 7. Subscribe to real-time updates
         setupSubscription(game.id, wallet.publicKey.toBase58());
         return true;
-      } catch (err: any) {
+      } catch (err) {
         console.error('Create game error:', err);
-        setError(err.message || 'Failed to create game');
+        setError(errorMessage(err, 'Failed to create game'));
         return false;
       } finally {
         setLoading(false);
       }
     },
-    [setupSubscription],
+    [setupSubscription, commitRoom],
   );
 
   // ── Join Game ──────────────────────────────────────────
@@ -486,42 +604,65 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           return false;
         }
 
-        if (game.status !== 'waiting') {
-          setError('Game already started');
+        if (game.status === 'cancelled' || game.status === 'gameover') {
+          setError(game.status === 'gameover' ? 'This game already finished' : 'This room was cancelled');
           setLoading(false);
           return false;
         }
 
-        // 2. Add player to Supabase (buy-in happens when game starts)
+        // 2. Add or resume the player. Mid-game refresh and late drop-in both land here.
         const walletAddr = wallet.publicKey.toBase58();
-        const joinerDisplayName = playerName?.trim() || `${walletAddr.slice(0, 4)}...${walletAddr.slice(-4)}`;
-        await addPlayerToDB({
-          game_id: game.id,
-          wallet_address: walletAddr,
-          display_name: joinerDisplayName,
-          has_paid: true,
-        });
+        const existingPlayers = await getPlayersForGame(game.id);
+        const alreadySeated = existingPlayers.some((p) => p.wallet_address === walletAddr);
+        if (!alreadySeated) {
+          if (game.status !== 'waiting' && game.status !== 'playing' && game.status !== 'voting') {
+            setError('Game already started');
+            setLoading(false);
+            return false;
+          }
+          const customName = playerName?.trim() ?? '';
+          const joinerDisplayName = customName && !isGenericPlayerName(customName)
+            ? customName
+            : assignTableAlias(walletAddr, existingPlayers.map((p) => p.display_name));
+          await addPlayerToDB({
+            game_id: game.id,
+            wallet_address: walletAddr,
+            display_name: joinerDisplayName,
+            has_paid: true,
+            joined_round: lateJoinRound(game.status, game.current_round ?? 0),
+          });
+        }
+        await bindPlayerSession(game.id, walletAddr);
 
         // 4. Fetch players
         const players = await getPlayersForGame(game.id);
         const buyIn = game.buy_in_lamports / LAMPORTS_PER_SOL;
+        if (buyIn > 0 && !solStakesAllowed()) {
+          setError('This room has a SOL buy-in. SOL stakes are off — join a free-play room.');
+          setLoading(false);
+          return false;
+        }
 
         // 5. Determine question mode from DB
         const qMode = (game.question_mode as QuestionMode) || 'classic';
         const currentQuestion =
           qMode === 'exposer'
             ? ''
-            : QUESTIONS[game.current_question_index] || QUESTIONS[0];
+            : questionText(game.current_question_index);
 
-        // 6. Set state
+        // 6. Set state. Commit the room id before publishing it so a refresh
+        // started against the previous room cannot land on top.
+        try { sessionStorage.setItem('transparent_active_room', game.room_code.replace(/[^0-9]/g, '')); } catch { /* ignore */ }
+        commitRoom(game.id);
         setGameState({
           roomCode: game.room_code,
           roomName: game.room_name,
           buyInAmount: buyIn,
+          spice: game.spice === 'spicy' ? 'spicy' : 'mild',
           players: playerRowsToPlayers(players, game.host_wallet),
           currentPot: players.length * buyIn,
           gameStatus: game.status,
-          currentQuestion,
+          currentQuestion: game.current_question_text || currentQuestion,
           currentPlayerInHotSeat: game.current_hot_seat_player,
           votes: {},
           voteCount: 0,
@@ -536,37 +677,230 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           questionVotes: {},
           gamePhase: (game.game_phase as GamePhase) || undefined,
           currentRound: game.current_round ?? 0,
-          scores: {},
+          scores: (game.scores as GameState['scores']) ?? {},
+          classicSubMode: (game.classic_sub_mode as ClassicSubMode) ?? undefined,
+          currentRoundMode: (game.current_round_mode as GameState['currentRoundMode']) ?? undefined,
+          storytellerPrompt: game.storyteller_prompt ?? undefined,
+          phaseDeadlineAt: game.phase_deadline_at ?? null,
+          usedQuestionIndices: game.used_question_indices ?? [],
+          hotSeatHistory: game.hot_seat_history ?? {},
+          hostPlays: game.host_plays ?? true,
+          ffaBag: (game.ffa_bag as GameState['ffaBag']) ?? [],
+          usedStorytellerPrompts: game.used_storyteller_prompts ?? [],
+          digDeeper: (game.dig_deeper as GameState['digDeeper']) ?? {},
+          winningQuestionAuthor: game.winning_question_author ?? null,
+          lastRoundDeltas: game.last_round_deltas ?? {},
+          playerCredits: game.player_credits ?? { [walletAddr]: STARTER_PLAY_CREDITS },
+          cardUid: game.card_uid ?? null,
+          potRaise: (game.pot_raise as GameState['potRaise']) ?? null,
+          powerupState: (game.powerup_state as GameState['powerupState']) ?? null,
+          joinRequests: game.join_requests ?? [],
+          matchId: game.match_id ?? null,
+          skipMode: game.skip_mode === 'chill' ? 'chill' : 'degen',
         });
 
         // 6. Subscribe
         setupSubscription(game.id, game.host_wallet);
         return true;
-      } catch (err: any) {
+      } catch (err) {
         console.error('Join game error:', err);
-        setError(err.message || 'Failed to join game');
+        setError(errorMessage(err, 'Failed to join game'));
         return false;
       } finally {
         setLoading(false);
       }
     },
-    [setupSubscription],
+    [setupSubscription, commitRoom],
   );
+
+  const startRound = useCallback(async (
+    gid: string | undefined,
+    state: GameState,
+    nextRound: number,
+    nextPlayer: string | null,
+    nextMode: 'classic' | 'exposer' | 'storyteller' | 'liar',
+    history: Record<string, string>,
+  ) => {
+    const cleared = emptyRaise();
+    if (gid) await updateGameStatus(gid, { pot_raise: cleared as unknown as Record<string, unknown> });
+    setGameState((prev) => prev ? { ...prev, potRaise: cleared } : null);
+    if (nextMode === 'liar') {
+      const prompt = pickLiarPrompt(state.spice, state.usedLiarPrompts ?? []);
+      const usedPrompts = [...(state.usedLiarPrompts ?? []), prompt];
+      const deadline = phaseDeadlineIso('liar-discuss');
+      if (gid) {
+        const ok = await startLiarRound({
+          gameId: gid,
+          round: nextRound,
+          prompt,
+          deadline,
+          scores: state.scores ?? {},
+          ffaBag: state.ffaBag ?? [],
+          usedPrompts,
+          history,
+        });
+        if (!ok) {
+          setError('Could not start the liar round');
+          return;
+        }
+      }
+      setGameState(prev => prev ? {
+        ...prev,
+        currentRound: nextRound,
+        currentQuestion: prompt,
+        storytellerPrompt: prompt,
+        gamePhase: 'liar-discuss',
+        votes: {}, voteCount: 0,
+        currentRoundMode: 'liar',
+        hotSeatHistory: history,
+        phaseDeadlineAt: deadline,
+        digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
+        usedLiarPrompts: usedPrompts,
+        liarIsMe: null,
+        liarWallet: null,
+        liarVotes: {},
+        lastRoundDeltas: {},
+      } : null);
+      return;
+    }
+
+    if (nextMode === 'storyteller') {
+      const prompt = pickStorytellerPrompt(state.spice, state.usedStorytellerPrompts ?? []);
+      const usedPrompts = [...(state.usedStorytellerPrompts ?? []), prompt];
+      const deadline = phaseDeadlineIso('storyteller-prep');
+      if (gid) {
+        await updateGameStatus(gid, {
+          current_round: nextRound,
+          current_hot_seat_player: nextPlayer,
+          game_phase: 'storyteller-prep',
+          storyteller_choice: null,
+          current_round_mode: 'storyteller',
+          storyteller_prompt: prompt,
+          current_question_text: prompt,
+          hot_seat_history: history,
+          phase_deadline_at: deadline,
+          scores: state.scores ?? {},
+          used_storyteller_prompts: usedPrompts,
+          ffa_bag: state.ffaBag ?? [],
+          dig_deeper: { lifetime: state.digDeeper?.lifetime ?? 0 },
+          winning_question_author: null,
+          last_round_deltas: {},
+        });
+      }
+      setGameState(prev => prev ? {
+        ...prev,
+        currentRound: nextRound,
+        currentPlayerInHotSeat: nextPlayer,
+        currentQuestion: prompt,
+        storytellerPrompt: prompt,
+        storytellerChoice: null,
+        gamePhase: 'storyteller-prep',
+        votes: {}, voteCount: 0, stakeVotes: {},
+        currentRoundMode: 'storyteller',
+        hotSeatHistory: history,
+        phaseDeadlineAt: deadline,
+        submittedQuestions: [],
+        questionVotes: {},
+        usedStorytellerPrompts: usedPrompts,
+        digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
+        winningQuestionAuthor: null,
+        lastRoundDeltas: {},
+      } : null);
+      return;
+    }
+
+    if (nextMode === 'exposer') {
+      const deadline = phaseDeadlineIso('submitting-questions');
+      if (gid) {
+        await updateGameStatus(gid, {
+          current_round: nextRound,
+          current_hot_seat_player: nextPlayer,
+          game_phase: 'submitting-questions',
+          current_round_mode: 'exposer',
+          current_question_text: '',
+          storyteller_choice: null,
+          hot_seat_history: history,
+          phase_deadline_at: deadline,
+          scores: state.scores ?? {},
+          ffa_bag: state.ffaBag ?? [],
+          dig_deeper: { lifetime: state.digDeeper?.lifetime ?? 0 },
+          winning_question_author: null,
+        });
+      }
+      setGameState(prev => prev ? {
+        ...prev,
+        currentRound: nextRound,
+        currentPlayerInHotSeat: nextPlayer,
+        currentQuestion: '',
+        gamePhase: 'submitting-questions',
+        digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
+        winningQuestionAuthor: null,
+        votes: {}, voteCount: 0,
+        submittedQuestions: [],
+        questionVotes: {},
+        questionBids: {},
+        currentRoundMode: 'exposer',
+        hotSeatHistory: history,
+        phaseDeadlineAt: deadline,
+        storytellerChoice: null,
+      } : null);
+      return;
+    }
+
+    const usedIdxs = state.usedQuestionIndices || [];
+    const totalRounds = resolvedRoundCount(state.numQuestions, state.players.length);
+    const nextQIdx = pickEscalatedQuestionIndex(state.spice, usedIdxs, nextRound, totalRounds);
+    const text = questionText(nextQIdx);
+    const used = [...usedIdxs, nextQIdx];
+    if (gid) {
+      await updateGameStatus(gid, {
+        current_round: nextRound,
+        current_hot_seat_player: nextPlayer,
+        game_phase: 'answering',
+        current_question_index: nextQIdx,
+        current_round_mode: 'classic',
+        current_question_text: text,
+        used_question_indices: used,
+        storyteller_choice: null,
+        hot_seat_history: history,
+        phase_deadline_at: null,
+        scores: state.scores ?? {},
+        ffa_bag: state.ffaBag ?? [],
+        dig_deeper: { lifetime: state.digDeeper?.lifetime ?? 0 },
+        winning_question_author: null,
+      });
+    }
+    setGameState(prev => prev ? {
+      ...prev,
+      currentRound: nextRound,
+      currentPlayerInHotSeat: nextPlayer,
+      currentQuestion: text,
+      gamePhase: 'answering',
+      digDeeper: { lifetime: prev?.digDeeper?.lifetime ?? 0 },
+      winningQuestionAuthor: null,
+      votes: {}, voteCount: 0,
+      usedQuestionIndices: used,
+      currentRoundMode: 'classic',
+      hotSeatHistory: history,
+      phaseDeadlineAt: null,
+      storytellerChoice: null,
+    } : null);
+  }, []);
 
   // ── Start Game (Host only) ─────────────────────────────
 
   const startGame = useCallback(async () => {
-    if (!gameState) return;
+    if (!gameState) return false;
 
     if (gameState.players.length < 2) {
       setError('Need at least 2 players to start');
-      return;
+      return false;
     }
 
     const gid = gameState.gameId;
     if (!gid) {
       setGameState((prev) => (prev ? { ...prev, gameStatus: 'playing', currentPlayerInHotSeat: prev.players[0]?.id ?? null } : null));
-      return;
+      return true;
     }
 
     setLoading(true);
@@ -574,17 +908,85 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const firstPlayer = gameState.players[0]?.id ?? null;
       const questionMode = gameState.questionMode;
 
-      if (questionMode === 'storyteller') {
-        // Storyteller mode: hot-seat player gets a prompt, chooses truth/fake
-        const { STORYTELLER_PROMPTS } = await import('../types/game');
-        const prompt = STORYTELLER_PROMPTS[Math.floor(Math.random() * STORYTELLER_PROMPTS.length)];
-        
+      const history = historyWith({}, 0, firstPlayer);
+      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+      const dealt = questionMode === 'free-for-all' ? dealFromBag([]) : { mode: activeRoundMode(questionMode), bag: [] as Array<'classic' | 'exposer' | 'storyteller' | 'liar'> };
+      const startMode = dealt.mode;
+      const credits: Record<string, number> = {};
+      for (const p of gameState.players) credits[p.id] = STARTER_PLAY_CREDITS;
+      const hands: Record<string, PowerupCard[]> = {};
+      for (const p of gameState.players) {
+        const { data, error } = await supabase.from('powerup_cards').select('*').eq('owner_wallet', p.id).eq('game_key', false);
+        if (error) throw new Error('could not load card inventory');
+        const owned = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => row.mint_address && (row.chain_status === 'minted' || row.chain_status === 'transferred'));
+        hands[p.id] = owned.map((row) => ({
+          id: String(row.id),
+          serial: String(row.serial),
+          kind: row.kind as PowerupCard['kind'],
+          ownerWallet: String(row.owner_wallet),
+          edition: String(row.edition ?? 'first'),
+          gamesPlayed: Number(row.games_played ?? 0),
+          tablesPlayed: Number(row.tables_played ?? 0),
+          uses: Number(row.uses ?? 0),
+          mintAddress: (row.mint_address as string | null) ?? null,
+          chainStatus: String(row.chain_status ?? 'pending'),
+        }));
+      }
+      const powerupState = { hands, plays: [] as PowerupPlay[], circulated: false, roster: gameState.players.map((p) => p.id), archive: {}, draws: [] };
+      const potRaise = emptyRaise();
+
+      if (startMode === 'liar') {
+        const prompt = pickLiarPrompt(gameState.spice, []);
+        const deadline = phaseDeadlineIso('liar-discuss');
+        const ok = await startLiarRound({
+          gameId: gid,
+          round: 0,
+          prompt,
+          deadline,
+          ffaBag: dealt.bag,
+          usedPrompts: [prompt],
+          history,
+          numQuestions: totalRounds,
+          credits,
+          status: 'playing',
+        });
+        if (!ok) throw new Error('Could not start the liar round');
+        setGameState((prev) => prev ? {
+          ...prev,
+          gameStatus: 'playing',
+          currentQuestion: prompt,
+          gamePhase: 'liar-discuss',
+          currentRound: 0,
+          currentRoundMode: 'liar',
+          hotSeatHistory: history,
+          phaseDeadlineAt: deadline,
+          numQuestions: totalRounds,
+          ffaBag: dealt.bag,
+          usedLiarPrompts: [prompt],
+          playerCredits: credits,
+          liarIsMe: null,
+          liarWallet: null,
+          liarVotes: {},
+        } : null);
+      } else if (startMode === 'storyteller') {
+        const prompt = pickStorytellerPrompt(gameState.spice, []);
+        const deadline = phaseDeadlineIso('storyteller-prep');
         await updateGameStatus(gid, {
           status: 'playing',
           current_hot_seat_player: firstPlayer,
           current_question_index: 0,
           game_phase: 'storyteller-prep',
           current_round: 0,
+          current_round_mode: 'storyteller',
+          storyteller_prompt: prompt,
+          current_question_text: prompt,
+          storyteller_choice: null,
+          hot_seat_history: history,
+          phase_deadline_at: deadline,
+          num_questions: totalRounds,
+          ffa_bag: dealt.bag,
+          used_storyteller_prompts: [prompt],
+          player_credits: credits,
         });
 
         setGameState((prev) =>
@@ -598,17 +1000,31 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 currentRound: 0,
                 storytellerChoice: null,
                 storytellerPrompt: prompt,
+                currentRoundMode: 'storyteller',
+                hotSeatHistory: history,
+                phaseDeadlineAt: deadline,
+                numQuestions: totalRounds,
+                ffaBag: dealt.bag,
+                usedStorytellerPrompts: [prompt],
+                playerCredits: credits,
               }
             : null,
         );
-      } else if (questionMode === 'exposer') {
-        // Exposer: start in submitting-questions phase
+      } else if (startMode === 'exposer') {
+        const deadline = phaseDeadlineIso('submitting-questions');
         await updateGameStatus(gid, {
           status: 'playing',
           current_hot_seat_player: firstPlayer,
           current_question_index: 0,
           game_phase: 'submitting-questions',
           current_round: 0,
+          current_round_mode: 'exposer',
+          current_question_text: '',
+          hot_seat_history: history,
+          phase_deadline_at: deadline,
+          num_questions: totalRounds,
+          ffa_bag: dealt.bag,
+          player_credits: credits,
         });
 
         setGameState((prev) =>
@@ -623,76 +1039,33 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 submittedQuestions: [],
                 questionVotes: {},
                 questionBids: {},
+                currentRoundMode: 'exposer',
+                hotSeatHistory: history,
+                phaseDeadlineAt: deadline,
+                numQuestions: totalRounds,
+                ffaBag: dealt.bag,
+                playerCredits: credits,
               }
             : null,
         );
-      } else if (questionMode === 'free-for-all') {
-        // Free-for-all: randomly pick a mode for round 1
-        const roundModes: ('classic' | 'exposer' | 'storyteller')[] = ['classic', 'exposer', 'storyteller'];
-        const firstMode = roundModes[Math.floor(Math.random() * roundModes.length)];
-
-        if (firstMode === 'storyteller') {
-          const { STORYTELLER_PROMPTS } = await import('../types/game');
-          const prompt = STORYTELLER_PROMPTS[Math.floor(Math.random() * STORYTELLER_PROMPTS.length)];
-          await updateGameStatus(gid, {
-            status: 'playing',
-            current_hot_seat_player: firstPlayer,
-            current_question_index: 0,
-            game_phase: 'storyteller-prep',
-            current_round: 0,
-          });
-          setGameState((prev) =>
-            prev ? {
-              ...prev, gameStatus: 'playing', currentPlayerInHotSeat: firstPlayer,
-              currentQuestion: prompt, gamePhase: 'storyteller-prep', currentRound: 0,
-              storytellerChoice: null, storytellerPrompt: prompt,
-              currentRoundMode: 'storyteller',
-            } : null,
-          );
-        } else if (firstMode === 'exposer') {
-          await updateGameStatus(gid, {
-            status: 'playing',
-            current_hot_seat_player: firstPlayer,
-            current_question_index: 0,
-            game_phase: 'submitting-questions',
-            current_round: 0,
-          });
-          setGameState((prev) =>
-            prev ? {
-              ...prev, gameStatus: 'playing', currentPlayerInHotSeat: firstPlayer,
-              currentQuestion: '', gamePhase: 'submitting-questions', currentRound: 0,
-              submittedQuestions: [], questionVotes: {}, questionBids: {},
-              currentRoundMode: 'exposer',
-            } : null,
-          );
-        } else {
-          // classic — auto-pick question
-          const qIdx = pickUniqueQuestionIndex(QUESTIONS.length, []);
-          await updateGameStatus(gid, {
-            status: 'playing',
-            current_hot_seat_player: firstPlayer,
-            current_question_index: qIdx,
-            game_phase: 'answering',
-            current_round: 0,
-          });
-          setGameState((prev) =>
-            prev ? {
-              ...prev, gameStatus: 'playing', currentPlayerInHotSeat: firstPlayer,
-              currentQuestion: QUESTIONS[qIdx], gamePhase: 'answering', currentRound: 0,
-              usedQuestionIndices: [qIdx],
-              currentRoundMode: 'classic',
-            } : null,
-          );
-        }
       } else {
-        // Classic — auto-pick a random question and go straight to answering
-        const qIdx = pickUniqueQuestionIndex(QUESTIONS.length, []);
+        const qIdx = pickEscalatedQuestionIndex(gameState?.spice, [], 0, totalRounds);
+        const text = questionText(qIdx);
         await updateGameStatus(gid, {
           status: 'playing',
           current_hot_seat_player: firstPlayer,
           current_question_index: qIdx,
           game_phase: 'answering',
           current_round: 0,
+          current_round_mode: 'classic',
+          current_question_text: text,
+          used_question_indices: [qIdx],
+          classic_sub_mode: gameState.classicSubMode ?? 'all-or-nothing',
+          hot_seat_history: history,
+          phase_deadline_at: null,
+          num_questions: totalRounds,
+          ffa_bag: dealt.bag,
+          player_credits: credits,
         });
 
         setGameState((prev) =>
@@ -701,20 +1074,43 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
                 ...prev,
                 gameStatus: 'playing',
                 currentPlayerInHotSeat: firstPlayer,
-                currentQuestion: QUESTIONS[qIdx],
+                currentQuestion: text,
                 gamePhase: 'answering',
                 currentRound: 0,
                 usedQuestionIndices: [qIdx],
+                currentRoundMode: 'classic',
+                hotSeatHistory: history,
+                phaseDeadlineAt: null,
+                numQuestions: totalRounds,
+                ffaBag: dealt.bag,
+                playerCredits: credits,
               }
             : null,
         );
       }
-    } catch (err: any) {
+      if (gid) {
+        const { data: matchId, error: matchError } = await supabase.rpc('start_table', {
+          p_game_id: gid,
+          p_hot_seat: firstPlayer,
+          p_rounds: totalRounds,
+        });
+        if (matchError || !matchId) throw new Error(matchError?.message || 'could not start the match');
+        await updateGameStatus(gid, {
+          player_credits: credits,
+          powerup_state: powerupState as unknown as Record<string, unknown>,
+          pot_raise: potRaise as unknown as Record<string, unknown>,
+        });
+        setGameState((prev) => prev ? { ...prev, matchId: String(matchId) } : null);
+      }
+      setGameState((prev) => prev ? { ...prev, playerCredits: credits, powerupState, potRaise } : null);
+    } catch (err) {
       console.error('Start game error:', err);
-      setError(err.message || 'Failed to start game');
+      setError(errorMessage(err, 'Failed to start game'));
+      return false;
     } finally {
       setLoading(false);
     }
+    return true;
   }, [gameState]);
 
   // ── Cast Vote ──────────────────────────────────────────
@@ -743,8 +1139,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         // Use currentRound for accurate round tracking across all question modes
         const round = gameState.currentRound ?? 0;
 
+        const { data: live } = await supabase.from('games').select('match_id').eq('id', gid).maybeSingle();
         await insertVote({
           game_id: gid,
+          match_id: live?.match_id ?? gameState.matchId ?? null,
           round,
           voter_wallet: myWalletId,
           vote,
@@ -757,57 +1155,12 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           return { ...prev, votes: newVotes, voteCount: Object.keys(newVotes).length };
         });
 
-        // Check if all votes are in (exclude the hot seat player from voting on themselves)
-        const hotSeatWallet = gameState.currentPlayerInHotSeat;
-        const eligibleVoters = gameState.players.filter((p) => p.id !== hotSeatWallet).length;
-        const allVotes = await getVotesForRound(gid, round);
-        const votesNeeded = eligibleVoters > 0 ? eligibleVoters : gameState.players.length;
-
-        if (allVotes.length >= votesNeeded) {
-          // Scores are calculated in onVotesChange for all clients
-          // Advance to next player or end game
-          const currentIdx = gameState.players.findIndex((p) => p.id === hotSeatWallet);
-          const totalRounds = gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length;
-          const nextRoundNum = round + 1;
-
-          if (nextRoundNum >= totalRounds) {
-            // All rounds done — game over
-            await updateGameStatus(gid, { status: 'gameover' });
-            setGameState((prev) => (prev ? { ...prev, gameStatus: 'gameover' } : null));
-          } else {
-            // Next player's turn (cycle through players)
-            const nextPlayerIdx = (currentIdx + 1) % gameState.players.length;
-            const nextPlayer = gameState.players[nextPlayerIdx];
-            const nextRound = round + 1;
-            // Auto-pick next question
-            const usedIdxs = gameState.usedQuestionIndices || [];
-            const nextQIdx = pickUniqueQuestionIndex(QUESTIONS.length, usedIdxs);
-            await updateGameStatus(gid, {
-              current_hot_seat_player: nextPlayer.id,
-              current_question_index: nextQIdx,
-              current_round: nextRound,
-              game_phase: 'answering',
-            });
-
-            setGameState((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    currentPlayerInHotSeat: nextPlayer.id,
-                    currentQuestion: QUESTIONS[nextQIdx],
-                    currentRound: nextRound,
-                    votes: {},
-                    voteCount: 0,
-                    gamePhase: 'answering',
-                    usedQuestionIndices: [...usedIdxs, nextQIdx],
-                  }
-                : null,
-            );
-          }
-        }
-      } catch (err: any) {
+        // Round advance is owned by the host (or a vote-complete player via
+        // advance-phase). Recording the vote is enough; polling/realtime sync
+        // the rest so exposer/storyteller rounds do not jump into Classic.
+      } catch (err) {
         console.error('Vote error:', err);
-        setError(err.message || 'Failed to cast vote');
+        setError(errorMessage(err, 'Failed to cast vote'));
       }
     },
     [gameState],
@@ -822,6 +1175,16 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const isTestMode = gameState.roomCode === '000-000';
       const myWalletId = isTestMode ? 'test-host' : wallet?.publicKey?.toBase58();
       if (!myWalletId) return;
+      if (!canSubmitExposerQuestion({
+        wallet: myWalletId,
+        hostWallet: gameState.hostWallet ?? '',
+        hostPlays: gameState.hostPlays,
+        hotSeatId: gameState.currentPlayerInHotSeat,
+        playerIds: gameState.players.map((p) => p.id),
+      })) {
+        setError('Only players who are not in the hot seat can write a question');
+        return;
+      }
 
       const gid = gameState.gameId;
 
@@ -839,13 +1202,14 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const round = gameState.currentRound ?? 0;
         await submitQuestionToDB({
           game_id: gid,
+          match_id: gameState.matchId,
           round,
           submitter_wallet: myWalletId,
           question_text: text,
         });
-      } catch (err: any) {
+      } catch (err) {
         console.error('Submit question error:', err);
-        setError(err.message || 'Failed to submit question');
+        setError(errorMessage(err, 'Failed to submit question'));
       }
     },
     [gameState],
@@ -855,21 +1219,26 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const voteForQuestion = useCallback(
     async (questionId: string) => {
-      if (!gameState) return;
+      if (!gameState) return false;
       const wallet = walletRef.current;
       const isTestMode = gameState.roomCode === '000-000';
       const myWalletId = isTestMode ? 'test-host' : wallet?.publicKey?.toBase58();
-      if (!myWalletId) return;
+      if (!myWalletId) return false;
+      if (myWalletId === gameState.currentPlayerInHotSeat) return false;
 
       const gid = gameState.gameId;
 
       if (gid) {
         try {
-          await voteForQuestionInDB(questionId);
-        } catch (err: any) {
+          await voteForQuestionInDB(questionId, {
+            gameId: gid,
+            round: gameState.currentRound ?? 0,
+            voter: myWalletId,
+          });
+        } catch (err) {
           console.error('Vote for question error:', err);
-          setError(err.message || 'Failed to vote for question');
-          return;
+          setError(errorMessage(err, 'Failed to vote for question'));
+          return false;
         }
       }
 
@@ -888,6 +1257,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           },
         };
       });
+      return true;
     },
     [gameState],
   );
@@ -902,94 +1272,77 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     try {
       if (currentPhase === 'submitting-questions') {
-        // Move to voting-question
-        if (gid) await updateGameStatus(gid, { game_phase: 'voting-question' });
+        const deadline = phaseDeadlineIso('voting-question');
+        if (gid) await updateGameStatus(gid, { game_phase: 'voting-question', phase_deadline_at: deadline });
         setGameState((prev) =>
-          prev ? { ...prev, gamePhase: 'voting-question' } : null,
+          prev ? { ...prev, gamePhase: 'voting-question', phaseDeadlineAt: deadline } : null,
         );
       } else if (currentPhase === 'voting-question') {
-        // Find the winning question (most votes)
         const questions = gameState.submittedQuestions ?? [];
         const winner = questions.reduce(
           (best, q) => (q.votes > best.votes ? q : best),
           questions[0],
         );
         const winningText = winner?.text || 'No question submitted';
+        const author = winner?.submitterId ?? null;
+        const multiplier = roundMultiplier(gameState.currentRound ?? 0, resolvedRoundCount(gameState.numQuestions, gameState.players.length));
+        const scores = applyExposerWriterBonus(gameState.scores ?? {}, author, multiplier);
+        const credits = author ? addCredits(gameState.playerCredits, author, EXPOSER_WRITER_CREDITS) : (gameState.playerCredits ?? {});
 
-        if (gid) await updateGameStatus(gid, { game_phase: 'answering' });
+        if (gid) await updateGameStatus(gid, {
+          game_phase: 'answering',
+          current_question_text: winningText,
+          phase_deadline_at: null,
+          winning_question_author: author,
+          scores,
+          player_credits: credits,
+        });
         setGameState((prev) =>
           prev
-            ? { ...prev, gamePhase: 'answering', currentQuestion: winningText }
+            ? { ...prev, gamePhase: 'answering', currentQuestion: winningText, phaseDeadlineAt: null, winningQuestionAuthor: author, scores, playerCredits: credits }
             : null,
         );
       } else if (currentPhase === 'answering') {
-        // Move to honesty voting
-        if (gid) await updateGameStatus(gid, { game_phase: 'voting-honesty' });
+        const deadline = phaseDeadlineIso('cross-exam');
+        if (gid) await updateGameStatus(gid, { game_phase: 'cross-exam', phase_deadline_at: deadline, dig_deeper: { lifetime: gameState.digDeeper?.lifetime ?? 0 } });
         setGameState((prev) =>
-          prev ? { ...prev, gamePhase: 'voting-honesty' } : null,
+          prev ? { ...prev, gamePhase: 'cross-exam', phaseDeadlineAt: deadline, digDeeper: { lifetime: prev.digDeeper?.lifetime ?? 0 } } : null,
+        );
+      } else if (currentPhase === 'cross-exam') {
+        const deadline = phaseDeadlineIso('voting-honesty');
+        if (gid) await updateGameStatus(gid, { game_phase: 'voting-honesty', phase_deadline_at: deadline });
+        setGameState((prev) =>
+          prev ? { ...prev, gamePhase: 'voting-honesty', phaseDeadlineAt: deadline } : null,
         );
       } else if (currentPhase === 'voting-honesty') {
-        // Move to next round / next player
-        const currentIdx = gameState.players.findIndex(
-          (p) => p.id === gameState.currentPlayerInHotSeat,
-        );
-        const nextPlayerIdx = (currentIdx + 1) % gameState.players.length;
-        const nextPlayer = gameState.players[nextPlayerIdx]?.id ?? null;
+        const nextPlayer = nextHotSeatId(gameState.players, gameState.currentPlayerInHotSeat);
         const nextRound = (gameState.currentRound ?? 0) + 1;
-        const totalRounds = gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length;
+        const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+        const history = historyWith(gameState.hotSeatHistory, nextRound, nextPlayer);
+        const hotSeatWallet = gameState.currentPlayerInHotSeat;
+        let scores = gameState.scores ?? {};
+        const currentRound = gameState.currentRound ?? 0;
+        let scoredRounds = gameState.scoredRounds ?? [];
+        if (hotSeatWallet && !alreadyScoredRound(scoredRounds, currentRound)) {
+          const votes = Object.values(gameState.votes ?? {}).map((vote) => ({ vote }));
+          scores = applyClassicHonestyScore(scores, hotSeatWallet, votes, roundMultiplier(currentRound, totalRounds));
+          scoredRounds = markRoundScored(scoredRounds, currentRound);
+        }
 
         if (nextRound >= totalRounds) {
-          if (gid) await updateGameStatus(gid, { status: 'gameover' });
-          setGameState((prev) => (prev ? { ...prev, gameStatus: 'gameover' } : null));
-        } else if (gameState.questionMode === 'free-for-all') {
-          // Free-for-all: pick random mode for next round
-          const roundModes: ('classic' | 'exposer' | 'storyteller')[] = ['classic', 'exposer', 'storyteller'];
-          const nextMode = roundModes[Math.floor(Math.random() * roundModes.length)];
-
-          if (nextMode === 'storyteller') {
-            const { STORYTELLER_PROMPTS } = await import('../types/game');
-            const prompt = STORYTELLER_PROMPTS[Math.floor(Math.random() * STORYTELLER_PROMPTS.length)];
-            if (gid) await updateGameStatus(gid, { current_round: nextRound, current_hot_seat_player: nextPlayer, game_phase: 'storyteller-prep', storyteller_choice: null });
-            setGameState(prev => prev ? { ...prev, currentRound: nextRound, currentPlayerInHotSeat: nextPlayer, currentQuestion: prompt, storytellerPrompt: prompt, storytellerChoice: null, gamePhase: 'storyteller-prep', votes: {}, voteCount: 0, stakeVotes: {}, currentRoundMode: 'storyteller' } : null);
-          } else if (nextMode === 'exposer') {
-            if (gid) await updateGameStatus(gid, { game_phase: 'submitting-questions', current_hot_seat_player: nextPlayer, current_round: nextRound });
-            setGameState(prev => prev ? { ...prev, gamePhase: 'submitting-questions', currentPlayerInHotSeat: nextPlayer, currentRound: nextRound, currentQuestion: '', submittedQuestions: [], questionVotes: {}, questionBids: {}, votes: {}, voteCount: 0, currentRoundMode: 'exposer' } : null);
-          } else {
-            const usedIdxs = gameState.usedQuestionIndices || [];
-            const nextQIdx = pickUniqueQuestionIndex(QUESTIONS.length, usedIdxs);
-            if (gid) await updateGameStatus(gid, { current_round: nextRound, current_hot_seat_player: nextPlayer, game_phase: 'answering', current_question_index: nextQIdx });
-            setGameState(prev => prev ? { ...prev, currentRound: nextRound, currentPlayerInHotSeat: nextPlayer, currentQuestion: QUESTIONS[nextQIdx], gamePhase: 'answering', votes: {}, voteCount: 0, currentRoundMode: 'classic', usedQuestionIndices: [...usedIdxs, nextQIdx] } : null);
-          }
+          if (gid) await updateGameStatus(gid, { status: 'gameover', scores, scored_rounds: scoredRounds });
+          setGameState((prev) => (prev ? { ...prev, gameStatus: 'gameover', scores, scoredRounds } : null));
         } else {
-          // Pure exposer mode — next round is always exposer
-          if (gid) {
-            await updateGameStatus(gid, {
-              game_phase: 'submitting-questions',
-              current_hot_seat_player: nextPlayer,
-              current_round: nextRound,
-            });
-          }
-          setGameState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  gamePhase: 'submitting-questions',
-                  currentPlayerInHotSeat: nextPlayer,
-                  currentRound: nextRound,
-                  currentQuestion: '',
-                  submittedQuestions: [],
-                  questionVotes: {},
-                  questionBids: {},
-                  votes: {},
-                  voteCount: 0,
-                }
-              : null,
-          );
+          const dealt = gameState.questionMode === 'free-for-all'
+            ? dealFromBag(gameState.ffaBag)
+            : { mode: activeRoundMode(gameState.questionMode, gameState.currentRoundMode), bag: gameState.ffaBag ?? [] };
+          if (gid) await updateGameStatus(gid, { scores, scored_rounds: scoredRounds });
+          await startRound(gid, { ...gameState, scores, scoredRounds, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
         }
       }
-    } catch (err: any) {
+    } catch (err) {
       console.error('Advance phase error:', err);
-      setError(err.message || 'Failed to advance phase');
+      setError(errorMessage(err, 'Failed to advance phase'));
     }
   }, [gameState]);
 
@@ -1008,8 +1361,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
       setLoading(true);
       try {
-        const gid = (gameState as any).gameId;
-        const hostWallet = (gameState as any).hostWallet;
+        const gid = gameState.gameId;
+        const hostWallet = gameState.hostWallet;
         const isHost = wallet.publicKey.toBase58() === hostWallet;
 
         // Only attempt on-chain distribution if there's an actual buy-in and we're the host
@@ -1029,12 +1382,12 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               payoutsLamports[winnerWallet] = Math.round(gameState.currentPot * LAMPORTS_PER_SOL);
             } else if (gameState.payoutMode === 'split-pot') {
               // Split pot by honesty scores. Host is pot holder only — exclude.
-              const playerScores: Record<string, any> = {};
+              const playerScores: Record<string, { transparent: number; fake: number; rounds: number }> = {};
               const allScores = gameState.scores ?? {};
               for (const [w, s] of Object.entries(allScores)) {
                 if (w !== hostWallet) playerScores[w] = s;
               }
-              const totalRounds = gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length;
+              const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
               splitPayoutsSol = calculateSplitPayouts(playerScores, gameState.buyInAmount, totalRounds);
               for (const [w, amountSol] of Object.entries(splitPayoutsSol)) {
                 if (amountSol > 0) payoutsLamports[w] = Math.round(amountSol * LAMPORTS_PER_SOL);
@@ -1101,10 +1454,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         // Record persistent player stats (non-fatal)
         try {
           const allScores = gameState.scores ?? {};
-          const hostW = (gameState as any).hostWallet ?? '';
+          const hostW = gameState.hostWallet ?? '';
           const isSplit = gameState.payoutMode === 'split-pot';
-          const totalR = gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length;
-          const playerScoresForCalc: Record<string, any> = {};
+          const totalR = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+          const playerScoresForCalc: Record<string, { transparent: number; fake: number; rounds: number }> = {};
           for (const [w, s] of Object.entries(allScores)) {
             if (w !== hostW) playerScoresForCalc[w] = s;
           }
@@ -1128,9 +1481,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         } catch (statsErr) {
           console.warn('[stats] Failed to record game stats:', statsErr);
         }
-      } catch (err: any) {
+      } catch (err) {
         console.error('Distribute error:', err);
-        setError(err.message || 'Failed to distribute winnings');
+        setError(errorMessage(err, 'Failed to distribute winnings'));
       } finally {
         setLoading(false);
       }
@@ -1258,34 +1611,23 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // ── Force Advance Round (host skip) ───────────────────
 
   const forceAdvanceRound = useCallback(async () => {
-    // Use functional update to avoid stale closure
-    setGameState(prev => {
-      if (!prev) return null;
-      const hotSeatWallet = prev.currentPlayerInHotSeat;
-      const currentIdx = prev.players.findIndex(p => p.id === hotSeatWallet);
-      const nextRoundNum = (prev.currentRound ?? 0) + 1;
-      const totalRounds = prev.numQuestions > 0 ? prev.numQuestions : prev.players.length;
-
-      if (nextRoundNum >= totalRounds) {
-        return { ...prev, gameStatus: 'gameover' as const };
-      }
-
-      const nextPlayerIdx = (currentIdx + 1) % prev.players.length;
-      const nextPlayer = prev.players[nextPlayerIdx];
-      const usedIdxs = prev.usedQuestionIndices || [];
-      const nextQIdx = pickUniqueQuestionIndex(QUESTIONS.length, usedIdxs);
-
-      return {
-        ...prev,
-        currentPlayerInHotSeat: nextPlayer.id,
-        currentQuestion: QUESTIONS[nextQIdx],
-        currentRound: nextRoundNum,
-        votes: {}, voteCount: 0,
-        gamePhase: 'answering' as GamePhase,
-        usedQuestionIndices: [...usedIdxs, nextQIdx],
-      };
-    });
-  }, []);
+    const state = gameStateRef.current;
+    if (!state) return;
+    const gid = state.gameId;
+    const nextRound = (state.currentRound ?? 0) + 1;
+    const totalRounds = resolvedRoundCount(state.numQuestions, state.players.length);
+    if (nextRound >= totalRounds) {
+      if (gid) await updateGameStatus(gid, { status: 'gameover', scores: state.scores ?? {} });
+      setGameState(prev => prev ? { ...prev, gameStatus: 'gameover' } : null);
+      return;
+    }
+    const nextPlayer = nextHotSeatId(state.players, state.currentPlayerInHotSeat);
+    const history = historyWith(state.hotSeatHistory, nextRound, nextPlayer);
+    const dealt = state.questionMode === 'free-for-all'
+      ? dealFromBag(state.ffaBag)
+      : { mode: activeRoundMode(state.questionMode, state.currentRoundMode), bag: state.ffaBag ?? [] };
+    await startRound(gid, { ...state, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
+  }, [startRound]);
 
   // ── End Game Now ───────────────────────────────────────
 
@@ -1295,115 +1637,151 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!gameState) return;
     const gid = gameState.gameId;
 
-    setGameState(prev => prev ? { ...prev, storytellerChoice: choice, gamePhase: 'storyteller-telling' } : null);
+    const deadline = phaseDeadlineIso('storyteller-telling');
+    setGameState(prev => prev ? { ...prev, storytellerChoice: choice, gamePhase: 'storyteller-telling', phaseDeadlineAt: deadline, digDeeper: { lifetime: prev.digDeeper?.lifetime ?? 0 } } : null);
 
     if (gid) {
+      const wallet = walletRef.current?.publicKey?.toBase58() ?? gameState.currentPlayerInHotSeat ?? '';
       try {
-        await updateGameStatus(gid, { game_phase: 'storyteller-telling', storyteller_choice: choice });
-      } catch {
-        // Column may not exist in older deploys — just advance the phase
-        await updateGameStatus(gid, { game_phase: 'storyteller-telling' });
+        await putStorytellerSecret(gid, gameState.currentRound ?? 0, choice, wallet);
+      } catch (err) {
+        console.warn('[storyteller] secret persist failed:', err);
       }
+      await updateGameStatus(gid, {
+        game_phase: 'storyteller-telling',
+        storyteller_choice: null,
+        phase_deadline_at: deadline,
+        dig_deeper: { lifetime: gameState.digDeeper?.lifetime ?? 0 },
+        storyteller_prompt: gameState.storytellerPrompt ?? gameState.currentQuestion,
+        current_question_text: gameState.storytellerPrompt ?? gameState.currentQuestion,
+      });
     }
   }, [gameState]);
+
+  const castLiarVote = useCallback(async (targetWallet: string) => {
+    if (!gameState) return;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!canCastLiarVote(wallet, targetWallet)) return;
+    if (gameState.gamePhase !== 'liar-vote') return;
+    if (gameState.liarVotes?.[wallet]) return;
+    const gid = gameState.gameId;
+    let votes = { ...(gameState.liarVotes ?? {}), [wallet]: targetWallet };
+    if (gid) {
+      const saved = await castLiarVoteRpc(gid, targetWallet);
+      if (!saved) {
+        setError('Could not cast that vote');
+        return;
+      }
+      votes = saved;
+    }
+    setGameState((prev) => prev ? { ...prev, liarVotes: votes, voteCount: Object.keys(votes).length } : null);
+  }, [gameState]);
+
+  const liarAdvance = useCallback(async () => {
+    if (!gameState) return;
+    const gid = gameState.gameId;
+    const phase = gameState.gamePhase;
+    if (phase === 'liar-discuss') {
+      const deadline = phaseDeadlineIso('liar-vote');
+      setGameState((prev) => prev ? { ...prev, gamePhase: 'liar-vote', phaseDeadlineAt: deadline, liarVotes: {}, voteCount: 0 } : null);
+      if (gid) await updateGameStatus(gid, { game_phase: 'liar-vote', phase_deadline_at: deadline, liar_votes: {} });
+      return;
+    }
+    if (phase === 'liar-vote') {
+      const deadline = phaseDeadlineIso('liar-reveal');
+      if (gid) {
+        const revealed = await revealAndScoreLiar(gid);
+        if (!revealed) {
+          setError('Could not reveal the liar');
+          return;
+        }
+        await updateGameStatus(gid, { phase_deadline_at: deadline });
+        setGameState((prev) => prev ? {
+          ...prev,
+          gamePhase: 'liar-reveal',
+          liarWallet: revealed.liar,
+          liarVotes: revealed.votes,
+          scores: revealed.scores,
+          lastRoundDeltas: revealed.deltas,
+          scoredRounds: revealed.scoredRounds,
+          phaseDeadlineAt: deadline,
+        } : null);
+      }
+      return;
+    }
+    if (phase === 'liar-reveal') {
+      const nextRound = (gameState.currentRound ?? 0) + 1;
+      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+      if (nextRound >= totalRounds) {
+        setGameState((prev) => prev ? { ...prev, gameStatus: 'gameover' } : null);
+        if (gid) await updateGameStatus(gid, { status: 'gameover' });
+        return;
+      }
+      const nextPlayer = nextHotSeatId(gameState.players, gameState.currentPlayerInHotSeat);
+      const history = historyWith(gameState.hotSeatHistory, nextRound, nextPlayer);
+      const dealt = gameState.questionMode === 'free-for-all'
+        ? dealFromBag(gameState.ffaBag)
+        : { mode: 'liar' as const, bag: gameState.ffaBag ?? [] };
+      await startRound(gid, { ...gameState, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
+    }
+  }, [gameState, startRound]);
 
   const storytellerAdvance = useCallback(async () => {
     if (!gameState) return;
     const gid = gameState.gameId;
     const currentPhase = gameState.gamePhase;
 
-    if (currentPhase === 'storyteller-telling') {
-      // Move to voting
-      setGameState(prev => prev ? { ...prev, gamePhase: 'storyteller-voting', votes: {}, voteCount: 0 } : null);
-      if (gid) await updateGameStatus(gid, { game_phase: 'storyteller-voting' });
+    if (currentPhase === 'storyteller-prep') {
+      return;
+    } else if (currentPhase === 'storyteller-telling') {
+      const deadline = phaseDeadlineIso('cross-exam');
+      setGameState(prev => prev ? { ...prev, gamePhase: 'cross-exam', phaseDeadlineAt: deadline, digDeeper: { lifetime: prev.digDeeper?.lifetime ?? 0 } } : null);
+      if (gid) await updateGameStatus(gid, { game_phase: 'cross-exam', phase_deadline_at: deadline, dig_deeper: { lifetime: gameState.digDeeper?.lifetime ?? 0 } });
+
+    } else if (currentPhase === 'cross-exam') {
+      const deadline = phaseDeadlineIso('storyteller-voting');
+      setGameState(prev => prev ? { ...prev, gamePhase: 'storyteller-voting', votes: {}, voteCount: 0, phaseDeadlineAt: deadline } : null);
+      if (gid) await updateGameStatus(gid, { game_phase: 'storyteller-voting', phase_deadline_at: deadline });
 
     } else if (currentPhase === 'storyteller-voting') {
-      // Move to reveal
-      setGameState(prev => prev ? { ...prev, gamePhase: 'storyteller-reveal' } : null);
-      if (gid) await updateGameStatus(gid, { game_phase: 'storyteller-reveal' });
+      const deadline = phaseDeadlineIso('storyteller-reveal');
+      if (gid) {
+        const revealed = await revealAndScoreStoryteller(gid);
+        if (!revealed?.choice) {
+          setError('Could not reveal the storyteller round');
+          return;
+        }
+        setGameState(prev => prev ? {
+          ...prev,
+          gamePhase: 'storyteller-reveal',
+          storytellerChoice: revealed.choice,
+          scores: revealed.scores,
+          lastRoundDeltas: revealed.deltas,
+          scoredRounds: revealed.scoredRounds,
+          phaseDeadlineAt: deadline,
+        } : null);
+      } else {
+        setGameState(prev => prev ? { ...prev, gamePhase: 'storyteller-reveal', phaseDeadlineAt: deadline } : null);
+      }
 
     } else if (currentPhase === 'storyteller-reveal') {
-      // Calculate storyteller stake payouts before advancing
-      const storytellerWallet = gameState.currentPlayerInHotSeat;
-      const choice = gameState.storytellerChoice;
-      const stakes = gameState.stakeVotes ?? {};
-      if (storytellerWallet && choice && Object.keys(stakes).length > 0) {
-        const roundPayouts = calculateStorytellerRoundPayout(stakes, choice, storytellerWallet);
-        // Apply payout adjustments to scores
-        setGameState(prev => {
-          if (!prev) return null;
-          const newScores = { ...(prev.scores ?? {}) };
-          for (const [wallet, payout] of Object.entries(roundPayouts)) {
-            const existing = newScores[wallet] ?? { transparent: 0, fake: 0, rounds: 0 };
-            if (payout > 0) {
-              newScores[wallet] = { ...existing, transparent: existing.transparent + 1, rounds: existing.rounds + 1 };
-            } else if (payout < 0) {
-              newScores[wallet] = { ...existing, fake: existing.fake + 1, rounds: existing.rounds + 1 };
-            }
-          }
-          return { ...prev, scores: newScores };
-        });
-      }
-
-      // Score and advance to next round
-      const { STORYTELLER_PROMPTS } = await import('../types/game');
+      const newScores = gameState.scores ?? {};
       const nextRound = (gameState.currentRound ?? 0) + 1;
-      const totalRounds = gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length;
+      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
 
       if (nextRound >= totalRounds) {
-        // Game over
-        setGameState(prev => prev ? { ...prev, gameStatus: 'gameover' } : null);
-        if (gid) await updateGameStatus(gid, { status: 'gameover' });
+        setGameState(prev => prev ? { ...prev, gameStatus: 'gameover', scores: newScores } : null);
+        if (gid) await updateGameStatus(gid, { status: 'gameover', scores: newScores });
       } else {
-        const nextPlayerIndex = nextRound % gameState.players.length;
-        const nextPlayer = gameState.players[nextPlayerIndex]?.id ?? null;
-
-        // If free-for-all, pick a random mode for the next round
-        if (gameState.questionMode === 'free-for-all') {
-          const roundModes: ('classic' | 'exposer' | 'storyteller')[] = ['classic', 'exposer', 'storyteller'];
-          const nextMode = roundModes[Math.floor(Math.random() * roundModes.length)];
-
-          if (nextMode === 'storyteller') {
-            const nextPrompt = STORYTELLER_PROMPTS[Math.floor(Math.random() * STORYTELLER_PROMPTS.length)];
-            setGameState(prev => prev ? {
-              ...prev, currentRound: nextRound, currentPlayerInHotSeat: nextPlayer,
-              currentQuestion: nextPrompt, storytellerPrompt: nextPrompt, storytellerChoice: null,
-              gamePhase: 'storyteller-prep', votes: {}, voteCount: 0, stakeVotes: {},
-              currentRoundMode: 'storyteller',
-            } : null);
-            if (gid) await updateGameStatus(gid, { current_round: nextRound, current_hot_seat_player: nextPlayer, game_phase: 'storyteller-prep', storyteller_choice: null });
-          } else if (nextMode === 'exposer') {
-            setGameState(prev => prev ? {
-              ...prev, currentRound: nextRound, currentPlayerInHotSeat: nextPlayer,
-              currentQuestion: '', gamePhase: 'submitting-questions', votes: {}, voteCount: 0,
-              submittedQuestions: [], questionVotes: {}, questionBids: {},
-              currentRoundMode: 'exposer',
-            } : null);
-            if (gid) await updateGameStatus(gid, { current_round: nextRound, current_hot_seat_player: nextPlayer, game_phase: 'submitting-questions' });
-          } else {
-            const usedIdxs = gameState.usedQuestionIndices || [];
-            const nextQIdx = pickUniqueQuestionIndex(QUESTIONS.length, usedIdxs);
-            setGameState(prev => prev ? {
-              ...prev, currentRound: nextRound, currentPlayerInHotSeat: nextPlayer,
-              currentQuestion: QUESTIONS[nextQIdx], gamePhase: 'answering', votes: {}, voteCount: 0,
-              usedQuestionIndices: [...usedIdxs, nextQIdx],
-              currentRoundMode: 'classic',
-            } : null);
-            if (gid) await updateGameStatus(gid, { current_round: nextRound, current_hot_seat_player: nextPlayer, game_phase: 'answering', current_question_index: nextQIdx });
-          }
-        } else {
-          // Pure storyteller mode — next round is always storyteller
-          const nextPrompt = STORYTELLER_PROMPTS[Math.floor(Math.random() * STORYTELLER_PROMPTS.length)];
-          setGameState(prev => prev ? {
-            ...prev, currentRound: nextRound, currentPlayerInHotSeat: nextPlayer,
-            currentQuestion: nextPrompt, storytellerPrompt: nextPrompt, storytellerChoice: null,
-            gamePhase: 'storyteller-prep', votes: {}, voteCount: 0, stakeVotes: {},
-          } : null);
-          if (gid) await updateGameStatus(gid, { current_round: nextRound, current_hot_seat_player: nextPlayer, game_phase: 'storyteller-prep', storyteller_choice: null });
-        }
+        const nextPlayer = nextHotSeatId(gameState.players, gameState.currentPlayerInHotSeat);
+        const history = historyWith(gameState.hotSeatHistory, nextRound, nextPlayer);
+        const dealt = gameState.questionMode === 'free-for-all'
+          ? dealFromBag(gameState.ffaBag)
+          : { mode: 'storyteller' as const, bag: gameState.ffaBag ?? [] };
+        await startRound(gid, { ...gameState, scores: newScores, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
       }
     }
-  }, [gameState]);
+  }, [gameState, startRound]);
 
   // ── Skip Question (Classic Mode — hot seat player skips) ──
 
@@ -1424,53 +1802,83 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       penalty = buyIn * 0.15; // chip-away: lose 15% per skip
     }
 
-    // Update scores to reflect the skip penalty
-    const newScores = { ...(gameState.scores ?? {}) };
-    const existing = newScores[hotSeatWallet] ?? { transparent: 0, fake: 0, rounds: 0 };
-    newScores[hotSeatWallet] = {
-      transparent: existing.transparent,
-      fake: existing.fake + 1, // count skip as a "fake" vote against them
-      rounds: existing.rounds + 1,
-    };
+    let advanced = false;
+    if ((gameState.buyInAmount ?? 0) <= 0) {
+      if (gid) {
+        advanced = true;
+        const nextPlayer = nextHotSeatId(gameState.players, hotSeatWallet);
+        const total = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+        const dealt = gameState.questionMode === 'free-for-all'
+          ? dealFromBag(gameState.ffaBag)
+          : { mode: activeRoundMode(gameState.questionMode, gameState.currentRoundMode), bag: gameState.ffaBag ?? [] };
+        const nextIndex = pickQuestionIndex(gameState.spice, gameState.usedQuestionIndices ?? []);
+        const { data, error } = await supabase.rpc('pass_and_advance', {
+          p_game_id: gid,
+          p_wallet: hotSeatWallet,
+          p_match_id: gameState.matchId,
+          p_round: gameState.currentRound ?? 0,
+          p_next_hot_seat: nextPlayer,
+          p_total_rounds: total,
+          p_question_index: nextIndex,
+          p_question_text: questionText(nextIndex),
+          p_round_mode: dealt.mode,
+        });
+        if (error) { setError(error.message); return; }
+        const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise; replay?: boolean; advanced?: boolean } | null;
+        if (row?.replay) {
+          await pollGameState();
+          return;
+        }
+        if (row?.player_credits && row.pot_raise) {
+          setGameState((prev) => prev ? { ...prev, playerCredits: row.player_credits!, potRaise: row.pot_raise! } : null);
+        }
+      } else {
+        const paid = payToSkip({
+          raise: (gameState.potRaise as PotRaise | null) ?? emptyRaise(),
+          coins: gameState.playerCredits ?? freshCoins(gameState.players.map((p) => p.id)),
+          hotSeat: hotSeatWallet,
+          free: gameState.skipMode === 'chill',
+        });
+        if (!paid.ok) {
+          setError(paid.error);
+          return;
+        }
+        setGameState((prev) => prev ? { ...prev, playerCredits: paid.coins, potRaise: paid.raise } : null);
+      }
+    }
+
+    // A pass never counts as a lie and does not change points or round stats.
+    const currentRound = gameState.currentRound ?? 0;
+    const newScores = gameState.scores ?? {};
+    const scoredRounds = gameState.scoredRounds ?? [];
+    void currentRound;
+
+    if (advanced) {
+      await pollGameState();
+      return;
+    }
 
     // Advance to next round
-    const currentIdx = gameState.players.findIndex(p => p.id === hotSeatWallet);
     const nextRound = (gameState.currentRound ?? 0) + 1;
-    const totalRounds = gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length;
+    const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
 
     // Penalty goes into the pot
     const newPot = (gameState.currentPot || 0) + penalty;
 
     if (nextRound >= totalRounds) {
-      if (gid) await updateGameStatus(gid, { status: 'gameover', current_pot: newPot });
-      setGameState(prev => prev ? { ...prev, gameStatus: 'gameover', scores: newScores, currentPot: newPot } : null);
+      if (gid) await updateGameStatus(gid, { status: 'gameover', current_pot: newPot, scores: newScores, scored_rounds: scoredRounds });
+      setGameState(prev => prev ? { ...prev, gameStatus: 'gameover', scores: newScores, scoredRounds, currentPot: newPot } : null);
     } else {
-      const nextPlayerIdx = (currentIdx + 1) % gameState.players.length;
-      const nextPlayer = gameState.players[nextPlayerIdx];
-      const usedIdxs = gameState.usedQuestionIndices || [];
-      const nextQIdx = pickUniqueQuestionIndex(QUESTIONS.length, usedIdxs);
-      if (gid) {
-        await updateGameStatus(gid, {
-          current_hot_seat_player: nextPlayer.id,
-          current_question_index: nextQIdx,
-          current_round: nextRound,
-          game_phase: 'answering',
-          current_pot: newPot,
-        });
-      }
-      setGameState(prev => prev ? {
-        ...prev,
-        currentPlayerInHotSeat: nextPlayer.id,
-        currentQuestion: QUESTIONS[nextQIdx],
-        currentRound: nextRound,
-        votes: {}, voteCount: 0,
-        gamePhase: 'answering',
-        scores: newScores,
-        currentPot: newPot,
-        usedQuestionIndices: [...usedIdxs, nextQIdx],
-      } : null);
+      const nextPlayer = nextHotSeatId(gameState.players, hotSeatWallet);
+      const history = historyWith(gameState.hotSeatHistory, nextRound, nextPlayer);
+      if (gid) await updateGameStatus(gid, { current_pot: newPot, scores: newScores, scored_rounds: scoredRounds });
+      setGameState(prev => prev ? { ...prev, scores: newScores, scoredRounds, currentPot: newPot } : null);
+      const dealt = gameState.questionMode === 'free-for-all'
+        ? dealFromBag(gameState.ffaBag)
+        : { mode: activeRoundMode(gameState.questionMode, gameState.currentRoundMode), bag: gameState.ffaBag ?? [] };
+      await startRound(gid, { ...gameState, scores: newScores, currentPot: newPot, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
     }
-  }, [gameState]);
+  }, [gameState, startRound]);
 
   // ── Bid on Question (Exposer Mode) ──
 
@@ -1482,9 +1890,6 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!myWalletId) return;
 
     const myWallet = myWalletId;
-    const currentBids = gameState.questionBids ?? {};
-    const questionBids = currentBids[questionId] ?? [];
-
     setGameState(prev => {
       if (!prev) return null;
       const bids = { ...(prev.questionBids ?? {}) };
@@ -1535,7 +1940,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           voter_wallet: myWallet,
           vote,
         });
-      } catch (err: any) {
+        const nextStakeVotes = { ...(gameState.stakeVotes ?? {}), [myWallet]: { vote, stake: stakeAmount } };
+        await updateGameStatus(gid, { stake_votes: nextStakeVotes });
+      } catch (err) {
         console.error('Stake vote error:', err);
       }
     }
@@ -1553,15 +1960,37 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const refreshPlayers = useCallback(async () => {
     const gameId = gameIdRef.current;
+    const requestGen = roomGenRef.current;
     if (!gameId) return;
+    const stillThisRoom = () => canApplyRoomRefresh({
+      requestGameId: gameId,
+      requestGen,
+      currentGameId: gameIdRef.current,
+      currentGen: roomGenRef.current,
+      previousGameId: gameId,
+    });
     try {
       const players = await getPlayersForGame(gameId);
 
       // Also refresh game status so joiners detect when host starts
       const game = await supabase.from('games').select('*').eq('id', gameId).single();
+      const { data: joinRows } = await supabase.from('card_join_requests').select('wallet, name').eq('game_id', gameId);
+
+      if (!stillThisRoom()) return;
+      if (game.error || !game.data) {
+        setRefreshError('Your saved game may be out of date. We could not refresh it.');
+        return;
+      }
+      setRefreshError(null);
 
       setGameState(prev => {
-        if (!prev) return prev;
+        if (!prev || !canApplyRoomRefresh({
+          requestGameId: gameId,
+          requestGen,
+          currentGameId: gameIdRef.current,
+          currentGen: roomGenRef.current,
+          previousGameId: prev.gameId ?? null,
+        })) return prev;
         const hostWallet = prev.hostWallet ?? '';
         const mapped = playerRowsToPlayers(players, hostWallet);
         const gameData = game.data;
@@ -1578,11 +2007,15 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             currentRound: gameData.current_round ?? prev.currentRound,
             questionOptions: gameData.question_options ?? prev.questionOptions,
             questionPickVotes: gameData.question_pick_votes ?? prev.questionPickVotes,
+            joinRequests: (joinRows ?? prev.joinRequests ?? []) as Array<{ wallet: string; name: string }>,
           } : {}),
         };
       });
     } catch (err) {
       console.error('refreshPlayers error:', err);
+      if (gameIdRef.current === gameId && roomGenRef.current === requestGen) {
+        setRefreshError('Your saved game may be out of date. We could not refresh it.');
+      }
     }
   }, []);
 
@@ -1590,7 +2023,15 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const pollGameState = useCallback(async () => {
     const gameId = gameIdRef.current;
+    const requestGen = roomGenRef.current;
     if (!gameId) return;
+    const stillThisRoom = (previousGameId: string | null = gameId) => canApplyRoomRefresh({
+      requestGameId: gameId,
+      requestGen,
+      currentGameId: gameIdRef.current,
+      currentGen: roomGenRef.current,
+      previousGameId,
+    });
     try {
       // Fetch game, players, and votes for current round in parallel
       const [gameRes, playersRes] = await Promise.all([
@@ -1598,96 +2039,116 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         getPlayersForGame(gameId),
       ]);
 
+      if (!stillThisRoom()) return;
       const game = gameRes.data;
-      if (!game) return;
+      if (!gameRes.error && game && walletRef.current?.publicKey?.toBase58() === game.host_wallet) {
+        await supabase.from('games').update({ host_seen_at: new Date().toISOString() }).eq('id', gameId);
+      }
+      if (gameRes.error || !game) {
+        setRefreshError('Your saved game may be out of date. We could not refresh it.');
+        return;
+      }
+      const { data: joinRows } = await supabase.from('card_join_requests').select('wallet, name').eq('game_id', gameId);
+      if (joinRows) game.join_requests = joinRows as Array<{ wallet: string; name: string }>;
 
       // Fetch votes — current round during play, ALL rounds on game over
       const currentRound = game.current_round ?? 0;
       let votesRes: VoteRow[];
       let allVotes: VoteRow[] | null = null;
       if (game.status === 'gameover') {
-        const { data } = await supabase.from('votes').select('*').eq('game_id', gameId).order('round', { ascending: true });
+        const { data } = await supabase.from('votes').select('*').eq('game_id', gameId).eq('match_id', (game as { match_id?: string }).match_id ?? '').order('round', { ascending: true });
         allVotes = (data ?? []) as VoteRow[];
         votesRes = allVotes.filter(v => v.round === currentRound);
       } else {
-        votesRes = await getVotesForRound(gameId, currentRound);
+        votesRes = await getVotesForRound(gameId, currentRound, (game as { match_id?: string }).match_id);
       }
 
+      const [questions, questionVotes] = await Promise.all([
+        getQuestionsForRound(gameId, currentRound, (game as { match_id?: string }).match_id).catch(() => []),
+        getQuestionVotesForRound(gameId, currentRound, (game as { match_id?: string }).match_id).catch(() => ({})),
+      ]);
+      const myWallet = walletRef.current?.publicKey?.toBase58() ?? '';
+      const secretChoice = await getStorytellerChoice(gameId, myWallet).catch(() => null);
+      const liarRole = game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal'
+        ? await getLiarRole(gameId).catch(() => null)
+        : null;
+
+      if (!stillThisRoom()) return;
+      setRefreshError(null);
+
       setGameState(prev => {
-        if (!prev) return prev;
+        if (!prev || !stillThisRoom(prev.gameId ?? null)) return prev;
         const hostWallet = prev.hostWallet ?? '';
         const mapped = playerRowsToPlayers(playersRes, hostWallet);
+        const patch = sharedFieldsFromRow(game as GameRow, prev);
 
-        // Determine question
-        let currentQuestion = prev.currentQuestion;
-        if (prev.questionMode === 'classic' || prev.questionMode === 'free-for-all') {
-          currentQuestion = QUESTIONS[game.current_question_index] || QUESTIONS[0];
-        }
-
-        // Build vote map
         const voteMap: Record<string, 'transparent' | 'fake'> = {};
         votesRes.forEach((v: VoteRow) => { voteMap[v.voter_wallet] = v.vote; });
 
-        // Calculate scores
         const roundChanged = currentRound !== (prev.currentRound ?? 0);
-        let newScores = prev.scores ?? {};
+        let newScores = (game.scores as GameState['scores']) ?? prev.scores ?? {};
 
-        if (game.status === 'gameover' && allVotes && allVotes.length > 0) {
-          // Rebuild ALL scores from all rounds
-          newScores = {};
-          const rounds = [...new Set(allVotes.map(v => v.round))].sort((a, b) => a - b);
-          for (const round of rounds) {
-            // Hot seat player = players[round % numPlayers]
-            const hotSeatIdx = round % mapped.length;
-            const hotSeatWallet = mapped[hotSeatIdx]?.id;
-            if (!hotSeatWallet) continue;
-            const roundVotes = allVotes.filter(v => v.round === round);
-            const t = roundVotes.filter(v => v.vote === 'transparent').length;
-            const f = roundVotes.filter(v => v.vote === 'fake').length;
-            const existing = newScores[hotSeatWallet] ?? { transparent: 0, fake: 0, rounds: 0 };
-            newScores[hotSeatWallet] = {
-              transparent: existing.transparent + t,
-              fake: existing.fake + f,
-              rounds: existing.rounds + 1,
-            };
-          }
-        } else {
-          // During gameplay: score current round if all votes in
+        // Keep stored per-mode scores. Rebuilding from Classic vote tallies
+        // overwrites Storyteller and Free-for-all results on Game Over.
+        if (game.status !== 'gameover') {
           const hotSeatWallet = game.current_hot_seat_player;
-          const eligibleVoters = mapped.filter(p => p.id !== hotSeatWallet).length;
+          const eligibleVoters = eligibleVoterCount(mapped, currentRound, hotSeatWallet);
           const votesNeeded = Math.max(eligibleVoters, 1);
-          if (votesRes.length >= votesNeeded && hotSeatWallet) {
-            const existingRounds = newScores[hotSeatWallet]?.rounds ?? 0;
-            if (existingRounds < currentRound + 1) {
-              const transparentVotes = votesRes.filter((v: VoteRow) => v.vote === 'transparent').length;
-              const fakeVotes = votesRes.filter((v: VoteRow) => v.vote === 'fake').length;
-              const existing = newScores[hotSeatWallet] ?? { transparent: 0, fake: 0, rounds: 0 };
-              newScores = {
-                ...newScores,
-                [hotSeatWallet]: {
-                  transparent: existing.transparent + transparentVotes,
-                  fake: existing.fake + fakeVotes,
-                  rounds: currentRound + 1,
-                },
+          const phase = game.game_phase ?? '';
+          if (
+            votesRes.length >= votesNeeded
+            && hotSeatWallet
+            && (phase === 'voting-honesty' || phase === 'voting')
+            && !(phase.startsWith('storyteller-'))
+          ) {
+            if (!alreadyScoredRound((game.scored_rounds as number[] | null) ?? prev.scoredRounds, currentRound)) {
+              newScores = applyClassicHonestyScore(
+                newScores,
+                hotSeatWallet,
+                votesRes,
+                roundMultiplier(currentRound, resolvedRoundCount(game.num_questions ?? 0, mapped.length)),
+              );
+              const scoredRounds = markRoundScored((game.scored_rounds as number[] | null) ?? prev.scoredRounds, currentRound);
+              if (gameId && prev.hostWallet === myWallet) {
+                void updateGameStatus(gameId, { scores: newScores, scored_rounds: scoredRounds });
+              }
+              return {
+                ...prev,
+                ...patch,
+                players: mapped,
+                currentPot: derivePotAmount(mapped, prev.buyInAmount, game.current_pot, prev.currentPot),
+                totalVotes: mapped.length,
+                scores: newScores,
+                scoredRounds,
+                submittedQuestions: mapQuestions(questions),
+                questionVotes,
+                storytellerChoice: game.game_phase === 'storyteller-reveal'
+                  ? (game.storyteller_choice ?? secretChoice ?? prev.storytellerChoice ?? null)
+                  : (secretChoice ?? (myWallet === game.current_hot_seat_player ? prev.storytellerChoice : null) ?? null),
+                ...(roundChanged ? { votes: {}, voteCount: 0 } : { votes: voteMap, voteCount: votesRes.length }),
               };
             }
           }
         }
 
+        const reveal = game.game_phase === 'storyteller-reveal';
+        const storytellerChoice = reveal
+          ? (game.storyteller_choice ?? secretChoice ?? prev.storytellerChoice ?? null)
+          : (secretChoice ?? (myWallet === game.current_hot_seat_player ? prev.storytellerChoice : null) ?? null);
+
         return {
           ...prev,
-          gameStatus: game.status,
-          currentQuestion,
-          currentPlayerInHotSeat: game.current_hot_seat_player,
-          gamePhase: (game.game_phase as GamePhase) || prev.gamePhase,
-          currentRound,
+          ...patch,
           players: mapped,
           currentPot: derivePotAmount(mapped, prev.buyInAmount, game.current_pot, prev.currentPot),
           totalVotes: mapped.length,
           scores: newScores,
-          questionOptions: game.question_options ?? prev.questionOptions,
-          questionPickVotes: game.question_pick_votes ?? prev.questionPickVotes,
-          // Clear votes on round change, otherwise update
+          submittedQuestions: mapQuestions(questions),
+          questionVotes,
+          storytellerChoice,
+          liarIsMe: liarRole,
+          liarWallet: game.game_phase === 'liar-reveal' ? ((game.liar_wallet as string | null) ?? prev.liarWallet ?? null) : null,
+          liarVotes: (game.liar_votes as Record<string, string> | null) ?? prev.liarVotes ?? {},
           ...(roundChanged ? { votes: {}, voteCount: 0 } : { votes: voteMap, voteCount: votesRes.length }),
         };
       });
@@ -1695,6 +2156,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     } catch (err) {
       console.error('[pollGameState] error:', err);
+      if (gameIdRef.current === gameId && roomGenRef.current === requestGen) {
+        setRefreshError('Your saved game may be out of date. We could not refresh it.');
+      }
     }
   }, []);
 
@@ -1707,7 +2171,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     try {
       // If there's a buy-in, pay now
       const gs = gameStateRef.current;
-      if (gs && gs.buyInAmount > 0 && gs.hostWallet) {
+      if (gs && gs.buyInAmount > 0 && solStakesAllowed() && gs.hostWallet) {
         const hostPubkey = new PublicKey(gs.hostWallet);
         const buyInLamports = Math.round(gs.buyInAmount * LAMPORTS_PER_SOL);
         if (wallet.publicKey.toBase58() !== gs.hostWallet) {
@@ -1736,9 +2200,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           ),
         };
       });
-    } catch (err: any) {
+    } catch (err) {
       console.error('Ready up failed:', err);
-      const msg = err?.message || 'Failed to ready up';
+      const msg = errorMessage(err, 'Failed to ready up');
       setError(msg);
       // Re-throw so the UI can show the error and re-enable the button
       throw new Error(msg);
@@ -1804,10 +2268,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             });
           }
 
-          await supabase
-            .from('games')
-            .update({ status: 'cancelled' })
-            .eq('id', gameId);
+          await updateGameStatus(gameId, { status: 'cancelled' });
         }
       } catch (err) {
         console.warn('Failed to remove player from DB:', err);
@@ -1818,7 +2279,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       unsubscribeFromGame(channelRef.current);
       channelRef.current = null;
     }
-    gameIdRef.current = null;
+    commitRoom(null);
     setGameState(null);
     setError(null);
     setLoading(false);
@@ -1901,16 +2362,18 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const createTestGame = useCallback((questionMode: QuestionMode = 'classic', classicSubMode?: ClassicSubMode) => {
     const roomCode = '000-000';
-    const qIdx = pickUniqueQuestionIndex(QUESTIONS.length, []);
+    const qIdx = pickEscalatedQuestionIndex('mild', [], 0, TEST_PLAYERS.length);
     const isClassicStart = questionMode === 'classic' || questionMode === 'free-for-all';
+    commitRoom(null);
     setGameState({
       roomCode,
       roomName: 'Test Room',
       buyInAmount: 0,
+      spice: 'mild',
       players: TEST_PLAYERS,
       currentPot: 0,
       gameStatus: 'playing',
-      currentQuestion: questionMode === 'storyteller' ? 'Tell us about the craziest thing you\'ve ever done on a dare.' : isClassicStart ? QUESTIONS[qIdx] : '',
+      currentQuestion: questionMode === 'storyteller' ? 'Tell us about the craziest thing you\'ve ever done on a dare.' : isClassicStart ? questionText(qIdx) : '',
       currentPlayerInHotSeat: 'test-p1',
       votes: {},
       voteCount: 0,
@@ -1930,6 +2393,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       questionBids: {},
       usedQuestionIndices: isClassicStart ? [qIdx] : [],
       currentRoundMode: questionMode === 'free-for-all' ? 'classic' : undefined,
+      hostPlays: true,
+      playerCredits: Object.fromEntries(TEST_PLAYERS.map((p) => [p.id, STARTER_PLAY_CREDITS])),
       storytellerPrompt: questionMode === 'storyteller' ? 'Tell us about the craziest thing you\'ve ever done on a dare.' : undefined,
       storytellerChoice: null,
     });
@@ -1980,7 +2445,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       unsubscribeFromGame(channelRef.current);
       channelRef.current = null;
     }
-    gameIdRef.current = null;
+    commitRoom(null);
     setGameState(null);
     setError(null);
     setLoading(false);
@@ -2026,8 +2491,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const updated = await getPredictionsForGame(gameId);
       setPredictions(updated);
       return true;
-    } catch (err: any) {
-      setError(err?.message ?? 'Failed to place prediction');
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to place prediction'));
       return false;
     } finally {
       setLoading(false);
@@ -2069,7 +2534,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       await settlePredictions(gameId);
       const updated = await getPredictionsForGame(gameId);
       setPredictions(updated);
-    } catch (err: any) {
+    } catch (err) {
       console.error('distributePredictions:', err);
     }
   }, [predictions]);
@@ -2089,12 +2554,433 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     // This is kept as a no-op for interface compatibility
   }, []);
 
+  const endGrilling = useCallback(async () => {
+    const state = gameStateRef.current;
+    if (!state) return;
+    if (state.gamePhase !== 'cross-exam') return;
+    const gid = state.gameId;
+    const nextPhase = (state.currentRoundMode === 'storyteller' || state.questionMode === 'storyteller')
+      ? 'storyteller-voting'
+      : 'voting-honesty';
+    const deadline = phaseDeadlineIso(nextPhase);
+    if (gid) await updateGameStatus(gid, { game_phase: nextPhase, phase_deadline_at: deadline });
+    setGameState((prev) => prev ? { ...prev, gamePhase: nextPhase, phaseDeadlineAt: deadline, votes: {}, voteCount: 0 } : null);
+  }, []);
+
+  const lockVotes = useCallback(async () => {
+    const state = gameStateRef.current;
+    if (!state) return;
+    if ((state.voteCount ?? 0) < 1 && remainingSeconds(state.phaseDeadlineAt, 0) > 0) return;
+    if (state.gamePhase === 'storyteller-voting') {
+      await storytellerAdvance();
+      return;
+    }
+    if (state.gamePhase === 'voting-honesty') {
+      await advanceHotTakePhase();
+    }
+  }, [advanceHotTakePhase, storytellerAdvance]);
+
+  const playDigDeeper = useCallback(async (strong = false) => {
+    const state = gameStateRef.current;
+    if (!state || !['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(state.gamePhase ?? '')) return;
+    if ((state.digDeeper?.used ?? []).length > 0) return;
+    const lifetime = state.digDeeper?.lifetime ?? 0;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!wallet) return;
+    const used = state.digDeeper?.used ?? [];
+    const extra = state.digDeeper?.extra ?? {};
+    const already = used.length > 0;
+    let credits = state.playerCredits ?? {};
+    if (already) return;
+    if (lifetime > 0) {
+      if (creditsOf(credits, wallet) < DIG_DEEPER_COST) {
+        setError('Need 10 tokens to crack the glass');
+        return;
+      }
+      credits = addCredits(credits, wallet, -DIG_DEEPER_COST);
+    }
+    const prompts = [
+      'tell it backwards.',
+      'say it in one sentence.',
+      'what happened right before?',
+      'who else knows?',
+      'look someone in the eye and repeat it.',
+      'say the part you left out.',
+    ];
+    const name = state.players.find((p) => p.id === wallet)?.name ?? 'someone';
+    const digDeeper = {
+      used: [...used, wallet],
+      extra,
+      callout: { wallet, name },
+      prompt: prompts[Math.floor(Math.random() * prompts.length)] ?? prompts[0],
+      crackedAt: Date.now(),
+      lifetime: lifetime + 1,
+    };
+    const extraSeconds = strong ? 20 : 10;
+    if (strong) digDeeper.prompt = `the card asks: ${digDeeper.prompt}`;
+    const deadline = state.phaseDeadlineAt
+      ? new Date(Date.parse(state.phaseDeadlineAt) + extraSeconds * 1000).toISOString()
+      : phaseDeadlineIso(state.gamePhase, extraSeconds);
+    const gid = state.gameId;
+    if (gid) await updateGameStatus(gid, { dig_deeper: digDeeper, phase_deadline_at: deadline, player_credits: credits });
+    setGameState((prev) => prev ? { ...prev, digDeeper, phaseDeadlineAt: deadline, playerCredits: credits } : null);
+  }, []);
+
+  const persistCoins = async (coins: Record<string, number>, raise: PotRaise, powerups?: GameState['powerupState']) => {
+    const gid = gameStateRef.current?.gameId;
+    if (gid) {
+      await updateGameStatus(gid, {
+        player_credits: coins,
+        pot_raise: raise as unknown as Record<string, unknown>,
+        ...(powerups ? { powerup_state: powerups as unknown as Record<string, unknown> } : {}),
+      });
+    }
+    setGameState((prev) => prev ? { ...prev, playerCredits: coins, potRaise: raise, ...(powerups ? { powerupState: powerups } : {}) } : null);
+  };
+
+  const offerAnswer = useCallback(async (amount: number) => {
+    const state = gameStateRef.current;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!state || !wallet || !state.currentPlayerInHotSeat) return;
+    if (state.gameId) {
+      const { data, error } = await supabase.rpc('offer_pot', {
+        p_game_id: state.gameId,
+        p_wallet: wallet,
+        p_amount: amount,
+        p_match_id: state.matchId,
+        p_round: state.currentRound ?? 0,
+      });
+      if (error) {
+        setError(error.message || 'could not place the offer');
+        return;
+      }
+      const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise } | null;
+      if (row?.player_credits && row.pot_raise) {
+        setGameState((prev) => prev ? { ...prev, playerCredits: row.player_credits!, potRaise: row.pot_raise! } : null);
+      }
+      return;
+    }
+    const result = offerCoins({
+      raise: (state.potRaise as PotRaise | null) ?? emptyRaise(),
+      coins: state.playerCredits ?? {},
+      wallet,
+      amount,
+      hotSeat: state.currentPlayerInHotSeat,
+    });
+    if (!result.ok) { setError(result.error); return; }
+    await persistCoins(result.coins, result.raise);
+  }, []);
+
+  const takeOffer = useCallback(async () => {
+    const state = gameStateRef.current;
+    if (!state?.currentPlayerInHotSeat) return;
+    if (state.gameId) {
+      const { data, error } = await supabase.rpc('collect_offer', { p_game_id: state.gameId, p_wallet: state.currentPlayerInHotSeat, p_match_id: state.matchId, p_round: state.currentRound ?? 0 });
+      if (error) { setError(error.message); return; }
+      const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise; game_phase?: string } | null;
+      if (row) setGameState((prev) => prev ? { ...prev, playerCredits: row.player_credits ?? prev.playerCredits, potRaise: row.pot_raise ?? prev.potRaise, gamePhase: 'cross-exam' } : null);
+      return;
+    }
+    const next = takeBounty({
+      raise: (state.potRaise as PotRaise | null) ?? emptyRaise(),
+      coins: state.playerCredits ?? {},
+      hotSeat: state.currentPlayerInHotSeat,
+    });
+    await persistCoins(next.coins, next.raise);
+    await advanceHotTakePhase();
+  }, [advanceHotTakePhase]);
+
+  const declineOffer = useCallback(async () => {
+    const state = gameStateRef.current;
+    if (!state) return;
+    const next = declineBounty({
+      raise: (state.potRaise as PotRaise | null) ?? emptyRaise(),
+      coins: state.playerCredits ?? {},
+    });
+    await persistCoins(next.coins, next.raise);
+  }, []);
+
+  const playPowerup = useCallback(async (cardId: string, accepted?: { powerup_state?: GameState['powerupState']; hot_seat?: string | null; pot_raise?: PotRaise | null; dig_deeper?: GameState['digDeeper']; phase_deadline_at?: string | null }) => {
+    const state = gameStateRef.current;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!state || !wallet) return;
+    const round = state.currentRound ?? 0;
+    const plays = (state.powerupState?.plays ?? []) as PowerupPlay[];
+    if (accepted?.powerup_state) {
+      setGameState((prev) => prev ? {
+        ...prev,
+        powerupState: accepted.powerup_state ?? prev.powerupState,
+        currentPlayerInHotSeat: accepted.hot_seat ?? prev.currentPlayerInHotSeat,
+        potRaise: accepted.pot_raise ?? prev.potRaise,
+        digDeeper: accepted.dig_deeper ?? prev.digDeeper,
+        phaseDeadlineAt: accepted.phase_deadline_at ?? prev.phaseDeadlineAt,
+      } : null);
+      return;
+    }
+    if (plays.some((play) => play.cardId === cardId && play.playerWallet === wallet && play.round === round)) {
+      return;
+    }
+    if (!canPlayPowerup({ plays, wallet, round })) {
+      setError('one power-up a round, two a game');
+      return;
+    }
+    const hand = (state.powerupState?.hands?.[wallet] ?? []) as PowerupCard[];
+    const card = hand.find((c) => c.id === cardId);
+    if (!card) { setError('you do not have that card'); return; }
+    const kind = card.kind;
+    let coins = state.playerCredits ?? {};
+    let raise = (state.potRaise as PotRaise | null) ?? emptyRaise();
+    if (kind === 'double') {
+      const doubled = doubleOffer({ raise, coins, wallet });
+      if (!doubled.ok) { setError(doubled.error); return; }
+      coins = doubled.coins;
+      raise = doubled.raise;
+    }
+    if (kind === 'reverse') {
+      const next = reverseTarget({
+        hotSeat: state.currentPlayerInHotSeat ?? '',
+        author: state.winningQuestionAuthor,
+        players: state.players,
+      });
+      if (!next) {
+        setError('no one to reverse to');
+        return;
+      }
+      if (state.gameId) await updateGameStatus(state.gameId, { current_hot_seat_player: next });
+      setGameState((prev) => prev ? { ...prev, currentPlayerInHotSeat: next } : null);
+    }
+    if (kind === 'crack') {
+      if (!['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(state.gamePhase ?? '')) {
+        setError('crack the glass during the grill');
+        return;
+      }
+      await playDigDeeper(true);
+    }
+    const nextPlays = [...plays, { cardId: card.id, playerWallet: wallet, round, kind }];
+    const hands = { ...(state.powerupState?.hands ?? {}), [wallet]: hand.filter((c) => c.id !== card.id) };
+    const powerups = { hands, plays: nextPlays, circulated: false };
+    const receipt = state.gameId ? `${state.gameId}:${card.id}:${wallet}:${round}` : `${card.id}:${round}`;
+    if (state.gameId) {
+      const roster = state.powerupState?.roster ?? state.players.map((p) => p.id);
+      if (!roster.includes(wallet)) {
+        setError('only the starting table can play a card');
+        return;
+      }
+      const { data: owned } = await supabase.from('powerup_cards').select('owner_wallet, game_key').eq('id', card.id).maybeSingle();
+      if (owned?.game_key) {
+        setError('game-key cards never circulate');
+        return;
+      }
+      if (owned && owned.owner_wallet !== wallet) {
+        setError('this card is not in your hand');
+        return;
+      }
+    }
+    void receipt;
+    const archive = { ...(state.powerupState?.archive ?? {}) };
+    archive[wallet] = [...(archive[wallet] ?? []), card];
+    await persistCoins(coins, raise, { ...powerups, archive, roster: state.powerupState?.roster });
+  }, [playDigDeeper]);
+
+  const circulatePowerups = useCallback(async () => {
+    const state = gameStateRef.current;
+    if (!state?.powerupState || state.powerupState.circulated) return;
+    const table = state.powerupState.roster?.length ? state.powerupState.roster : state.players.map((p) => p.id);
+    if (table.length < 3) return;
+    if (state.gameId) {
+      if (!SUPABASE_FUNCTIONS_URL) return;
+      const { SUPABASE_ANON_KEY } = await import('../lib/config');
+      const settled = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-settle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': (await accessToken()) ?? '' },
+        body: JSON.stringify({ gameId: state.gameId }),
+      }).then((res) => res.json()).catch(() => null) as { powerups?: GameState['powerupState'] } | null;
+      if (settled?.powerups) {
+        const ids = (settled.powerups.draws ?? []).map((d) => d.cardId);
+        const { data } = ids.length ? await supabase.from('powerup_cards').select('*').in('id', ids) : { data: [] };
+        const byId = new Map((data ?? []).map((row) => [String(row.id), row]));
+        const stamp = (cards: Array<Record<string, unknown>> | undefined) => (cards ?? []).map((card) => {
+          const row = byId.get(String(card.id));
+          if (!row) return card;
+          return {
+            ...card,
+            serial: String(row.serial ?? card.serial ?? ''),
+            gamesPlayed: Number(row.games_played ?? card.gamesPlayed ?? 0),
+            tablesPlayed: Number(row.tables_played ?? card.tablesPlayed ?? 0),
+            uses: Number(row.uses ?? card.uses ?? 0),
+          };
+        });
+        const hands = Object.fromEntries(Object.entries(settled.powerups.hands ?? {}).map(([id, cards]) => [id, stamp(cards as Array<Record<string, unknown>>)]));
+        const archive = Object.fromEntries(Object.entries(settled.powerups.archive ?? {}).map(([id, cards]) => [id, stamp(cards as Array<Record<string, unknown>>)]));
+        const powerups = { ...settled.powerups, hands, archive };
+        if (state.gameId) await updateGameStatus(state.gameId, { powerup_state: powerups as unknown as Record<string, unknown> });
+        setGameState((prev) => prev ? { ...prev, powerupState: powerups as GameState['powerupState'] } : null);
+        return;
+      }
+      return;
+    }
+    const hands = { ...(state.powerupState.hands ?? {}) };
+    const draws = [...(state.powerupState.draws ?? [])];
+    for (const play of state.powerupState.plays ?? []) {
+      if (state.gameId) {
+        const { data: logged } = await supabase.from('powerup_draws').select('recipient, seed').eq('game_id', state.gameId).eq('card_id', play.cardId).maybeSingle();
+        if (logged?.recipient) continue;
+      }
+      const owner = Object.values(hands).flat().find((c) => c.id === play.cardId)
+        ?? (state.powerupState.archive?.[play.playerWallet] ?? []).find((c) => c.id === play.cardId)
+        ?? starterCards(play.playerWallet, 1).find((c) => c.kind === play.kind);
+      if (!owner) continue;
+      const seed = `${state.gameId ?? 'local'}:${play.cardId}`;
+      const moved = circulateCard({
+        card: owner as PowerupCard,
+        playedBy: play.playerWallet,
+        table,
+        random: undefined,
+      });
+      const drawn = moved.ownerWallet;
+      draws.push({ cardId: play.cardId, from: play.playerWallet, to: drawn, seed });
+      if (state.gameId) {
+        await supabase.from('powerup_draws').insert({ game_id: state.gameId, card_id: play.cardId, seed, recipient: drawn });
+      }
+      for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== moved.id);
+      hands[moved.ownerWallet] = [...(hands[moved.ownerWallet] ?? []), moved];
+      if (state.gameId) {
+        await supabase.from('powerup_cards').update({
+          owner_wallet: moved.ownerWallet,
+          games_played: moved.gamesPlayed,
+          tables_played: moved.tablesPlayed,
+          uses: moved.uses,
+        }).eq('id', moved.id);
+        await supabase.from('powerup_plays').update({ circulated_to: moved.ownerWallet }).eq('game_id', state.gameId).eq('card_id', moved.id);
+        await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-chain`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'transfer', cardId: moved.id, recipient: moved.ownerWallet }),
+        }).catch(() => undefined);
+      }
+    }
+    const powerups = { ...state.powerupState, hands, draws, circulated: true, settledAt: Date.now(), revealUntil: Date.now() + 3000 };
+    if (state.gameId) await updateGameStatus(state.gameId, { powerup_state: powerups as unknown as Record<string, unknown> });
+    setGameState((prev) => prev ? { ...prev, powerupState: powerups } : null);
+  }, []);
+
+  useEffect(() => {
+    if (gameState?.gameStatus !== 'gameover') return;
+    if (!gameState.powerupState || gameState.powerupState.circulated) return;
+    void circulatePowerups();
+  }, [gameState?.gameStatus, gameState?.powerupState, circulatePowerups]);
+
+  const requestCardJoin = useCallback(async (roomCode: string, name?: string) => {
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!wallet) return false;
+    const game = await getGameByRoomCode(roomCode);
+    if (!game) { setError('Game not found'); return false; }
+    if (!game.card_uid) return joinGame(roomCode, name);
+    const seated = (await getPlayersForGame(game.id)).some((p) => p.wallet_address === wallet);
+    if (seated) return joinGame(roomCode, name);
+    const { error } = await supabase.rpc('request_card_join', { p_game_id: game.id, p_wallet: wallet, p_name: name?.trim() || 'player' });
+    if (error) { setError(error.message); return false; }
+    return true;
+  }, [joinGame]);
+
+  const setSkipMode = useCallback(async (mode: 'chill' | 'degen') => {
+    const state = gameStateRef.current;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!state?.gameId || wallet !== state.hostWallet || state.gameStatus !== 'waiting') return;
+    await updateGameStatus(state.gameId, { skip_mode: mode });
+    setGameState((prev) => prev ? { ...prev, skipMode: mode } : null);
+  }, []);
+
+  const setQuestionMode = useCallback(async (mode: QuestionMode) => {
+    const state = gameStateRef.current;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!state?.gameId || wallet !== state.hostWallet || state.gameStatus !== 'waiting') return;
+    await updateGameStatus(state.gameId, { question_mode: mode });
+    setGameState((prev) => prev ? { ...prev, questionMode: mode } : null);
+  }, []);
+
+  const setRoomSpice = useCallback(async (spice: SpiceSetting) => {
+    const state = gameStateRef.current;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!state?.gameId || wallet !== state.hostWallet || state.gameStatus !== 'waiting') return;
+    const next = spice === 'spicy' ? 'spicy' : 'mild';
+    await updateGameStatus(state.gameId, { spice: next });
+    setGameState((prev) => prev ? { ...prev, spice: next } : null);
+  }, []);
+
+  const rematchGame = useCallback(async () => {
+    const state = gameStateRef.current;
+    if (!state?.gameId) return;
+    const { data: matchId, error } = await supabase.rpc('reset_match', { p_game_id: state.gameId });
+    if (error || !matchId) { setError(error?.message || 'could not reset the match'); return; }
+    const players = await getPlayersForGame(state.gameId);
+    setGameState((prev) => prev ? {
+      ...prev,
+      gameStatus: 'waiting',
+      currentRound: 0,
+      gamePhase: undefined,
+      scores: {},
+      votes: {},
+      powerupState: null,
+      potRaise: emptyRaise(),
+      playerCredits: {},
+      currentPlayerInHotSeat: null,
+      matchId: String(matchId),
+      scoredRounds: [],
+      players: playerRowsToPlayers(players, prev.hostWallet ?? ''),
+    } : null);
+  }, []);
+
+  const approveCardJoin = useCallback(async (wallet: string) => {
+    const state = gameStateRef.current;
+    if (!state?.gameId) return;
+    const host = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (host !== state.hostWallet) return;
+    const { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } = await import('../lib/config');
+    if (SUPABASE_FUNCTIONS_URL) {
+      await fetch(`${SUPABASE_FUNCTIONS_URL}/card-room`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': (await accessToken()) ?? '' },
+        body: JSON.stringify({ action: 'approve', wallet: host, guest: wallet, gameId: state.gameId }),
+      });
+    }
+    await refreshPlayers();
+  }, [refreshPlayers]);
+
+  const boostQuestion = useCallback(async (questionId: string) => {
+    const state = gameStateRef.current;
+    if (!state) return;
+    const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
+    if (!wallet) return;
+    if (state.gamePhase !== 'voting-question') return;
+    if (remainingSeconds(state.phaseDeadlineAt, 0) <= 0) return;
+    if ((state.questionVotes ?? {})[wallet] !== questionId) return;
+    if (!(state.submittedQuestions ?? []).some((q) => q.id === questionId)) return;
+    const spent = applyHighlightSpend(state.playerCredits, wallet);
+    if (!spent.ok) {
+      setError('Need 10 tokens to highlight a question');
+      return;
+    }
+    const currentVotes = (state.submittedQuestions ?? []).find((q) => q.id === questionId)?.votes ?? 0;
+    const questions = (state.submittedQuestions ?? []).map((q) => q.id === questionId ? { ...q, votes: q.votes + 1 } : q);
+    const gid = state.gameId;
+    if (gid) {
+      await updateGameStatus(gid, { player_credits: spent.credits });
+      const { error } = await supabase.rpc('increment_question_votes', { question_id: questionId });
+      if (error) {
+        await supabase.from('question_submissions').update({ votes: currentVotes + 1 }).eq('id', questionId);
+      }
+    }
+    setGameState((prev) => prev ? { ...prev, playerCredits: spent.credits, submittedQuestions: questions } : null);
+  }, []);
+
   return (
     <GameContext.Provider
       value={{
         gameState,
         loading,
         error,
+        refreshError,
         predictions,
         predictionPot: predictions.reduce((s, p) => s + p.amount_lamports, 0),
         createGame,
@@ -2111,10 +2997,23 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         hostPickQuestion,
         voteForQuestionOption,
         raisePot,
+        offerAnswer,
+        takeOffer,
+        declineOffer,
+        playPowerup,
+        circulatePowerups,
+        requestCardJoin,
+        approveCardJoin,
+        setSkipMode,
+        setQuestionMode,
+        setRoomSpice,
+        rematchGame,
         sendQuestionsToVote,
         endGameNow,
         storytellerChoose,
         storytellerAdvance,
+        castLiarVote,
+        liarAdvance,
         skipQuestion,
         bidOnQuestion,
         castStakeVote,
@@ -2131,6 +3030,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         placePrediction,
         createTestGame,
         testAutoVote,
+        playDigDeeper,
+        endGrilling,
+        lockVotes,
+        boostQuestion,
       }}
     >
       {children}

@@ -1,14 +1,24 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
-import { useSolPrice, solToUsd } from '../hooks/useSolPrice';
 import { Blobs, BackButton, Avatar, SolMark, Ticker, WalletChip, UsdTag } from '../components';
+import { RoomQr } from '../components/RoomQr';
+import { TransparentLogo } from '../components/TransparentLogo';
+import { arrivalFeedback } from '../utils/feedback';
+import type { QuestionMode } from '../types/game';
+
+const LOBBY_MODES: { id: QuestionMode; label: string }[] = [
+  { id: 'classic', label: 'Classic' },
+  { id: 'exposer', label: 'Exposer' },
+  { id: 'storyteller', label: 'Storyteller' },
+  { id: 'liar', label: 'Liar' },
+  { id: 'free-for-all', label: 'Free for all' },
+];
+import { errorMessage } from '../lib/errors';
 
 /* ─── helpers ─────────────────────────────────────────── */
-const LAMPORTS = 1_000_000_000;
-
 const AVATAR_EMOJIS = ['🐺', '🦊', '🐸', '🦄', '🐙', '🦅', '🐋', '🦁', '🐻', '🐲'];
 const AVATAR_COLORS = [
   'rgba(196,255,60,0.25)',
@@ -36,12 +46,10 @@ export const WaitingRoomPage: React.FC = () => {
   const navigate = useNavigate();
   const {
     gameState, startGame, loading, error,
-    predictions, predictionPot, placePrediction,
     leaveGame, requestLeave, leaveRequests, approveLeave,
-    readyUp, refreshPlayers,
+    readyUp, refreshPlayers, approveCardJoin, setSkipMode, setQuestionMode, setRoomSpice,
   } = useGame();
-  const { publicKey, displayName } = usePrivyWallet();
-  const solPrice = useSolPrice();
+  const { publicKey } = usePrivyWallet();
 
   const [copied, setCopied] = useState(false);
   const [showLeaveConfirm, setShowLeaveConfirm] = useState(false);
@@ -52,9 +60,12 @@ export const WaitingRoomPage: React.FC = () => {
   const [readying, setReadying] = useState(false);
   const [readyError, setReadyError] = useState<string | null>(null);
   const [hostLeft, setHostLeft] = useState(false);
+  const [modeOpen, setModeOpen] = useState(false);
+  const [arrived, setArrived] = useState<string[]>([]);
+  const seenPlayers = useRef<string[] | null>(null);
 
   const myWallet = publicKey?.toBase58() ?? '';
-  const isHost = myWallet === (gameState as any)?.hostWallet;
+  const isHost = myWallet === gameState?.hostWallet;
 
   // Re-broadcast leave request every 10s
   useEffect(() => {
@@ -85,18 +96,25 @@ export const WaitingRoomPage: React.FC = () => {
   // Auto-refresh players every 5s
   useEffect(() => {
     if (!gameState || gameState.gameStatus !== 'waiting') return;
-    const interval = setInterval(() => { refreshPlayers(); }, 5000);
+    const interval = setInterval(() => { refreshPlayers(); }, import.meta.env.VITE_E2E_AUTH === 'true' ? 800 : 5000);
     return () => clearInterval(interval);
   }, [gameState?.gameStatus, refreshPlayers]);
 
-  // Must be before early returns (rules of hooks)
-  const predTotals = useMemo(() => {
-    const totals: Record<string, number> = {};
-    predictions.forEach(p => {
-      totals[p.predicted_winner_wallet] = (totals[p.predicted_winner_wallet] ?? 0) + p.amount_lamports;
-    });
-    return totals;
-  }, [predictions]);
+  useEffect(() => {
+    if (!gameState) return;
+    const ids = gameState.players.map((p) => p.id);
+    if (seenPlayers.current) {
+      const fresh = ids.filter((id) => !seenPlayers.current!.includes(id));
+      if (fresh.length) {
+        arrivalFeedback();
+        setArrived(fresh);
+        const t = window.setTimeout(() => setArrived([]), 1600);
+        seenPlayers.current = ids;
+        return () => window.clearTimeout(t);
+      }
+    }
+    seenPlayers.current = ids;
+  }, [gameState?.players]);
 
   if (!gameState) return null;
 
@@ -113,7 +131,6 @@ export const WaitingRoomPage: React.FC = () => {
     );
   }
 
-  const pot = (gameState.players.length * gameState.buyInAmount).toFixed(3);
   const potNum = gameState.players.length * gameState.buyInAmount;
   const allReady = gameState.players.length >= 2 && gameState.players.every(p => p.isReady);
   const meReady = gameState.players.find(p => p.id === myWallet)?.isReady ?? false;
@@ -131,8 +148,8 @@ export const WaitingRoomPage: React.FC = () => {
     setReadyError(null);
     try {
       await readyUp();
-    } catch (err: any) {
-      setReadyError(err?.message || 'transaction failed — tap to retry');
+    } catch (err) {
+      setReadyError(errorMessage(err, 'transaction failed — tap to retry'));
     } finally {
       setReadying(false);
     }
@@ -186,7 +203,7 @@ export const WaitingRoomPage: React.FC = () => {
             >
               <p style={{ fontSize: 16, fontWeight: 700 }}>leave lobby?</p>
               {(() => {
-                const readiedCount = isHost ? gameState.players.filter(p => p.isReady && p.id !== (gameState as any).hostWallet).length : 0;
+                const readiedCount = isHost ? gameState.players.filter(p => p.isReady && p.id !== gameState.hostWallet).length : 0;
                 const refundTotal = readiedCount * gameState.buyInAmount;
                 return (
                   <p style={{ fontSize: 13, color: 'var(--ink-faint)', lineHeight: 1.5 }}>
@@ -281,15 +298,14 @@ export const WaitingRoomPage: React.FC = () => {
       )}
 
       {/* ─── header ─── */}
-      <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingTop: 16, marginBottom: 20 }}>
+      <div className="top-bar" style={{ marginBottom: 20 }}>
         <BackButton onClick={() => setShowLeaveConfirm(true)} />
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span className="chip chip-acid" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-            <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--acid)', display: 'inline-block' }} />
-            {readyCount} ready
-          </span>
-          <WalletChip />
+        <div className="top-bar-meta">
+          <TransparentLogo />
+          <span className="chip chip-acid">{readyCount}/{gameState.players.length} ready</span>
+          {gameState.buyInAmount > 0 && <WalletChip />}
         </div>
+        <span />
       </div>
 
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', flex: 1 }}>
@@ -297,7 +313,7 @@ export const WaitingRoomPage: React.FC = () => {
         {/* ─── room code hero ─── */}
         <motion.div
           className="glass glass-strong"
-          style={{ width: '100%', padding: '30px 24px', borderRadius: 30, textAlign: 'center', cursor: 'pointer' }}
+          style={{ width: '100%', padding: '20px', borderRadius: 30, textAlign: 'center', cursor: 'pointer' }}
           onClick={copy}
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
@@ -305,18 +321,32 @@ export const WaitingRoomPage: React.FC = () => {
           whileTap={{ scale: 0.98 }}
         >
           <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.18em', textTransform: 'uppercase', marginBottom: 12 }}>
-            tap to copy
+            room code
           </p>
           <div className="display" style={{ fontSize: 'clamp(48px, 14vw, 76px)', fontWeight: 900, letterSpacing: '-0.04em', lineHeight: 1, color: 'var(--ink)', marginBottom: 8 }}>
             {formattedCode}
           </div>
           <p className="mono" style={{ fontSize: 12, fontWeight: 600, color: copied ? 'var(--acid)' : 'var(--ink-faint)', transition: 'color 0.3s' }}>
-            {copied ? '✓ copied' : 'tap to copy code'}
+            {copied ? '✓ copied' : 'tap to copy'}
           </p>
         </motion.div>
 
-        {/* ─── pot tracker ─── */}
-        <div className="glass-flat" style={{ marginTop: 12, padding: '14px 18px', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        {gameState.cardUid && (
+          <details className="glass-flat" style={{ padding: 14, borderRadius: 16, textAlign: 'center' }}>
+            <summary className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', cursor: 'pointer' }}>qr fallback · host approves</summary>
+            <div style={{ display: 'grid', placeItems: 'center', marginTop: 12, background: '#fff', padding: 12, borderRadius: 12 }}>
+              <RoomQr url={`${window.location.protocol === 'https:' ? window.location.origin : 'https://transparent-five.vercel.app'}/join/${gameState.roomCode.replace(/[^0-9]/g, '')}`} />
+            </div>
+            {isHost && (gameState.joinRequests ?? []).map((req) => (
+              <button key={req.wallet} type="button" className="btn btn-ghost" style={{ width: '100%', marginTop: 8 }} onClick={() => { void approveCardJoin(req.wallet); }}>
+                approve {req.name}
+              </button>
+            ))}
+          </details>
+        )}
+
+        {/* ─── pot tracker (staked rooms only) ─── */}
+        {gameState.buyInAmount > 0 && <div className="glass-flat" style={{ marginTop: 12, padding: '14px 18px', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
             <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', letterSpacing: '0.14em', textTransform: 'uppercase', marginBottom: 4 }}>pot</p>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -334,7 +364,7 @@ export const WaitingRoomPage: React.FC = () => {
               <span className="money" style={{ fontSize: 24, color: 'var(--ink)' }}>{gameState.buyInAmount}</span>
             </div>
           </div>
-        </div>
+        </div>}
 
         {/* ─── player list (squad) ─── */}
         <div>
@@ -349,7 +379,7 @@ export const WaitingRoomPage: React.FC = () => {
                 <motion.div
                   key={p.id}
                   className="glass-flat"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 16 }}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 16, boxShadow: arrived.includes(p.id) ? `0 0 0 2px ${av.color.replace('0.25', '0.9')}` : undefined }}
                   initial={{ opacity: 0, x: -16 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ type: 'spring', stiffness: 340, damping: 28, delay: i * 0.06 }}
@@ -380,13 +410,72 @@ export const WaitingRoomPage: React.FC = () => {
         </div>
       )}
 
+      {isHost && (
+        <button type="button" className="btn btn-ghost" style={{ marginTop: 12, height: 48 }} onClick={() => setModeOpen(true)}>
+          {LOBBY_MODES.find((m) => m.id === gameState.questionMode)?.label ?? 'Classic'} ›
+        </button>
+      )}
+      {!isHost && (
+        <p className="mono" style={{ fontSize: 12, color: 'var(--ink-faint)', marginTop: 12 }}>
+          {LOBBY_MODES.find((m) => m.id === gameState.questionMode)?.label ?? 'Classic'} · {gameState.spice === 'spicy' ? 'Spicy' : 'Mild'}
+        </p>
+      )}
+      {modeOpen && (
+        <div className="card-sheet-scrim" onClick={() => setModeOpen(false)}>
+          <div className="card-sheet" onClick={(e) => e.stopPropagation()}>
+            {LOBBY_MODES.map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                className="btn btn-ghost"
+                style={{ width: '100%', height: 48, marginBottom: 8, opacity: gameState.questionMode === mode.id ? 1 : 0.7 }}
+                onClick={() => { void setQuestionMode(mode.id); setModeOpen(false); }}
+              >
+                {mode.label}
+              </button>
+            ))}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button type="button" className="btn btn-ghost" onClick={() => { void setRoomSpice('mild'); }}>Mild</button>
+              <button type="button" className="btn btn-ghost" onClick={() => { void setRoomSpice('spicy'); }}>Spicy</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isHost && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 12 }}>
+          <button type="button" className="btn btn-ghost" onClick={() => { void setSkipMode('chill'); }} style={{ opacity: gameState.skipMode === 'chill' ? 1 : 0.55 }}>
+            Chill
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => { void setSkipMode('degen'); }} style={{ opacity: gameState.skipMode !== 'chill' ? 1 : 0.55 }}>
+            Degen 18+
+          </button>
+        </div>
+      )}
+      {!isHost && (
+        <p className="mono" style={{ fontSize: 12, color: 'var(--ink-faint)', marginTop: 12 }}>
+          {gameState.skipMode === 'chill' ? 'Chill · skipping is free' : 'Degen 18+ · skipping costs tokens'}
+        </p>
+      )}
+
       {/* ─── CTA ─── */}
       <div style={{ width: '100%', paddingTop: 16, paddingBottom: 8 }}>
         {isHost ? (
           <>
+            {gameState.hostPlays !== false && !meReady && (
+              <motion.button
+                className="btn btn-degen"
+                onClick={handleReadyUp}
+                disabled={readying}
+                whileTap={{ scale: 0.96 }}
+                style={{ textTransform: 'lowercase', marginBottom: 10 }}
+              >
+                {readying ? 'readying up...' : 'ready up ✓'}
+              </motion.button>
+            )}
             <motion.button
-              className="btn btn-degen"
-              onClick={async () => { await startGame(); navigate('/game'); }}
+              className={allReady ? 'btn btn-degen lobby-go' : 'btn btn-degen'}
+              onClick={async () => { if (await startGame()) navigate('/game'); }}
               disabled={loading || !allReady}
               whileTap={!loading && allReady ? { scale: 0.96 } : {}}
               style={{ opacity: loading || !allReady ? 0.4 : 1, textTransform: 'lowercase' }}
@@ -394,7 +483,7 @@ export const WaitingRoomPage: React.FC = () => {
               {loading
                 ? 'starting...'
                 : allReady
-                  ? 'send it 🚀'
+                  ? `Let's go · ${gameState.players.length} players`
                   : `waiting on ${notReadyCount}...`}
             </motion.button>
           </>
@@ -438,7 +527,7 @@ export const WaitingRoomPage: React.FC = () => {
           onClick={() => setShowLeaveConfirm(true)}
           style={{ marginTop: 10, padding: '14px 0', fontSize: 14, textTransform: 'lowercase' }}
         >
-          leave lobby
+          leave
         </button>
       </div>
     </div>

@@ -1,0 +1,39 @@
+name: migrations
+on:
+  push:
+  pull_request:
+jobs:
+  clean-install:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: transparent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply migrations on a fresh database
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+          TRANSPARENT_ALLOW_LOCAL_AUTH_STUB: "1"
+        run: bash scripts/apply-migrations.sh
+      - name: Smoke the game path as the anon role
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/smoke-fresh-game.sql
+      - name: Round 5 pass, grant, and settlement regressions
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round5-regression.sql
+      - name: Concurrent settlers finalize one transfer
+        env:
+          PGPASSWORD: postgres
+        run: bash scripts/settle-concurrency.sh

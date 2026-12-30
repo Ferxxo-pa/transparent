@@ -21,10 +21,10 @@ const MODES: ModeInfo[] = [
     accent: 'var(--acid)',
     steps: [
       'one player sits in the hot seat each round.',
-      'the host picks a question from the vault.',
-      'the hot seat player answers out loud — truth or lie.',
-      'everyone else votes: truth or bluff.',
-      'if you fool the table, you win the round.',
+      'they answer the question out loud — truth or lie.',
+      'the table gets a short grill-them beat, then votes truth or bluff.',
+      'honest answers score points. the last round is worth 2x.',
+      'the host can lock votes once at least one vote is in.',
     ],
   },
   {
@@ -35,9 +35,9 @@ const MODES: ModeInfo[] = [
     steps: [
       'one player sits in the hot seat.',
       'everyone else writes a question for them.',
-      'players bid money to force the worst questions.',
-      'the hot seat player MUST answer — no dodging.',
-      'the table votes: truth or bluff.',
+      'the table votes on which question they have to answer.',
+      'the writer of the winning question gets +1 point and +10 tokens.',
+      'after the answer and a short grill, the table votes truth or bluff.',
     ],
   },
   {
@@ -46,11 +46,11 @@ const MODES: ModeInfo[] = [
     label: 'storyteller',
     accent: 'var(--tangerine)',
     steps: [
-      'the storyteller gets a prompt.',
+      'the storyteller gets a prompt and 20 seconds to prep.',
       'they choose: tell a true story or make one up.',
-      'they tell the story out loud — sell it hard.',
-      'the table bets money on "real" or "cap".',
-      'wrong guessers pay the correct voters.',
+      'they tell the story out loud, then the table grills them.',
+      'voters score a point for guessing correctly.',
+      'a bluff scores for every voter it fools. a truth scores if the table believes it.',
     ],
   },
   {
@@ -59,10 +59,10 @@ const MODES: ModeInfo[] = [
     label: 'free for all',
     accent: 'var(--azure)',
     steps: [
-      'each round randomly picks a mode.',
-      'classic, exposer, or storyteller — anything goes.',
-      'you don\'t know what\'s coming next.',
-      'adapts to whatever your group is feeling.',
+      'modes come from a shuffled bag: classic, exposer, storyteller.',
+      'every mode shows up before any mode repeats.',
+      'skipping a round moves to the next bag mode, not back to classic.',
+      'the last round is a 2x finale.',
     ],
   },
 ];
@@ -72,19 +72,19 @@ const MODES: ModeInfo[] = [
 const FAQ = [
   {
     q: 'how does the money work?',
-    a: 'the host sets a buy-in when creating the game. everyone pays in when they ready up. at the end, the pot is split by honesty score — the most transparent player wins the most.',
+    a: 'free play is the default. scores are points from honesty, bluffs, and winning exposer questions. SOL buy-ins stay off unless stakes are enabled for that build.',
   },
   {
     q: 'what tokens can i use?',
-    a: 'sol, bonk, wif, popcat, and pengu. the host picks the token and buy-in amount. you can also play for free with no buy-in.',
+    a: 'every player starts each game with 100 tokens. tokens can highlight a question, crack the glass, or raise the pot. they reset every game and cannot be cashed out.',
   },
   {
     q: 'how do predictions work?',
-    a: 'before the game starts, you can bet on who you think will win. if you predict correctly, you split the prediction pot with other correct bettors.',
+    a: 'predictions only apply in staked rooms. free play ranks the table by points at game over.',
   },
   {
     q: 'can i leave mid-game?',
-    a: 'if you haven\'t paid in yet, you can leave freely. if you\'ve paid in, you need to request a leave and the host has to approve the refund.',
+    a: 'in free play you can leave the lobby or the game. staked rooms still need a host refund if you already paid in.',
   },
   {
     q: 'how many players do i need?',

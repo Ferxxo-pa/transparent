@@ -1,0 +1,16 @@
+# Hosted Edge Functions require a Supabase JWT. Player identity is checked
+# again inside the function with the Privy token.
+[functions.powerup-escrow]
+verify_jwt = true
+
+[functions.powerup-settle]
+verify_jwt = true
+
+[functions.powerup-chain]
+verify_jwt = true
+
+[functions.card-room]
+verify_jwt = true
+
+[functions.claim-card]
+verify_jwt = true

@@ -108,6 +108,12 @@ export const WalletDrawer: React.FC<Props> = ({ open, onClose }) => {
                   fund with devnet sol to play
                 </p>
               )}
+              <p className="mono" style={{ fontSize: 12, color: 'var(--ink)', marginTop: 12 }}>
+                tokens reset each game
+              </p>
+              <p className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', marginTop: 4 }}>
+                in-game only · no transfer · no cash-out
+              </p>
             </div>
 
             {/* QR Code */}

@@ -63,7 +63,7 @@ export const GameCreatedPage: React.FC = () => {
           <BackButton onClick={() => navigate('/')} />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span className="chip chip-acid">room created</span>
-            <WalletChip />
+            {gameState.buyInAmount > 0 && <WalletChip />}
           </div>
         </div>
 
@@ -116,11 +116,13 @@ export const GameCreatedPage: React.FC = () => {
 
           {/* ── stats row ── */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 8 }}>
-            {[
+            {(gameState.buyInAmount > 0 ? [
               { label: 'buy-in', value: `${gameState.buyInAmount}`, unit: 'sol' },
               { label: 'players', value: `${gameState.players.length}` },
               { label: 'pot', value: (gameState.players.length * gameState.buyInAmount).toFixed(2), unit: 'sol' },
-            ].map(s => (
+            ] : [
+              { label: 'players', value: `${gameState.players.length}`, unit: undefined as string | undefined },
+            ]).map(s => (
               <div key={s.label} className="glass-flat" style={{ textAlign: 'center', padding: '12px 8px', borderRadius: 16 }}>
                 <p className="mono" style={{ fontSize: 10, letterSpacing: '0.12em', textTransform: 'uppercase', color: 'var(--ink-faint)', marginBottom: 4 }}>{s.label}</p>
                 <p className="money" style={{ fontSize: 18, color: 'var(--acid)', lineHeight: 1 }}>
@@ -155,9 +157,11 @@ export const GameCreatedPage: React.FC = () => {
                     <span style={{ fontSize: 14, fontWeight: 600 }}>{(p.name || `player ${i + 1}`).toLowerCase()}</span>
                     {p.isHost && <span className="chip" style={{ padding: '2px 7px', fontSize: 9 }}>host</span>}
                   </div>
-                  <span className="money" style={{ fontSize: 13, color: 'var(--acid)' }}>
-                    {gameState.buyInAmount} sol
-                  </span>
+                  {gameState.buyInAmount > 0 && (
+                    <span className="money" style={{ fontSize: 13, color: 'var(--acid)' }}>
+                      {gameState.buyInAmount} sol
+                    </span>
+                  )}
                 </motion.div>
               ))}
               <p className="mono" style={{ textAlign: 'center', padding: '8px 0', color: 'var(--ink-faint)', fontSize: 11 }}>
@@ -166,8 +170,8 @@ export const GameCreatedPage: React.FC = () => {
             </div>
           </div>
 
-          {/* ── prediction market ── */}
-          {gameState.players.length >= 2 && (
+          {/* Side-bet predictions stay gated to staked rooms. Free play hides them. */}
+          {gameState.buyInAmount > 0 && gameState.players.length >= 2 && (
             <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.3 }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                 <p className="mono" style={{ fontSize: 11, letterSpacing: '0.1em', textTransform: 'uppercase', color: 'var(--ink-faint)' }}>
@@ -220,7 +224,7 @@ export const GameCreatedPage: React.FC = () => {
         <div style={{ width: '100%', paddingTop: 20, paddingBottom: 8 }}>
           <motion.button
             className="btn btn-degen"
-            onClick={async () => { await startGame(); navigate('/game'); }}
+            onClick={async () => { if (await startGame()) navigate('/game'); }}
             disabled={loading}
             whileTap={{ scale: 0.96 }}
           >

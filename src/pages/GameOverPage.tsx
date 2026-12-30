@@ -4,8 +4,15 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
-import { Blobs, BackButton, SolMark, usdEstimate, WalletChip } from '../components';
+import { gameOverHeadline, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
+import { pointsLabel, tiedLeaders } from '../lib/week1';
+import { AfterpartyCard } from '../components/AfterpartyCard';
+import { CirculationReveal } from '../components/CirculationReveal';
+import { Blobs, SolMark, usdEstimate, WalletChip } from '../components';
+import { ConfettiBurst } from '../components/StageBits';
+import { isStakedRoom } from '../lib/ui';
 import { useSolPrice } from '../hooks/useSolPrice';
+import { errorMessage } from '../lib/errors';
 
 /* ── helpers ─────────────────────────────────────────────── */
 const FLAVOR = [
@@ -18,7 +25,8 @@ const FLAVOR = [
 
 export const GameOverPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, resetGame, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState } = useGame();
+  const { gameState, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState, circulatePowerups, rematchGame } = useGame();
+  const [revealDone, setRevealDone] = useState(false);
   const { publicKey } = usePrivyWallet();
   const solPrice = useSolPrice();
   const [selected, setSelected] = useState<string | null>(null);
@@ -31,28 +39,43 @@ export const GameOverPage: React.FC = () => {
 
   // Fetch final state on mount
   useEffect(() => { pollGameState(); }, [pollGameState]);
+  useEffect(() => {
+    if (!gameState || gameState.gameStatus !== 'gameover') return;
+    const interval = setInterval(() => { void pollGameState(); }, import.meta.env.VITE_E2E_AUTH === 'true' ? 800 : 3000);
+    return () => clearInterval(interval);
+  }, [gameState?.gameStatus, pollGameState]);
+  useEffect(() => {
+    if (gameState?.gameStatus === 'waiting') navigate('/waiting', { replace: true });
+  }, [gameState?.gameStatus, navigate]);
+  useEffect(() => { void circulatePowerups(); }, [circulatePowerups]);
+  useEffect(() => {
+    if (!gameState?.powerupState?.settledAt) return;
+    const draws = gameState?.powerupState?.draws?.length ?? 0;
+    const t = window.setTimeout(() => setRevealDone(true), draws > 1 ? draws * 3000 + 3000 : 3000);
+    return () => window.clearTimeout(t);
+  }, [gameState?.powerupState?.settledAt, gameState?.powerupState?.draws?.length]);
 
   // Show payout popup when player receives funds
   useEffect(() => {
-    const myPayout = (gameState as any)?.myPayout;
-    const potDist = (gameState as any)?.potDistributed;
-    if (potDist && myPayout > 0 && !showPayoutPopup) {
-      setPayoutAmount(myPayout);
+    const myPayout = gameState?.myPayout;
+    const potDist = gameState?.potDistributed;
+    if (potDist && (myPayout ?? 0) > 0 && !showPayoutPopup) {
+      setPayoutAmount(myPayout ?? 0);
       setShowPayoutPopup(true);
       setConfirmed(true);
     }
-  }, [(gameState as any)?.myPayout, (gameState as any)?.potDistributed]);
+  }, [gameState?.myPayout, gameState?.potDistributed]);
 
-  const isHost = publicKey?.toBase58() === (gameState as any)?.hostWallet;
+  const isHost = publicKey?.toBase58() === gameState?.hostWallet;
   const scores = gameState?.scores ?? {};
   const isSplitPot = gameState?.payoutMode === 'split-pot';
-  const totalRounds = gameState ? (gameState.numQuestions > 0 ? gameState.numQuestions : gameState.players.length) : 0;
-  const hostWallet = (gameState as any)?.hostWallet ?? '';
+  const totalRounds = gameState ? resolvedRoundCount(gameState.numQuestions, gameState.players.length) : 0;
+  const hostWallet = gameState?.hostWallet ?? '';
 
   // Calculate split-pot payouts (host excluded — they're the pot holder, not a player)
   const splitPayouts = useMemo(() => {
     if (!isSplitPot || !gameState) return {};
-    const playerScores: Record<string, any> = {};
+    const playerScores: Record<string, { transparent: number; fake: number; rounds: number }> = {};
     for (const [w, s] of Object.entries(scores)) {
       if (w !== hostWallet) playerScores[w] = s;
     }
@@ -62,20 +85,37 @@ export const GameOverPage: React.FC = () => {
   // Guard AFTER all hooks to avoid rules-of-hooks violation
   if (!gameState) return null;
 
-  // Exclude host from rankings — host is pot holder, not a player
+  const draws = gameState.powerupState?.draws ?? [];
+  if (!revealDone && draws.length > 0 && gameState.powerupState?.settledAt) {
+    return <CirculationReveal game={gameState} />;
+  }
+  if (!revealDone && (gameState.powerupState?.plays?.length ?? 0) > 0 && !gameState.powerupState?.settledAt) {
+    return (
+      <div className="page page--game" style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', padding: 24, gap: 16 }}>
+        <p className="display" style={{ fontSize: 28, textAlign: 'center' }}>settlement pending</p>
+        <button type="button" className="btn btn-degen" onClick={() => { void circulatePowerups(); }}>retry settlement</button>
+      </div>
+    );
+  }
+
+  const staked = isStakedRoom(gameState.buyInAmount);
+  // Staked: exclude host from rankings — host is pot holder, not a player.
+  // Free: everyone at the table played, so everyone is ranked.
   const ranked = gameState.players
-    .filter(p => p.id !== hostWallet)
+    .filter(p => !staked || p.id !== hostWallet)
     .map(p => {
       const s = scores[p.id];
       const t = s ? s.transparent + s.fake : 0;
-      const honesty = t > 0 ? s.transparent / t : 0;
+      const honesty = honestyPercent(s) / 100;
       const answered = s ? s.rounds > 0 : false;
       const payout = splitPayouts[p.id] ?? 0;
-      return { p, s, honesty, t, answered, payout };
+      const points = s?.points ?? 0;
+      return { p, s, honesty, t, answered, payout, points };
     })
-    .sort((a, b) => b.honesty - a.honesty);
+    .sort((a, b) => (b.points - a.points) || (b.honesty - a.honesty));
 
-  const activeWinner = selected ?? ranked[0]?.p.id ?? null;
+  const tied = !selected && tiedLeaders(ranked.map(({ p, points, honesty }) => ({ id: p.id, points, honesty })));
+  const activeWinner = tied ? null : (selected ?? ranked[0]?.p.id ?? null);
   const winnerPlayer = gameState.players.find(p => p.id === activeWinner);
   const myWallet = publicKey?.toBase58() ?? '';
 
@@ -124,8 +164,8 @@ export const GameOverPage: React.FC = () => {
       }
       setDistStatus('');
       setConfirmed(true);
-    } catch (e: any) {
-      setDistErr(e?.message || 'distribution failed');
+    } catch (e) {
+      setDistErr(errorMessage(e, 'distribution failed'));
       setDistStatus('');
       setConfirmed(true);
     }
@@ -144,80 +184,54 @@ export const GameOverPage: React.FC = () => {
 
   const usdWinner = usdEstimate(Math.abs(winnerNet), 'sol', solPrice);
 
-  /* which row is "me"? */
-  const myNet = isSplitPot
-    ? (splitPayouts[myWallet] ?? 0) - gameState.buyInAmount
-    : (activeWinner === myWallet ? gameState.currentPot - gameState.buyInAmount : -gameState.buyInAmount);
-
   return (
     <>
       <Blobs palette="win" />
+      <ConfettiBurst active={activeWinner === myWallet} />
 
       <div className="page page--game fade-in" style={{ position: 'relative', zIndex: 1 }}>
         {/* ── header row ── */}
         <div className="navbar" style={{ marginBottom: 16 }}>
-          <BackButton onClick={() => { resetGame(); navigate('/'); }} />
+          <span />
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="chip chip-acid">final ✦</span>
-            <WalletChip />
+            {staked && <WalletChip />}
           </div>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16, width: '100%', flex: 1 }}>
 
-          {/* ── winner card ── */}
+          {/* ── result title ── */}
           <motion.div
-            className="glass glass-strong"
-            style={{ padding: '32px 24px', borderRadius: 32, textAlign: 'center' }}
-            initial={{ opacity: 0, scale: 0.88, y: 12 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
+            style={{ padding: '24px 4px 8px', textAlign: 'left' }}
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
           >
-            <p className="mono" style={{ fontSize: 11, letterSpacing: '0.22em', color: 'var(--acid)', textTransform: 'uppercase', marginBottom: 8 }}>
-              winner
+            <p className="display" style={{ fontSize: 36, lineHeight: '40px', color: '#fff', marginBottom: 12 }}>
+              {tied && !staked ? (
+                <span style={{ color: 'var(--acid)' }}>{gameOverHeadline(gameState.questionMode, '', true)}</span>
+              ) : (
+                <>
+                  <span style={{ color: 'var(--acid)' }}>{(winnerPlayer?.name ?? 'nobody').toLowerCase()}</span>
+                  {staked
+                    ? <> takes {(isSplitPot ? Math.max(winnerNet + gameState.buyInAmount, 0) : gameState.currentPot).toFixed(2)} SOL.</>
+                    : <> {gameOverHeadline(gameState.questionMode, winnerPlayer?.name ?? 'nobody').replace(`${(winnerPlayer?.name ?? 'nobody').toLowerCase()} `, '')}</>}
+                </>
+              )}
             </p>
-
-            <motion.div
-              initial={{ scale: 0 }} animate={{ scale: 1 }}
-              transition={{ delay: 0.15, type: 'spring', stiffness: 400, damping: 18 }}
-              style={{ fontSize: 72, lineHeight: 1, marginBottom: 4, animation: 'glow 2s ease-in-out infinite' }}
-            >
-              {isSplitPot ? '🤝' : '🏆'}
-            </motion.div>
-
-            <motion.p
-              className="display"
-              initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
-              style={{ fontSize: 56, color: 'var(--acid)', lineHeight: 0.9, marginBottom: 8 }}
-            >
-              {isSplitPot ? 'split complete' : (winnerPlayer?.name ?? '').toLowerCase()}
-            </motion.p>
-
-            {gameState.buyInAmount > 0 && (
-              <motion.div
-                className="money"
-                initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} transition={{ delay: 0.35 }}
-                style={{ fontSize: 28, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 12, marginBottom: 4 }}
-              >
-                <SolMark size={20} tone="ink" />
-                <span style={{ color: 'var(--acid)' }}>
-                  {winnerNet >= 0 ? '+' : ''}{winnerNet.toFixed(3)}
-                </span>
-                {usdWinner && <span className="mono" style={{ fontSize: 11, color: 'var(--ink-soft)' }}>({usdWinner})</span>}
-              </motion.div>
-            )}
-
-            <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)' }}>
-              {isSplitPot
-                ? `${gameState.currentPot.toFixed(2)} sol distributed by honesty score`
-                : FLAVOR[Math.abs((winnerPlayer?.name ?? '').charCodeAt(0)) % FLAVOR.length]}
+            <p style={{ fontSize: 16, lineHeight: '24px', color: 'rgba(255,255,255,0.55)' }}>
+              {staked
+                ? (isSplitPot ? `${gameState.currentPot.toFixed(2)} SOL split by honesty score.` : FLAVOR[Math.abs((winnerPlayer?.name ?? '').charCodeAt(0)) % FLAVOR.length])
+                : ''}
             </p>
+            {staked && usdWinner && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 4 }}>≈ {usdWinner}</p>}
           </motion.div>
 
+          <AfterpartyCard onRematch={() => { void rematchGame(); }} />
+
           {/* ── leaderboard ── */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {ranked.map(({ p, s, honesty, payout }, i) => {
-              const isWinner = isSplitPot ? (payout > 0) : p.id === activeWinner;
+          <div style={{ display: 'flex', flexDirection: 'column' }}>
+            {ranked.map(({ p, s, payout }, i) => {
               const canSelect = isHost && !confirmed && !isSplitPot;
               const netGain = isSplitPot ? payout - gameState.buyInAmount : (p.id === activeWinner ? gameState.currentPot - gameState.buyInAmount : -gameState.buyInAmount);
               const isMe = p.id === myWallet;
@@ -225,39 +239,26 @@ export const GameOverPage: React.FC = () => {
               return (
                 <motion.div
                   key={p.id}
-                  className="glass-flat"
                   onClick={() => canSelect && setSelected(p.id)}
                   style={{
-                    display: 'flex', alignItems: 'center', gap: 10,
-                    padding: '8px 12px', borderRadius: 16,
+                    display: 'flex', alignItems: 'center', gap: 12,
+                    height: 56, padding: '0 12px', borderBottom: '1px solid rgba(255,255,255,0.08)',
                     cursor: canSelect ? 'pointer' : 'default',
-                    ...(isMe ? { background: 'rgba(255,59,139,0.10)', borderColor: 'rgba(255,59,139,0.4)' } : {}),
                   }}
                   initial={{ opacity: 0, x: -16 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: i * 0.06 }}
                   whileTap={canSelect ? { scale: 0.98 } : {}}
                 >
-                  {/* rank */}
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', width: 16, flexShrink: 0 }}>
-                    {String(i + 1).padStart(2, '0')}
-                  </span>
-
-                  {/* name + stats */}
-                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-                    <span style={{ fontWeight: 800, fontSize: 14 }}>{(p.name || 'anon').toLowerCase()}</span>
-                    <span className="mono" style={{ fontSize: 10, color: 'var(--ink-faint)', marginTop: 2 }}>
-                      {s ? `✓${s.transparent} ✗${s.fake} · ${Math.round(honesty * 100)}%` : 'no votes'}
-                    </span>
+                  <span className="mono" style={{ fontSize: 13, color: i === 0 ? '#ffd166' : i === 1 ? '#d0d5dd' : i === 2 ? '#d08a4c' : 'rgba(255,255,255,0.55)', width: 20, flexShrink: 0 }}>{i + 1}</span>
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {isMe && <span aria-label="you" style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--pink)' }} />}
+                    <span style={{ fontWeight: 700, fontSize: 16, color: p.id === activeWinner ? 'var(--acid)' : '#fff' }}>{(p.name || 'anon').toLowerCase()}</span>
                   </div>
-
-                  {/* net P&L */}
-                  <span className="money" style={{
-                    fontSize: 14,
-                    color: netGain >= 0.001 ? 'var(--acid)' : 'var(--ink-faint)',
-                    whiteSpace: 'nowrap',
-                  }}>
-                    {netGain >= 0 ? '+' : ''}{netGain.toFixed(3)}
+                  <span className="mono" style={{ fontSize: 13, color: staked && netGain >= 0.001 ? 'var(--acid)' : 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap' }}>
+                    {staked
+                      ? `${netGain >= 0 ? '+' : ''}${netGain.toFixed(3)} SOL`
+                      : pointsLabel(s?.points ?? 0)}
                   </span>
                 </motion.div>
               );
@@ -265,7 +266,7 @@ export const GameOverPage: React.FC = () => {
           </div>
 
           {/* ── prediction results ── */}
-          {predictions.length > 0 && (
+          {staked && predictions.length > 0 && (
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.3 }}>
               <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', letterSpacing: '0.1em', textTransform: 'uppercase', marginBottom: 8 }}>
                 predictions · {predPotSol} sol
@@ -309,7 +310,7 @@ export const GameOverPage: React.FC = () => {
 
         {/* ── CTAs ── */}
         <div style={{ width: '100%', paddingTop: 14, paddingBottom: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {isHost && !confirmed && (
+          {staked && isHost && !confirmed && (
             <motion.button
               className="btn btn-degen"
               onClick={distribute}
@@ -329,29 +330,10 @@ export const GameOverPage: React.FC = () => {
             </motion.button>
           )}
 
-          {(confirmed || !isHost) && (
-            <>
-              <motion.button
-                className="btn btn-ghost"
-                onClick={() => { resetGame(); navigate('/'); }}
-                initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                whileTap={{ scale: 0.96 }}
-              >
-                run it back
-              </motion.button>
-            </>
-          )}
-
-          {(confirmed || !isHost) && (
-            <motion.button
-              className="btn btn-ghost"
-              onClick={shareResult}
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-              whileTap={{ scale: 0.96 }}
-              style={{ fontSize: 14 }}
-            >
-              share on x
-            </motion.button>
+          {staked && (!confirmed && !isHost) && (
+            <button className="btn btn-ghost" onClick={shareResult} style={{ width: '100%', height: 48, borderRadius: 100 }}>
+              share
+            </button>
           )}
         </div>
 

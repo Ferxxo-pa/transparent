@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, ReactNode } from 'react';
 import {
   PrivyProvider as _PrivyProvider,
   usePrivy,
@@ -13,6 +13,13 @@ import {
 import { PublicKey, Transaction, Connection } from '@solana/web3.js';
 import { createSolanaRpc, createSolanaRpcSubscriptions } from '@solana/kit';
 import { PRIVY_APP_ID, SOLANA_RPC, SOLANA_NETWORK } from '../lib/config';
+import {
+  clearE2ESession,
+  createE2ESession,
+  isE2EAuth,
+  keypairFromSession,
+  readE2ESession,
+} from '../lib/e2eAuth';
 
 // ============================================================
 // Privy v3 Solana Integration
@@ -29,6 +36,8 @@ export interface PrivyWallet {
   publicKey: PublicKey | null;
   address: string | null;
   sendTransaction: ((tx: Transaction) => Promise<string>) | null;
+  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string) => Promise<string>) | null;
+  getAccessToken: () => Promise<string | null>;
   signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   connected: boolean;
   walletReady: boolean;
@@ -43,7 +52,7 @@ export interface PrivyWallet {
 const PrivyWalletContext = createContext<PrivyWallet | undefined>(undefined);
 
 function WalletInner({ children }: { children: ReactNode }) {
-  const { user, authenticated, ready } = usePrivy();
+  const { user, authenticated, ready, getAccessToken } = usePrivy();
   const { login } = useLogin();
   const { logout } = useLogout();
 
@@ -176,7 +185,7 @@ function WalletInner({ children }: { children: ReactNode }) {
             transaction: serialized,
             wallet: activeWallet,
             chain,
-          } as any);
+          } as Parameters<typeof signAndSendTransaction>[0]);
 
           // Privy v3 returns the signature as a base58 string at runtime, but
           // the SDK types declare Uint8Array. Normalise to a base58 string so
@@ -196,6 +205,30 @@ function WalletInner({ children }: { children: ReactNode }) {
     };
   }, [activeWallet, publicKey, signAndSendTransaction]);
 
+  // One sponsored send for a power-up. No fresh-transaction retry: a timeout
+  // must not mint a second play. Callers check the play receipt first.
+  const playAndPass = useMemo(() => {
+    if (!activeWallet || !publicKey) return null;
+    return async (tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string): Promise<string> => {
+      if (!receiptId) throw new Error('play receipt required');
+      const serialized = 'version' in tx
+        ? tx.serialize()
+        : tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+      const chain = SOLANA_NETWORK === 'mainnet-beta' ? 'solana:mainnet-beta' : 'solana:devnet';
+      if (chain !== 'solana:devnet') throw new Error('power-up plays are devnet only');
+      const result = await signAndSendTransaction({
+        transaction: serialized,
+        wallet: activeWallet,
+        chain,
+        options: { sponsor: true, uiOptions: { showWalletUIs: false } },
+      } as Parameters<typeof signAndSendTransaction>[0]);
+      const sig = (result as { signature: unknown }).signature;
+      if (typeof sig === 'string') return sig;
+      const bs58 = ((await import('bs58')) as { default: { encode: (b: Uint8Array) => string } }).default;
+      return bs58.encode(sig as Uint8Array);
+    };
+  }, [activeWallet, publicKey, signAndSendTransaction]);
+
   // Bridge: sign an arbitrary message with the active Solana wallet (ed25519).
   // Used to prove wallet identity to the Supabase Edge Functions.
   const signMessage = useMemo(() => {
@@ -204,7 +237,7 @@ function WalletInner({ children }: { children: ReactNode }) {
       const { signature } = await privySignMessage({
         message,
         wallet: activeWallet,
-      } as any);
+      } as Parameters<typeof privySignMessage>[0]);
       return signature;
     };
   }, [activeWallet, publicKey, privySignMessage]);
@@ -226,6 +259,8 @@ function WalletInner({ children }: { children: ReactNode }) {
     publicKey,
     address: activeWallet?.address ?? null,
     sendTransaction,
+    playAndPass,
+    getAccessToken,
     signMessage,
     connected: authenticated,
     walletReady: !!publicKey && !!sendTransaction && walletStabilized,
@@ -235,7 +270,7 @@ function WalletInner({ children }: { children: ReactNode }) {
     user,
     displayName,
     connection,
-  }), [publicKey, activeWallet?.address, sendTransaction, signMessage, authenticated, walletStabilized, walletType, login, logout, user, displayName]);
+  }), [publicKey, activeWallet?.address, sendTransaction, playAndPass, signMessage, authenticated, walletStabilized, walletType, login, logout, user, displayName]);
 
   return (
     <PrivyWalletContext.Provider value={value}>
@@ -244,7 +279,61 @@ function WalletInner({ children }: { children: ReactNode }) {
   );
 }
 
+const E2EWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const [session, setSession] = useState(() => {
+    const existing = readE2ESession();
+    if (existing) return existing;
+    const label = new URLSearchParams(window.location.search).get('e2eUser');
+    return label ? createE2ESession(label) : null;
+  });
+  const keypair = useMemo(() => (session ? keypairFromSession(session) : null), [session]);
+
+  const login = useCallback(() => {
+    const label = `player-${Math.floor(Math.random() * 900 + 100)}`;
+    setSession(createE2ESession(label));
+  }, []);
+
+  const logout = useCallback(async () => {
+    clearE2ESession();
+    setSession(null);
+  }, []);
+
+  const publicKey = keypair?.publicKey ?? null;
+  const sendTransaction = useMemo(() => {
+    if (!publicKey) return null;
+    return async () => 'e2e-signature';
+  }, [publicKey]);
+  const signMessage = useMemo(() => {
+    if (!keypair) return null;
+    return async (message: Uint8Array) => message;
+  }, [keypair]);
+
+  const value: PrivyWallet = useMemo(() => ({
+    publicKey,
+    address: publicKey?.toBase58() ?? null,
+    sendTransaction,
+    playAndPass: sendTransaction ? async () => 'e2e-play-receipt' : null,
+    getAccessToken: async () => (session ? `e2e:${session.userId}` : null),
+    signMessage,
+    connected: Boolean(session),
+    walletReady: Boolean(session && publicKey),
+    walletType: 'embedded',
+    login,
+    logout,
+    user: null as PrivyWallet['user'],
+    displayName: session?.displayName ?? 'Anon',
+    connection,
+  }), [publicKey, sendTransaction, signMessage, session, login, logout]);
+
+  return (
+    <PrivyWalletContext.Provider value={value}>
+      {children}
+    </PrivyWalletContext.Provider>
+  );
+};
+
 export const PrivyWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  if (isE2EAuth()) return <E2EWalletProvider>{children}</E2EWalletProvider>;
   return (
     <_PrivyProvider
       appId={PRIVY_APP_ID}
@@ -274,7 +363,7 @@ export const PrivyWalletProvider: React.FC<{ children: ReactNode }> = ({ childre
               rpc: createSolanaRpc(SOLANA_RPC),
               rpcSubscriptions: createSolanaRpcSubscriptions(wssUrl),
             },
-          } as any,
+          } as never,
         },
       }}
     >

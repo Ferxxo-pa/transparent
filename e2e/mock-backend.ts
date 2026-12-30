@@ -1,0 +1,1092 @@
+/**
+ * In-memory Supabase-compatible backend for local multiplayer E2E.
+ * Serves PostgREST-ish REST, RPCs, claim-card, and a no-op realtime socket.
+ */
+import http from 'node:http';
+import { randomUUID } from 'node:crypto';
+import { WebSocketServer } from 'ws';
+import {
+  diversifyKey,
+  hexToBytes,
+  mintSun,
+  verifySun,
+} from '../supabase/functions/_shared/ntag424.ts';
+import { decideNtagTap, MAX_CARDS_PER_USER, STARTER_CREDITS } from '../supabase/functions/_shared/cards.ts';
+import { applyLiarScore, applyStorytellerScore, canCastLiarVote, canIssuePlayerSession, pickLiarWallet } from '../src/lib/gameDesign.ts';
+import { Keypair } from '@solana/web3.js';
+import { buildCoreEscrowTransaction } from '../tests/coreEscrowBuild.ts';
+
+const PORT = Number(process.env.E2E_BACKEND_PORT || 54321);
+const META_KEY = new Uint8Array(16);
+const MASTER_1 = new Uint8Array(16);
+
+type Row = Record<string, unknown>;
+
+const db = {
+  games: [] as Row[],
+  players: [] as Row[],
+  votes: [] as Row[],
+  question_submissions: [] as Row[],
+  question_votes: [] as Row[],
+  predictions: [] as Row[],
+  player_stats: [] as Row[],
+  cards: [] as Row[],
+  credits_ledger: [] as Row[],
+  storyteller_secrets: [] as Row[],
+  liar_secrets: [] as Row[],
+  liar_votes: [] as Row[],
+  player_sessions: [] as Row[],
+  powerup_cards: [] as Row[],
+  powerup_plays: [] as Row[],
+  powerup_receipts: [] as Row[],
+  powerup_history: [] as Row[],
+  powerup_draws: [] as Row[],
+  card_join_requests: [] as Row[],
+  name_consent: [] as Row[],
+  card_claim_rate: new Map<string, number>(),
+};
+
+function provisionHands(game: Row) {
+  const players = db.players.filter((p) => p.game_id === game.id);
+  for (const player of players) {
+    const wallet = String(player.wallet_address);
+    if (db.powerup_cards.some((card) => card.owner_wallet === wallet && !card.game_key)) continue;
+    for (const kind of ['reverse', 'double', 'crack']) {
+      const asset = Keypair.generate().publicKey.toBase58();
+      const escrow = Keypair.generate().publicKey.toBase58();
+      db.powerup_cards.push({
+        id: `${wallet.slice(0, 8)}-${kind}-${String(game.match_id ?? game.id).slice(0, 6)}`,
+        asset_id: asset,
+        serial: String(1000 + db.powerup_cards.length).padStart(4, '0'),
+        kind,
+        owner_wallet: wallet,
+        mint_address: asset,
+        escrow_wallet: escrow,
+        games_played: 0,
+        tables_played: 0,
+        uses: 0,
+        game_key: false,
+        edition: 'e2e',
+        chain_status: 'minted',
+      });
+    }
+  }
+}
+
+function cors(res: http.ServerResponse) {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Headers', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,DELETE,OPTIONS');
+  res.setHeader('Access-Control-Expose-Headers', 'content-range, prefer');
+}
+
+function json(res: http.ServerResponse, status: number, body: unknown) {
+  cors(res);
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function parseFilters(url: URL): Record<string, string> {
+  const filters: Record<string, string> = {};
+  for (const [key, value] of url.searchParams.entries()) {
+    if (key === 'select' || key === 'order' || key === 'limit') continue;
+    const match = value.match(/^eq\.(.*)$/);
+    if (match) filters[key] = decodeURIComponent(match[1]!);
+    const isNull = value === 'is.null';
+    if (isNull) filters[key] = '__null__';
+  }
+  return filters;
+}
+
+function matches(row: Row, filters: Record<string, string>): boolean {
+  return Object.entries(filters).every(([key, value]) => {
+    if (value === '__null__') return row[key] == null;
+    return String(row[key] ?? '') === value;
+  });
+}
+
+function tableOf(name: string): Row[] | null {
+  if (name in db && Array.isArray((db as Record<string, unknown>)[name])) {
+    return (db as Record<string, Row[]>)[name]!;
+  }
+  return null;
+}
+
+function applyOrder(rows: Row[], url: URL): Row[] {
+  const order = url.searchParams.get('order');
+  if (!order) return rows;
+  const [col, dir] = order.split('.');
+  const copy = [...rows];
+  copy.sort((a, b) => String(a[col!] ?? '').localeCompare(String(b[col!] ?? '')));
+  if (dir === 'desc') copy.reverse();
+  return copy;
+}
+
+async function readBody(req: http.IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  if (!chunks.length) return {};
+  const raw = Buffer.concat(chunks).toString('utf8');
+  try { return JSON.parse(raw); } catch { return {}; }
+}
+
+function seedCustody() {
+  if (db.powerup_cards.some((card) => card.edition === 'e2e-custody')) return;
+  for (const kind of ['reverse', 'double', 'crack']) {
+    const asset = Keypair.generate().publicKey.toBase58();
+    db.powerup_cards.push({
+      id: `custody-${kind}`,
+      serial: `c-${kind}`,
+      kind,
+      owner_wallet: 'unclaimed',
+      mint_address: asset,
+      asset_id: asset,
+      escrow_wallet: Keypair.generate().publicKey.toBase58(),
+      games_played: 0,
+      tables_played: 0,
+      uses: 0,
+      game_key: false,
+      edition: 'e2e-custody',
+      chain_status: 'minted',
+      nfc_serial: `04${kind === 'reverse' ? 'AA' : kind === 'double' ? 'BB' : 'CC'}00000001`,
+    });
+  }
+}
+
+function claimCustody(wallet: string) {
+  seedCustody();
+  if (db.powerup_cards.some((card) => card.owner_wallet === wallet && card.edition === 'e2e')) return;
+  for (const kind of ['reverse', 'double', 'crack']) {
+    const card = db.powerup_cards.find((row) => row.edition === 'e2e-custody' && row.kind === kind && row.owner_wallet === 'unclaimed');
+    if (!card) continue;
+    const asset = Keypair.generate().publicKey.toBase58();
+    db.powerup_cards.push({ ...card, id: `${wallet.slice(0, 8)}-${kind}`, serial: String(1000 + db.powerup_cards.length).padStart(4, '0'), owner_wallet: wallet, mint_address: asset, asset_id: asset, edition: 'e2e' });
+  }
+}
+
+function seedCard() {
+  if (db.cards.length) return;
+  db.cards.push({
+    id: 'ntag-e2e-1',
+    serial: 'P4241',
+    role: 'player',
+    claimed_at: null,
+    claimed_by: null,
+    card_type: 'ntag424',
+    uid_hex: '04DE5F1EACC040',
+    last_counter: 0,
+    key_version: 1,
+    status: 'unclaimed',
+  });
+}
+
+function applyNtagTap(uidHex: string, counter: number, userId: string | null) {
+  const card = db.cards.find((c) => c.uid_hex === uidHex && c.card_type === 'ntag424');
+  const claimedCount = userId ? db.cards.filter((c) => c.claimed_by === userId).length : 0;
+  const decision = decideNtagTap({
+    found: Boolean(card),
+    status: card?.status as 'unclaimed' | 'claimed' | 'blocked' | undefined,
+    lastCounter: Number(card?.last_counter ?? 0),
+    claimedBy: (card?.claimed_by as string | null) ?? null,
+    claimedCount,
+  }, counter, userId);
+  if (!card || decision.result === 'unknown' || decision.result === 'blocked' || decision.result === 'stale' || decision.result === 'cap') {
+    return { result: decision.result, card_id: card?.id ?? null, serial: card?.serial ?? null, role: card?.role ?? null, granted: 0 };
+  }
+  card.last_counter = counter;
+  card.last_tap_at = new Date().toISOString();
+  if (decision.result === 'claimed' && userId) {
+    card.claimed_by = userId;
+    card.claimed_at = new Date().toISOString();
+    card.status = 'claimed';
+    let granted = 0;
+    if (card.role === 'player') {
+      granted = STARTER_CREDITS;
+      const key = `card_claim:${card.id}`;
+      if (!db.credits_ledger.some((r) => r.idempotency_key === key)) {
+        db.credits_ledger.push({ user_id: userId, delta: granted, reason: 'card_claim', card_id: card.id, idempotency_key: key });
+      }
+    }
+    return { result: 'claimed', card_id: card.id, serial: card.serial, role: card.role, granted };
+  }
+  return { result: decision.result, card_id: card.id, serial: card.serial, role: card.role, granted: 0 };
+}
+
+async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
+  if (name === 'offer_pot') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    if (body.p_match_id && game.match_id !== body.p_match_id) return json(res, 400, { message: 'stale match' });
+    if (body.p_round != null && Number(game.current_round) !== Number(body.p_round)) return json(res, 400, { message: 'stale match' });
+    if (game.game_phase !== 'answering' || game.skip_mode === 'chill') return json(res, 400, { message: 'offers are closed' });
+    const wallet = String(body.p_wallet ?? '');
+    if (wallet === game.current_hot_seat_player) return json(res, 400, { message: 'the hot seat cannot offer' });
+    const amount = Number(body.p_amount ?? 0);
+    if (amount !== 20) return json(res, 400, { message: 'each offer is 20' });
+    const raise = (game.pot_raise ?? { bounty: 0, raises: 0, escrow: {}, status: 'open' }) as { bounty: number; raises: number; escrow: Record<string, number>; status: string };
+    if ((raise.status ?? 'open') !== 'open') return json(res, 400, { message: 'pot is closed' });
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    if ((raise.raises ?? 0) >= 3 || (raise.bounty ?? 0) + 20 > 60) return json(res, 400, { message: 'pot is closed' });
+    if ((credits[wallet] ?? 100) < 20) return json(res, 400, { message: 'not enough tokens' });
+    credits[wallet] = (credits[wallet] ?? 100) - 20;
+    const next = {
+      ...raise,
+      status: 'open',
+      bounty: (raise.bounty ?? 0) + 20,
+      raises: (raise.raises ?? 0) + 1,
+      escrow: { ...(raise.escrow ?? {}), [wallet]: (raise.escrow?.[wallet] ?? 0) + 20 },
+    };
+    game.player_credits = credits;
+    game.pot_raise = next;
+    return json(res, 200, { player_credits: credits, pot_raise: next });
+  }
+  if (name === 'collect_offer') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (body.p_match_id && game?.match_id !== body.p_match_id) return json(res, 400, { message: 'stale match' });
+    if (!game || game.current_hot_seat_player !== body.p_wallet) return json(res, 400, { message: 'only the hot seat can collect' });
+    const raise = (game.pot_raise ?? { bounty: 0, status: 'open' }) as { bounty: number; status: string };
+    if ((raise.status ?? 'open') !== 'open') return json(res, 400, { message: 'pot is closed' });
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    const wallet = String(body.p_wallet);
+    credits[wallet] = (credits[wallet] ?? 100) + Number(raise.bounty ?? 0);
+    game.player_credits = credits;
+    game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
+    game.game_phase = 'cross-exam';
+    return json(res, 200, { player_credits: credits, pot_raise: game.pot_raise, game_phase: 'cross-exam' });
+  }
+  if (name === 'pass_question') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (body.p_match_id && game?.match_id !== body.p_match_id) return json(res, 400, { message: 'stale match' });
+    if (!game || game.current_hot_seat_player !== body.p_wallet) return json(res, 400, { message: 'only the hot seat can pass' });
+    if ((game.pot_raise as { status?: string } | undefined)?.status === 'closed') {
+      return json(res, 200, { player_credits: game.player_credits, pot_raise: game.pot_raise, cost: 0, replay: true });
+    }
+    const raise = (game.pot_raise ?? { bounty: 0, escrow: {} }) as { bounty: number; escrow: Record<string, number> };
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    for (const [wallet, amount] of Object.entries(raise.escrow ?? {})) credits[wallet] = (credits[wallet] ?? 100) + Number(amount);
+    const wallet = String(body.p_wallet);
+    let cost = game.skip_mode === 'chill' ? 0 : (raise.bounty > 0 ? raise.bounty : 10);
+    if ((credits[wallet] ?? 100) < cost) cost = 0;
+    credits[wallet] = (credits[wallet] ?? 100) - cost;
+    game.player_credits = credits;
+    game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
+    return json(res, 200, { player_credits: credits, pot_raise: game.pot_raise, cost });
+  }
+  if (name === 'start_table') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    game.match_id = randomUUID();
+    game.room_id = game.id;
+    game.status = 'playing';
+    game.current_round = 0;
+    game.current_hot_seat_player = game.current_hot_seat_player ?? body.p_hot_seat;
+    game.num_questions = body.p_rounds;
+    game.scored_rounds = [];
+    return json(res, 200, game.match_id);
+  }
+  if (name === 'reset_match') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    game.match_id = randomUUID();
+    game.status = 'waiting';
+    game.game_phase = null;
+    game.current_round = 0;
+    game.scores = {};
+    game.scored_rounds = [];
+    game.powerup_state = null;
+    game.current_hot_seat_player = null;
+    for (const player of db.players.filter((p) => p.game_id === game.id)) player.is_ready = false;
+    return json(res, 200, game.match_id);
+  }
+  if (name === 'request_card_join') {
+    db.card_join_requests.push({ game_id: body.p_game_id, wallet: body.p_wallet, name: body.p_name });
+    return json(res, 200, null);
+  }
+  if (name === 'pass_and_advance') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    const replayKey = `${game.match_id}:${body.p_round}`;
+    const priorPass = (game.pass_results ?? {}) as Record<string, unknown>;
+    if (priorPass[replayKey] || game.status === 'gameover') {
+      return json(res, 200, priorPass[replayKey] ?? { player_credits: game.player_credits, pot_raise: game.pot_raise, replay: true });
+    }
+    const raise = (game.pot_raise ?? { bounty: 0, escrow: {} }) as { bounty: number; escrow: Record<string, number> };
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    for (const [wallet, amount] of Object.entries(raise.escrow ?? {})) credits[wallet] = (credits[wallet] ?? 100) + Number(amount);
+    const wallet = String(body.p_wallet);
+    let cost = game.skip_mode === 'chill' ? 0 : (raise.bounty > 0 ? raise.bounty : 10);
+    if ((credits[wallet] ?? 100) < cost) cost = 0;
+    credits[wallet] = (credits[wallet] ?? 100) - cost;
+    game.player_credits = credits;
+    const nextRound = Number(body.p_round ?? 0) + 1;
+    if (nextRound >= Number(body.p_total_rounds ?? 3)) {
+      game.status = 'gameover';
+      game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
+    } else {
+      game.current_round = nextRound;
+      game.current_hot_seat_player = body.p_next_hot_seat;
+      game.current_question_index = body.p_question_index;
+      game.current_question_text = body.p_question_text;
+      game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'open' };
+    }
+    const saved = { player_credits: credits, pot_raise: game.pot_raise, advanced: true, status: game.status };
+    game.pass_results = { ...priorPass, [replayKey]: saved };
+    return json(res, 200, saved);
+  }
+  if (name === 'finalize_transfer') {
+    const draw = db.powerup_draws.find((d) => d.match_id === body.p_match_id && d.card_id === body.p_card_id);
+    if (draw?.counts_applied) return json(res, 200, null);
+    const card = db.powerup_cards.find((c) => c.id === body.p_card_id);
+    if (card) {
+      card.owner_wallet = body.p_recipient;
+      card.uses = Number(card.uses ?? 0) + 1;
+      card.games_played = Number(card.games_played ?? 0) + 1;
+      card.tables_played = Number(card.tables_played ?? 0) + 1;
+      card.chain_status = 'transferred';
+    }
+    db.powerup_history.push({ card_id: body.p_card_id, tx_sig: body.p_sig, event: 'transfer' });
+    if (draw) {
+      draw.transfer_status = 'transferred';
+      draw.counts_applied = true;
+      draw.transfer_sig = body.p_sig;
+    }
+    return json(res, 200, null);
+  }
+  if (name === 'claim_draw') {
+    const existing = db.powerup_draws.find((d) => d.match_id === body.p_match_id && d.card_id === body.p_card_id);
+    if (existing) return json(res, 200, existing);
+    const row = { game_id: body.p_game_id, match_id: body.p_match_id, card_id: body.p_card_id, seed: body.p_seed, recipient: body.p_recipient, transfer_status: 'drawn', counts_applied: false };
+    db.powerup_draws.push(row);
+    return json(res, 200, row);
+  }
+  if (name === 'accept_play') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    const prior = db.powerup_receipts.find((r) => r.id === body.p_receipt);
+    if (prior?.result) return json(res, 200, prior.result);
+    const state = (game.powerup_state ?? { hands: {}, plays: [] }) as { hands: Record<string, Row[]>; plays: Row[] };
+    const wallet = String(body.p_wallet);
+    state.hands[wallet] = (state.hands[wallet] ?? []).filter((card) => card.id !== body.p_card_id);
+    state.plays = [...(state.plays ?? []), { cardId: body.p_card_id, playerWallet: wallet, round: body.p_round, kind: body.p_kind }];
+    game.powerup_state = state;
+    const result = { powerup_state: state, card_id: body.p_card_id };
+    db.powerup_receipts.push({ id: body.p_receipt, result, accepted: true });
+    db.powerup_plays.push({ game_id: game.id, match_id: game.match_id, card_id: body.p_card_id, player_wallet: wallet, round: body.p_round, kind: body.p_kind });
+    return json(res, 200, result);
+  }
+  if (name === 'increment_card_claim_rate') {
+    const key = `${body.p_bucket_key}:${body.p_minute_bucket}`;
+    const next = (db.card_claim_rate.get(key) ?? 0) + 1;
+    db.card_claim_rate.set(key, next);
+    return json(res, 200, next);
+  }
+  if (name === 'credits_balance_for') {
+    const sum = db.credits_ledger.filter((r) => r.user_id === body.p_user).reduce((s, r) => s + Number(r.delta ?? 0), 0);
+    return json(res, 200, sum);
+  }
+  if (name === 'cast_question_vote') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const exists = db.question_votes.find((v) => v.match_id === game?.match_id && v.round === body.p_round && v.voter_wallet === body.p_voter);
+    if (exists) return json(res, 409, { message: 'already voted on a question this round' });
+    db.question_votes.push({
+      id: randomUUID(),
+      game_id: body.p_game_id,
+      round: body.p_round,
+      voter_wallet: body.p_voter,
+      question_id: body.p_question_id,
+    });
+    const q = db.question_submissions.find((row) => row.id === body.p_question_id);
+    if (q) q.votes = Number(q.votes ?? 0) + 1;
+    return json(res, 200, null);
+  }
+  if (name === 'increment_question_votes') {
+    const q = db.question_submissions.find((row) => row.id === body.question_id);
+    if (q) q.votes = Number(q.votes ?? 0) + 1;
+    return json(res, 200, null);
+  }
+  if (name === 'put_storyteller_secret') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game || game.current_hot_seat_player !== body.p_wallet) {
+      return json(res, 400, { message: 'only the hot-seat player may set the storyteller choice' });
+    }
+    const existing = db.storyteller_secrets.find((s) => s.game_id === body.p_game_id && s.round === body.p_round);
+    if (existing) existing.choice = body.p_choice;
+    else db.storyteller_secrets.push({ game_id: body.p_game_id, round: body.p_round, choice: body.p_choice, hot_seat_wallet: body.p_wallet });
+    return json(res, 200, null);
+  }
+  if (name === 'issue_player_session') {
+    const existing = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.wallet === body.p_wallet);
+    const allowed = canIssuePlayerSession({
+      existingToken: (existing?.token as string | undefined) ?? null,
+      nextToken: String(body.p_token ?? ''),
+      previousToken: (body.p_previous_token as string | null) ?? null,
+    });
+    if (!allowed) return json(res, 409, { message: 'player session already issued' });
+    if (existing) existing.token = body.p_token;
+    else db.player_sessions.push({ game_id: body.p_game_id, wallet: body.p_wallet, token: body.p_token });
+    return json(res, 200, null);
+  }
+  if (name === 'reveal_and_score_storyteller') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game not found' });
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!session) return json(res, 401, { message: 'player session required' });
+    const secret = db.storyteller_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
+    if (!secret) return json(res, 400, { message: 'storyteller choice missing' });
+    const round = Number(game.current_round ?? 0);
+    const scored = Array.isArray(game.scored_rounds) ? [...(game.scored_rounds as number[])] : [];
+    if (scored.includes(round)) {
+      game.game_phase = 'storyteller-reveal';
+      game.storyteller_choice = secret.choice;
+      return json(res, 200, {
+        choice: secret.choice,
+        scores: game.scores ?? {},
+        deltas: game.last_round_deltas ?? {},
+        scored_rounds: scored,
+      });
+    }
+    const votes: Record<string, 'transparent' | 'fake'> = {};
+    for (const vote of db.votes.filter((v) => v.game_id === body.p_game_id && v.round === round)) {
+      votes[String(vote.voter_wallet)] = vote.vote as 'transparent' | 'fake';
+    }
+    const total = Number(game.num_questions ?? 0) > 0
+      ? Number(game.num_questions)
+      : db.players.filter((p) => p.game_id === body.p_game_id).length;
+    const multiplier = total > 0 && round === total - 1 ? 2 : 1;
+    const scoredResult = applyStorytellerScore(
+      (game.scores as Record<string, { transparent: number; fake: number; rounds: number; points?: number }>) ?? {},
+      String(game.current_hot_seat_player ?? ''),
+      secret.choice as 'truth' | 'fake',
+      votes,
+      multiplier,
+    );
+    scored.push(round);
+    game.game_phase = 'storyteller-reveal';
+    game.storyteller_choice = secret.choice;
+    game.scores = scoredResult.scores;
+    game.last_round_deltas = scoredResult.deltas;
+    game.scored_rounds = scored;
+    game.phase_deadline_at = new Date(Date.now() + 2000).toISOString();
+    return json(res, 200, {
+      choice: secret.choice,
+      scores: scoredResult.scores,
+      deltas: scoredResult.deltas,
+      scored_rounds: scored,
+    });
+  }
+  if (name === 'start_liar_round') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game || !session || session.wallet !== game.host_wallet) {
+      return json(res, 403, { message: 'only the host may start a liar round' });
+    }
+    const round = Number(body.p_round ?? 0);
+    const prev = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === round - 1);
+    const seated = db.players
+      .filter((p) => p.game_id === body.p_game_id && Number(p.joined_round ?? 0) <= round)
+      .map((p) => String(p.wallet_address));
+    const liar = pickLiarWallet(seated, (prev?.liar_wallet as string | undefined) ?? null);
+    if (!liar) return json(res, 400, { message: 'no players' });
+    const existing = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === round);
+    if (existing) existing.liar_wallet = liar;
+    else db.liar_secrets.push({ game_id: body.p_game_id, round, liar_wallet: liar });
+    db.liar_votes = db.liar_votes.filter((v) => !(v.game_id === body.p_game_id && v.round === round));
+    Object.assign(game, {
+      status: body.p_status ?? game.status,
+      current_round: round,
+      game_phase: 'liar-discuss',
+      current_round_mode: 'liar',
+      current_question_text: body.p_prompt,
+      storyteller_prompt: body.p_prompt,
+      phase_deadline_at: body.p_deadline,
+      liar_wallet: null,
+      liar_votes: {},
+      scores: body.p_scores ?? game.scores,
+      ffa_bag: body.p_ffa_bag ?? game.ffa_bag,
+      used_liar_prompts: body.p_used_prompts ?? game.used_liar_prompts,
+      hot_seat_history: body.p_hot_seat_history ?? game.hot_seat_history,
+      num_questions: body.p_num_questions ?? game.num_questions,
+      player_credits: body.p_player_credits ?? game.player_credits,
+      last_round_deltas: {},
+      storyteller_choice: null,
+      dig_deeper: { lifetime: Number((game.dig_deeper as { lifetime?: number } | undefined)?.lifetime ?? 0) },
+    });
+    return json(res, 200, null);
+  }
+  if (name === 'get_liar_role') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game || !session) return json(res, 200, null);
+    const secret = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
+    if (!secret) return json(res, 200, null);
+    return json(res, 200, { isLiar: session.wallet === secret.liar_wallet });
+  }
+  if (name === 'cast_liar_vote') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game || !session) return json(res, 401, { message: 'player session required' });
+    if (!canCastLiarVote(String(session.wallet), String(body.p_target ?? ''))) {
+      return json(res, 400, { message: 'cannot vote for yourself' });
+    }
+    if (game.game_phase !== 'liar-vote') return json(res, 400, { message: 'voting is closed' });
+    const round = Number(game.current_round ?? 0);
+    const existing = db.liar_votes.find((v) => v.game_id === body.p_game_id && v.round === round && v.voter_wallet === session.wallet);
+    if (!existing) {
+      db.liar_votes.push({ game_id: body.p_game_id, round, voter_wallet: session.wallet, target_wallet: body.p_target });
+    }
+    const votes: Record<string, string> = {};
+    for (const vote of db.liar_votes.filter((v) => v.game_id === body.p_game_id && v.round === round)) {
+      votes[String(vote.voter_wallet)] = String(vote.target_wallet);
+    }
+    game.liar_votes = votes;
+    return json(res, 200, votes);
+  }
+  if (name === 'reveal_and_score_liar') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === body.p_token);
+    if (!game) return json(res, 404, { message: 'game not found' });
+    if (!session) return json(res, 401, { message: 'player session required' });
+    const round = Number(game.current_round ?? 0);
+    const secret = db.liar_secrets.find((s) => s.game_id === body.p_game_id && s.round === round);
+    if (!secret) return json(res, 400, { message: 'liar missing' });
+    const scored = Array.isArray(game.scored_rounds) ? [...(game.scored_rounds as number[])] : [];
+    if (scored.includes(round)) {
+      game.game_phase = 'liar-reveal';
+      game.liar_wallet = secret.liar_wallet;
+      return json(res, 200, {
+        liar: secret.liar_wallet,
+        scores: game.scores ?? {},
+        deltas: game.last_round_deltas ?? {},
+        scored_rounds: scored,
+        votes: game.liar_votes ?? {},
+      });
+    }
+    const votes: Record<string, string> = {};
+    for (const vote of db.liar_votes.filter((v) => v.game_id === body.p_game_id && v.round === round)) {
+      votes[String(vote.voter_wallet)] = String(vote.target_wallet);
+    }
+    const total = Number(game.num_questions ?? 0) > 0
+      ? Number(game.num_questions)
+      : db.players.filter((p) => p.game_id === body.p_game_id).length;
+    const multiplier = total > 0 && round === total - 1 ? 2 : 1;
+    const scoredResult = applyLiarScore(
+      (game.scores as Record<string, { transparent: number; fake: number; rounds: number; points?: number }>) ?? {},
+      String(secret.liar_wallet),
+      votes,
+      multiplier,
+    );
+    scored.push(round);
+    game.game_phase = 'liar-reveal';
+    game.liar_wallet = secret.liar_wallet;
+    game.liar_votes = votes;
+    game.scores = scoredResult.scores;
+    game.last_round_deltas = scoredResult.deltas;
+    game.scored_rounds = scored;
+    game.phase_deadline_at = new Date(Date.now() + 10000).toISOString();
+    return json(res, 200, {
+      liar: secret.liar_wallet,
+      scores: scoredResult.scores,
+      deltas: scoredResult.deltas,
+      scored_rounds: scored,
+      votes,
+    });
+  }
+  if (name === 'get_storyteller_choice') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 200, null);
+    const secret = db.storyteller_secrets.find((s) => s.game_id === body.p_game_id && s.round === game.current_round);
+    if (!secret) return json(res, 200, null);
+    if (game.game_phase === 'storyteller-reveal') {
+      return json(res, 200, secret.choice);
+    }
+    const token = typeof body.p_token === 'string' ? body.p_token : '';
+    const session = db.player_sessions.find((s) => s.game_id === body.p_game_id && s.token === token);
+    if (!session) return json(res, 200, null);
+    if (session.wallet === game.current_hot_seat_player && (!body.p_wallet || body.p_wallet === session.wallet)) {
+      return json(res, 200, secret.choice);
+    }
+    return json(res, 200, null);
+  }
+  if (name === 'apply_ntag424_tap') {
+    return json(res, 200, [applyNtagTap(String(body.p_uid_hex), Number(body.p_counter), (body.p_user_id as string | null) ?? null)]);
+  }
+  return json(res, 404, { message: `unknown rpc ${name}` });
+}
+
+async function handleClaim(req: http.IncomingMessage, res: http.ServerResponse) {
+  const body = await readBody(req) as Row;
+  const token = String(req.headers['x-privy-token'] ?? '');
+  const userId = token.startsWith('e2e:') ? token.slice(4) : null;
+  if (body.picc || body.cmac) {
+    const uid = hexToBytes('04DE5F1EACC040')!;
+    const fileKey = diversifyKey(MASTER_1, uid, 1);
+    const verified = verifySun({
+      piccHex: String(body.picc ?? ''),
+      cmacHex: String(body.cmac ?? ''),
+      metaKey: META_KEY,
+      fileReadKeyForUid: () => fileKey,
+    });
+    if (!verified.ok) return json(res, 400, { error: 'this tap could not be verified' });
+    const row = applyNtagTap(verified.uidHex, verified.counter, userId);
+    if (row.result === 'stale') return json(res, 409, { error: 'Tap your card again to get a fresh link', result: 'stale' });
+    if (row.result === 'unknown' || row.result === 'blocked') return json(res, 400, { error: 'this tap could not be verified' });
+    if (row.result === 'cap') return json(res, 409, { error: 'this account already claimed the maximum number of cards', result: 'cap' });
+    if (!userId && row.result === 'claimable') {
+      return json(res, 200, { ok: true, result: row.result, card: { id: row.card_id, serial: row.serial, role: row.role } });
+    }
+    if (!userId) return json(res, 401, { error: 'log in to claim this card' });
+    const balance = db.credits_ledger.filter((r) => r.user_id === userId).reduce((s, r) => s + Number(r.delta ?? 0), 0);
+    return json(res, 200, {
+      ok: true,
+      result: row.result,
+      alreadyClaimed: row.result === 'owner_tap',
+      granted: row.granted,
+      balance,
+      card: { id: row.card_id, serial: row.serial, role: row.role },
+    });
+  }
+  return json(res, 400, { error: 'this card link is not valid' });
+}
+
+const tapReservations = new Map<string, { picc?: string; cmac?: string; dev?: boolean; expires: number }>();
+
+async function handleCardRoom(req: http.IncomingMessage, res: http.ServerResponse) {
+  const body = await readBody(req) as Row;
+  if (body.action === 'reserve') {
+    seedCard();
+    const card = db.cards[0]!;
+    if (!body.dev) {
+      const verified = verifySun({
+        piccHex: String(body.picc ?? ''),
+        cmacHex: String(body.cmac ?? ''),
+        metaKey: META_KEY,
+        fileReadKeyForUid: () => diversifyKey(MASTER_1, hexToBytes('04DE5F1EACC040')!, 1),
+      });
+      if (!verified.ok) return json(res, 400, { error: 'this tap could not be verified' });
+      if (verified.counter <= Number(card.last_counter ?? 0)) return json(res, 409, { error: 'Tap your card again to get a fresh link' });
+      card.last_counter = verified.counter;
+    } else {
+      card.last_counter = Number(card.last_counter ?? 0) + 1;
+    }
+    const id = randomUUID();
+    tapReservations.set(id, { picc: String(body.picc ?? ''), cmac: String(body.cmac ?? ''), dev: Boolean(body.dev), expires: Date.now() + 600_000, counter: Number(card.last_counter) });
+    return json(res, 200, { ok: true, reservation: id });
+  }
+  if (body.action === 'approve') {
+    const token = String(req.headers['x-privy-token'] ?? '');
+    if (!token.startsWith('e2e:')) return json(res, 401, { error: 'host approval required' });
+    const game = db.games.find((g) => g.id === body.gameId);
+    if (!game || game.host_wallet !== body.wallet) return json(res, 403, { error: 'only the host can approve' });
+    const reqJoin = db.card_join_requests.find((r) => r.game_id === body.gameId && r.wallet === body.guest);
+    if (!reqJoin) return json(res, 404, { error: 'no join request' });
+    if (!db.players.some((p) => p.game_id === body.gameId && p.wallet_address === body.guest)) {
+      db.players.push({ game_id: body.gameId, wallet_address: body.guest, display_name: reqJoin.name || 'player', has_paid: true });
+    }
+    db.card_join_requests = db.card_join_requests.filter((r) => !(r.game_id === body.gameId && r.wallet === body.guest));
+    return json(res, 200, { ok: true });
+  }
+  if (body.reservation) {
+    const held = tapReservations.get(String(body.reservation));
+    if (held && held.expires > Date.now()) {
+      body.picc = body.picc ?? held.picc;
+      body.cmac = body.cmac ?? held.cmac;
+      body.dev = true;
+      body.savedAt = Date.now();
+      body.reservedCounter = held.counter;
+      body.skipBump = true;
+    }
+  }
+  const wallet = String(body.wallet ?? '');
+  if (!wallet) return json(res, 400, { error: 'wallet required' });
+  const savedAt = Number(body.savedAt ?? 0);
+  if (!savedAt || Date.now() - savedAt > 30_000) {
+    return json(res, 409, { error: 'Tap your card again to get a fresh link' });
+  }
+  seedCard();
+  const card = db.cards[0]!;
+  if (body.skipBump) {
+    // The reservation already advanced the SUN counter.
+  } else if (body.dev) {
+    card.last_counter = Number(card.last_counter ?? 0) + 1;
+  } else {
+    const uid = hexToBytes('04DE5F1EACC040')!;
+    const verified = verifySun({
+      piccHex: String(body.picc ?? ''),
+      cmacHex: String(body.cmac ?? ''),
+      metaKey: META_KEY,
+      fileReadKeyForUid: () => diversifyKey(MASTER_1, uid, 1),
+    });
+    if (!verified.ok) return json(res, 400, { error: 'this tap could not be verified' });
+    if (verified.counter <= Number(card.last_counter ?? 0)) {
+      return json(res, 409, { error: 'Tap your card again to get a fresh link' });
+    }
+    card.last_counter = verified.counter;
+  }
+  const uidHex = String(card.uid_hex);
+  const open = [...db.games].reverse().find((g) => g.card_uid === uidHex && ['waiting', 'playing', 'voting'].includes(String(g.status)));
+  const name = String(body.name ?? 'player');
+  if (!open) {
+    const code = `${Math.floor(100 + Math.random() * 900)}-${Math.floor(100 + Math.random() * 900)}`;
+    const game = {
+      id: randomUUID(),
+      room_code: code,
+      room_name: 'table',
+      host_wallet: wallet,
+      buy_in_lamports: 0,
+      question_mode: ['classic', 'exposer', 'storyteller', 'liar', 'free-for-all'].includes(String(body.questionMode)) ? body.questionMode : 'classic',
+      status: 'waiting',
+      host_plays: true,
+      card_uid: uidHex,
+      spice: body.spice === 'spicy' ? 'spicy' : 'mild',
+      current_round: 0,
+      join_requests: [],
+      created_at: new Date().toISOString(),
+    };
+    db.games.push(game);
+    db.players.push({
+      id: randomUUID(),
+      game_id: game.id,
+      wallet_address: wallet,
+      display_name: name,
+      has_paid: true,
+      is_ready: false,
+      joined_round: 0,
+    });
+    return json(res, 200, { ok: true, action: 'create', roomCode: code, gameId: game.id });
+  }
+  const seated = db.players.find((p) => p.game_id === open.id && p.wallet_address === wallet);
+  if (!seated && open.status !== 'waiting') {
+    return json(res, 409, { error: 'this table already started. ask the host to approve a join.' });
+  }
+  if (!seated) {
+    db.players.push({
+      id: randomUUID(),
+      game_id: open.id,
+      wallet_address: wallet,
+      display_name: name,
+      has_paid: true,
+      is_ready: false,
+      joined_round: 0,
+    });
+  }
+  return json(res, 200, { ok: true, action: seated ? 'rejoin' : 'join', roomCode: open.room_code, gameId: open.id });
+}
+
+const server = http.createServer(async (req, res) => {
+  cors(res);
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`);
+
+  if (url.pathname === '/health') return json(res, 200, { ok: true });
+  if (url.pathname === '/e2e/reset' && req.method === 'POST') {
+    for (const key of Object.keys(db) as (keyof typeof db)[]) {
+      const value = db[key];
+      if (Array.isArray(value)) value.length = 0;
+    }
+    db.card_claim_rate.clear();
+    seedCard();
+    return json(res, 200, { ok: true });
+  }
+  if (url.pathname === '/e2e/mint-sun' && req.method === 'POST') {
+    seedCard();
+    const body = await readBody(req) as Row;
+    const uid = hexToBytes('04DE5F1EACC040')!;
+    const card = db.cards[0]!;
+    const counter = Number(body.counter ?? Number(card.last_counter ?? 0) + 1);
+    const minted = mintSun({
+      uid,
+      counter,
+      metaKey: META_KEY,
+      fileReadKey: diversifyKey(MASTER_1, uid, 1),
+    });
+    return json(res, 200, { ...minted, counter });
+  }
+  if (url.pathname === '/e2e/state') {
+    return json(res, 200, {
+      games: db.games,
+      players: db.players,
+      votes: db.votes,
+      cards: db.cards.map((c) => ({ id: c.id, last_counter: c.last_counter, claimed_by: c.claimed_by, status: c.status })),
+    });
+  }
+
+  if (url.pathname.startsWith('/functions/v1/claim-card') && req.method === 'POST') {
+    return handleClaim(req, res);
+  }
+  if (url.pathname.startsWith('/functions/v1/card-room') && req.method === 'POST') {
+    return handleCardRoom(req, res);
+  }
+  if (url.pathname.startsWith('/functions/v1/powerup-chain') && req.method === 'POST') {
+    return json(res, 200, { ok: true, stubbed: true, network: 'devnet', reason: 'e2e keeps cards in the database' });
+  }
+  if (url.pathname === '/e2e/abandon-host' && req.method === 'POST') {
+    const body = await readBody(req) as Row;
+    const game = db.games.find((g) => g.id === body.gameId) ?? db.games[db.games.length - 1];
+    if (!game) return json(res, 404, { error: 'missing game' });
+    game.host_seen_at = new Date(Date.now() - 120_000).toISOString();
+    return json(res, 200, { ok: true, gameId: game.id });
+  }
+  if (url.pathname.startsWith('/functions/v1/powerup-settle') && req.method === 'POST') {
+    if (!String(req.headers.authorization ?? '').startsWith('Bearer ')) return json(res, 401, { error: 'authorization required' });
+    const body = await readBody(req) as Row;
+    const staleBefore = Date.now() - 90_000;
+    const targets = body.gameId
+      ? db.games.filter((g) => g.id === body.gameId)
+      : db.games.filter((g) => g.status === 'playing' && Date.parse(String(g.host_seen_at ?? 0)) < staleBefore);
+    let last: Row | null = null;
+    for (const game of targets) {
+      const state = (game.powerup_state ?? { hands: {}, plays: [], roster: [], draws: [] }) as Row;
+      const roster = (state.roster as string[]) ?? [];
+      if (roster.length < 3) {
+        if (body.gameId) return json(res, 400, { error: 'circulation needs 3 players' });
+        continue;
+      }
+      const draws = [...((state.draws as Row[]) ?? [])];
+      const hands = { ...((state.hands as Record<string, Row[]>) ?? {}) };
+      for (const play of (state.plays as Row[]) ?? []) {
+        const prior = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
+        if (prior?.transfer_status === 'transferred') continue;
+        const seed = String(prior?.seed ?? `${game.match_id}:${play.cardId}`);
+        const cardOwner = db.powerup_cards.find((c) => c.id === play.cardId)?.owner_wallet;
+        const seen = new Set(db.powerup_history.filter((row) => row.card_id === play.cardId).map((row) => String(row.to_wallet)));
+        const pool = roster.filter((id) => id !== play.playerWallet && id !== cardOwner && !seen.has(id));
+        if (!pool.length) pool.push(...roster.filter((id) => id !== play.playerWallet && id !== cardOwner));
+        let hash = 2166136261;
+        for (let i = 0; i < seed.length; i += 1) {
+          hash ^= seed.charCodeAt(i);
+          hash = Math.imul(hash, 16777619);
+        }
+        const to = String(prior?.recipient ?? pool[Math.abs(hash) % pool.length] ?? pool[0]);
+        if (!prior) db.powerup_draws.push({ game_id: game.id, match_id: game.match_id, card_id: play.cardId, seed, recipient: to, transfer_status: 'drawn', counts_applied: false });
+        const card = db.powerup_cards.find((c) => c.id === play.cardId);
+        const logged = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
+        if (card && to && logged && !logged.counts_applied) {
+          card.owner_wallet = to;
+          card.uses = Number(card.uses ?? 0) + 1;
+          card.games_played = Number(card.games_played ?? 0) + 1;
+          card.tables_played = Number(card.tables_played ?? 0) + 1;
+          if (logged) {
+            logged.transfer_status = 'transferred';
+            logged.counts_applied = true;
+            logged.transfer_sig = `fixture-${game.match_id}-${play.cardId}`;
+          }
+          db.powerup_history.push({ card_id: play.cardId, from_wallet: cardOwner, to_wallet: to, tx_sig: `fixture-${game.match_id}-${play.cardId}`, event: 'transfer' });
+        }
+        draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
+        if (to) {
+          for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
+          hands[String(to)] = [...(hands[String(to)] ?? []), {
+            id: play.cardId,
+            serial: card?.serial,
+            kind: card?.kind ?? play.kind,
+            ownerWallet: to,
+            gamesPlayed: card?.games_played ?? 1,
+            tablesPlayed: card?.tables_played ?? 1,
+            uses: card?.uses ?? 1,
+          }];
+        }
+      }
+      const powerups = { ...state, hands, draws, circulated: true, settledAt: Date.now() };
+      game.powerup_state = powerups;
+      if (game.status === 'playing' && Date.parse(String(game.host_seen_at ?? 0)) < staleBefore) game.status = 'gameover';
+      else if (game.status === 'playing' && body.gameId) {
+        // Explicit settlement of a live match is rejected by the production handler.
+      }
+      last = powerups;
+    }
+    return json(res, 200, { ok: true, powerups: last });
+  }
+  if (url.pathname === '/functions/v1/claim-powerup' && req.method === 'POST') {
+    const body = await readBody(req) as Row;
+    const wallet = String(body.wallet ?? '');
+    if (!wallet) return json(res, 400, { error: 'wallet required' });
+    claimCustody(wallet);
+    return json(res, 200, { ok: true });
+  }
+  if (url.pathname.startsWith('/functions/v1/powerup-escrow') && req.method === 'POST') {
+    if (!String(req.headers.authorization ?? '').startsWith('Bearer ') || !req.headers['x-privy-token']) {
+      return json(res, 401, { error: 'authorization required' });
+    }
+    const body = await readBody(req) as Row;
+    const id = String(body.receiptId ?? '');
+    const prior = db.powerup_receipts.find((r) => r.id === id);
+    if (body.action === 'accept' && prior?.result) return json(res, 200, { ok: true, replay: true, result: prior.result });
+    const card = db.powerup_cards.find((c) => c.id === body.cardId);
+    const owner = String(body.wallet ?? '');
+    const asset = String(card?.mint_address ?? '');
+    const escrow = String(card?.escrow_wallet ?? '');
+    if (body.action === 'prepare') {
+      if (!card || !asset || !escrow) return json(res, 409, { error: 'card asset is not ready' });
+      const bytes = await buildCoreEscrowTransaction({ rpc: 'https://api.devnet.solana.com', asset, owner, escrow });
+      return json(res, 200, {
+        ok: true,
+        chainRequired: true,
+        asset,
+        owner,
+        escrow,
+        transaction: Buffer.from(bytes).toString('base64'),
+      });
+    }
+    if (body.action === 'accept' || body.action === 'confirm') {
+      if (!body.txSig) return json(res, 400, { error: 'signed asset transfer required' });
+      if (body.transaction) {
+        try {
+          const { decodeCoreTransfer } = await import('../src/lib/coreEscrow.ts');
+          const decoded = decodeCoreTransfer(String(body.transaction));
+          if (decoded.asset !== asset || decoded.authority !== owner || decoded.newOwner !== escrow) {
+            return json(res, 409, { error: 'confirmed transfer does not match the card, owner, and escrow' });
+          }
+        } catch {
+          return json(res, 409, { error: 'confirmed transaction is not a Core TransferV1' });
+        }
+      }
+      const receipt = db.powerup_receipts.find((r) => r.id === id);
+      if (!receipt) db.powerup_receipts.push({ id, pending_sig: body.txSig, match_id: db.games.find((g) => g.id === body.gameId)?.match_id ?? null, accepted: false });
+      if (body.txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });
+      const game = db.games.find((g) => g.id === body.gameId);
+      if (!game) return json(res, 404, { error: 'missing game' });
+      const state = (game.powerup_state ?? { hands: {}, plays: [] }) as { hands: Record<string, Row[]>; plays: Row[] };
+      state.hands[owner] = (state.hands[owner] ?? []).filter((row) => row.id !== body.cardId);
+      state.plays = [...(state.plays ?? []), { cardId: body.cardId, playerWallet: owner, round: body.round, kind: body.kind ?? card?.kind }];
+      game.powerup_state = state;
+      if ((body.kind ?? card?.kind) === 'reverse') {
+        const roster = db.players.filter((p) => p.game_id === game.id).map((p) => String(p.wallet_address));
+        const next = roster.find((id) => id !== game.current_hot_seat_player);
+        if (next) game.current_hot_seat_player = next;
+      }
+      const result = { powerup_state: state, card_id: body.cardId, hot_seat: game.current_hot_seat_player };
+      db.powerup_receipts.push({ id, result, accepted: true });
+      return json(res, 200, { ok: true, result });
+    }
+    return json(res, 200, { ok: true, receipt: id });
+  }
+  if (url.pathname.startsWith('/functions/v1/credits-balance') && req.method === 'POST') {
+    const token = String(req.headers['x-privy-token'] ?? '');
+    const userId = token.startsWith('e2e:') ? token.slice(4) : null;
+    const balance = userId
+      ? db.credits_ledger.filter((r) => r.user_id === userId).reduce((s, r) => s + Number(r.delta ?? 0), 0)
+      : 0;
+    return json(res, 200, { balance, transferable: false, cashOut: false });
+  }
+  if (url.pathname.startsWith('/functions/v1/')) {
+    return json(res, 200, { ok: true });
+  }
+
+  const rpc = url.pathname.match(/^\/rest\/v1\/rpc\/([^/]+)$/);
+  if (rpc && req.method === 'POST') {
+    return handleRpc(rpc[1]!, await readBody(req) as Row, res);
+  }
+
+  const tableMatch = url.pathname.match(/^\/rest\/v1\/([^/]+)$/);
+  if (!tableMatch) return json(res, 404, { message: 'not found' });
+  const table = tableOf(tableMatch[1]!);
+  if (!table) return json(res, 404, { message: 'unknown table' });
+  const filters = parseFilters(url);
+  const prefer = String(req.headers.prefer ?? '');
+  const wantObject = String(req.headers.accept ?? '').includes('vnd.pgrst.object');
+
+  if (req.method === 'GET') {
+    const rows = applyOrder(table.filter((row) => matches(row, filters)), url);
+    if (wantObject) {
+      if (!rows[0]) return json(res, 406, { code: 'PGRST116', message: 'not found' });
+      return json(res, 200, rows[0]);
+    }
+    return json(res, 200, rows);
+  }
+
+  if (req.method === 'POST') {
+    const body = await readBody(req);
+    const rows = Array.isArray(body) ? body as Row[] : [body as Row];
+    const inserted = rows.map((row) => {
+      const next = {
+        id: row.id ?? randomUUID(),
+        created_at: new Date().toISOString(),
+        votes: row.votes ?? 0,
+        current_round: row.current_round ?? 0,
+        status: row.status ?? (tableMatch[1] === 'games' ? 'waiting' : undefined),
+        ...row,
+      };
+      if (tableMatch[1] === 'question_submissions' && !next.match_id) {
+        const game = db.games.find((g) => g.id === next.game_id);
+        next.match_id = game?.match_id ?? null;
+      }
+      if (tableMatch[1] === 'votes') {
+        const dup = table.find((v) => v.game_id === next.game_id && v.match_id === next.match_id && v.round === next.round && v.voter_wallet === next.voter_wallet);
+        if (dup) return dup;
+      }
+      if (tableMatch[1] === 'players') {
+        const existing = table.find((p) => p.game_id === next.game_id && p.wallet_address === next.wallet_address);
+        if (existing) {
+          Object.assign(existing, next);
+          return existing;
+        }
+      }
+      table.push(next);
+      return next;
+    });
+    if (wantObject || prefer.includes('return=representation')) {
+      return json(res, 201, wantObject ? inserted[0] : inserted);
+    }
+    return json(res, 201, inserted);
+  }
+
+  if (req.method === 'PATCH') {
+    const body = await readBody(req) as Row;
+    const updated: Row[] = [];
+    for (const row of table) {
+      if (!matches(row, filters)) continue;
+      Object.assign(row, body);
+      updated.push(row);
+    }
+    if (wantObject) return json(res, 200, updated[0] ?? null);
+    return json(res, 200, prefer.includes('return=representation') ? updated : updated);
+  }
+
+  if (req.method === 'DELETE') {
+    for (let i = table.length - 1; i >= 0; i--) {
+      if (matches(table[i]!, filters)) table.splice(i, 1);
+    }
+    return json(res, 200, []);
+  }
+
+  return json(res, 405, { message: 'method not allowed' });
+});
+
+const wss = new WebSocketServer({ server, path: '/realtime/v1/websocket' });
+wss.on('connection', (socket) => {
+  socket.on('message', (raw) => {
+    try {
+      const msg = JSON.parse(String(raw)) as { event?: string; ref?: string; topic?: string };
+      if (msg.event === 'heartbeat' || msg.event === 'phx_join') {
+        socket.send(JSON.stringify({ event: 'phx_reply', payload: { status: 'ok', response: {} }, ref: msg.ref, topic: msg.topic }));
+      }
+    } catch {
+      // ignore malformed realtime frames
+    }
+  });
+});
+
+seedCard();
+server.listen(PORT, '127.0.0.1', () => {
+  console.log(`e2e mock backend on http://127.0.0.1:${PORT}`);
+});
+setInterval(() => {
+  const staleBefore = Date.now() - 90_000;
+  for (const game of db.games) {
+    const state = (game.powerup_state ?? {}) as { plays?: unknown[]; circulated?: boolean };
+    const unfinished = game.status === 'gameover' && (state.plays?.length ?? 0) > 0 && !state.circulated;
+    if (game.status === 'playing' && (!game.host_seen_at || Date.parse(String(game.host_seen_at)) >= staleBefore)) continue;
+    if (game.status !== 'playing' && !unfinished) continue;
+    void fetch(`http://127.0.0.1:${PORT}/functions/v1/powerup-settle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-scheduler' },
+      body: '{}',
+    });
+  }
+}, 2000);
+
+void MAX_CARDS_PER_USER;
