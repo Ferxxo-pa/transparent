@@ -84,5 +84,9 @@ test('staging deploy sets and verifies transfers-disabled secrets', () => {
   const source = readFileSync(new URL('../scripts/staging-deploy.sh', import.meta.url), 'utf8');
   assert.match(source, /supabase secrets set/);
   assert.match(source, /supabase secrets list/);
-  assert.match(source, /payer secret is present/);
+  assert.match(source, /POWERUP_LOCAL_FIXTURE must be unset on staging/);
+  assert.match(source, /runtime-config/);
+  const deployAt = source.indexOf('functions deploy');
+  const listAt = source.indexOf('secrets list');
+  assert.ok(listAt > 0 && deployAt > listAt);
 });
