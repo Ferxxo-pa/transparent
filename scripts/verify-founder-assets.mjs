@@ -5,6 +5,9 @@ import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';
 import { publicKey } from '@metaplex-foundation/umi';
 import { fetchAsset, mplCore } from '@metaplex-foundation/mpl-core';
 import { readFileSync } from 'node:fs';
+import { ownerAgrees } from './ownership.mjs';
+
+export { ownerAgrees };
 
 export function assertUniqueManifest(manifest, rows) {
   if (!Array.isArray(manifest) || manifest.length !== 75) throw new Error('manifest must list 75 physical cards');
@@ -31,6 +34,7 @@ if (isMain) {
   const collection = process.env.POWERUP_COLLECTION;
   const manifestPath = process.env.FOUNDER_MANIFEST;
   const custody = process.env.FOUNDER_CUSTODY;
+  const escrow = process.env.POWERUP_ESCROW ?? process.env.SOLANA_SPONSOR_PUBKEY ?? '';
   const rpc = process.env.SOLANA_RPC ?? 'https://api.devnet.solana.com';
   if (!url || !key || !collection || !manifestPath || !custody) {
     console.error('SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, POWERUP_COLLECTION, FOUNDER_MANIFEST, and FOUNDER_CUSTODY are required');
@@ -39,6 +43,8 @@ if (isMain) {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const supabase = createClient(url, key);
   const { data, error } = await supabase.from('powerup_cards').select('id, serial, kind, nfc_serial, mint_address, owner_wallet, chain_status, sdm_bound').eq('edition', 'founder');
+  const deposits = await supabase.from('powerup_receipts').select('card_id, player_wallet, accepted, deposit_state, reconciled');
+  const draws = await supabase.from('powerup_draws').select('card_id, recipient, transfer_status, transfer_sig, transfer_confirmed_at, match_id');
   const registry = await supabase.from('cards').select('uid_hex, status, card_type').eq('card_type', 'ntag424');
   if (error) {
     console.error(error.message);
@@ -66,9 +72,18 @@ if (isMain) {
     if (expected.kind in kinds) kinds[expected.kind] += 1;
     const asset = await fetchAsset(umi, publicKey(row.mint_address));
     const owner = String(asset.owner);
-    const expectedOwner = row.owner_wallet === 'unclaimed' ? custody : row.owner_wallet;
+    const dbOwner = String(row.owner_wallet ?? '');
+    let expectedOwner = dbOwner;
+    if (dbOwner === 'unclaimed') expectedOwner = custody;
+    else if (escrow && dbOwner === escrow) expectedOwner = escrow;
+    const openReceipt = (deposits.data ?? []).find((receipt) => receipt.card_id === row.id && !receipt.reconciled && ['broadcast', 'confirmed', 'return_pending'].includes(String(receipt.deposit_state)));
+    const appliedReceipt = (deposits.data ?? []).find((receipt) => receipt.card_id === row.id && receipt.accepted && String(receipt.deposit_state) === 'applied');
+    const openDeposit = Boolean(openReceipt);
+    const appliedDeposit = Boolean(appliedReceipt) && !openDeposit;
+    const depositor = String(openReceipt?.player_wallet ?? appliedReceipt?.player_wallet ?? '');
+    const settled = (draws.data ?? []).find((draw) => draw.card_id === row.id && draw.transfer_status === 'transferred' && draw.transfer_sig && draw.transfer_confirmed_at && draw.recipient === dbOwner);
     const collectionAddress = asset.updateAuthority?.type === 'Collection' ? String(asset.updateAuthority.address) : '';
-    if (owner !== expectedOwner || collectionAddress !== collection) continue;
+    if (!ownerAgrees({ dbOwner, chainOwner: owner, custody, escrow, openDeposit, appliedDeposit, depositor, settledRecipient: settled?.recipient }) || collectionAddress !== collection) continue;
     matched += 1;
   }
   const report = {

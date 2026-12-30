@@ -25,7 +25,7 @@ export function decodeCoreTransfer(serialized: string): {
     asset: accounts[0]!,
     collection: accounts[1] === CORE_PROGRAM ? null : accounts[1]!,
     payer: accounts[2]!,
-    authority: accounts[3]!,
+    authority: !accounts[3] || accounts[3] === CORE_PROGRAM ? accounts[2]! : accounts[3]!,
     newOwner: accounts[4]!,
     feePayer: keys[0]!,
   };

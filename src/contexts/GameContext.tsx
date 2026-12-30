@@ -188,9 +188,17 @@ async function bindPlayerSession(gameId: string, wallet: string) {
   const existing = readPlayerSession(gameId);
   const token = existing ?? newPlayerSessionToken();
   savePlayerSession(gameId, token);
-  await issuePlayerSession(gameId, wallet, token, existing).catch((err) => {
-    console.warn('[session] could not bind player session:', err);
-  });
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      await issuePlayerSession(gameId, wallet, token, existing);
+      return;
+    } catch (err) {
+      lastError = err;
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('could not bind player session');
 }
 
 const generateRoomCode = (): string => {
@@ -722,6 +730,20 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     history: Record<string, string>,
   ) => {
     const cleared = emptyRaise();
+    if (gid) {
+      const { error } = await supabase.rpc('initialize_next_round', {
+        p_game_id: gid,
+        p_match_id: state.matchId,
+        p_from_round: Math.max(nextRound - 1, 0),
+        p_next_hot_seat: nextPlayer,
+        p_start: nextRound === 0,
+      });
+      if (error) {
+        setError(error.message);
+        return;
+      }
+      return;
+    }
     if (gid) await updateGameStatus(gid, { pot_raise: cleared as unknown as Record<string, unknown> });
     setGameState((prev) => prev ? { ...prev, potRaise: cleared } : null);
     if (nextMode === 'liar') {
@@ -905,17 +927,19 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setLoading(true);
     try {
-      const firstPlayer = gameState.players[0]?.id ?? null;
+      const seatedRows = gid ? await getPlayersForGame(gid) : [];
+      const seated = seatedRows.length ? playerRowsToPlayers(seatedRows, gameState.hostWallet ?? '') : gameState.players;
+      const firstPlayer = seated[0]?.id ?? gameState.players[0]?.id ?? null;
       const questionMode = gameState.questionMode;
 
       const history = historyWith({}, 0, firstPlayer);
-      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+      const totalRounds = resolvedRoundCount(gameState.numQuestions, seated.length);
       const dealt = questionMode === 'free-for-all' ? dealFromBag([]) : { mode: activeRoundMode(questionMode), bag: [] as Array<'classic' | 'exposer' | 'storyteller' | 'liar'> };
       const startMode = dealt.mode;
       const credits: Record<string, number> = {};
-      for (const p of gameState.players) credits[p.id] = STARTER_PLAY_CREDITS;
+      for (const p of seated) credits[p.id] = STARTER_PLAY_CREDITS;
       const hands: Record<string, PowerupCard[]> = {};
-      for (const p of gameState.players) {
+      for (const p of seated) {
         const { data, error } = await supabase.from('powerup_cards').select('*').eq('owner_wallet', p.id).eq('game_key', false);
         if (error) throw new Error('could not load card inventory');
         const owned = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => row.mint_address && (row.chain_status === 'minted' || row.chain_status === 'transferred'));
@@ -932,7 +956,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           chainStatus: String(row.chain_status ?? 'pending'),
         }));
       }
-      const powerupState = { hands, plays: [] as PowerupPlay[], circulated: false, roster: gameState.players.map((p) => p.id), archive: {}, draws: [] };
+      const powerupState = { hands, plays: [] as PowerupPlay[], circulated: false, roster: seated.map((p) => p.id), archive: {}, draws: [] };
       const potRaise = emptyRaise();
 
       if (startMode === 'liar') {
@@ -2069,17 +2093,26 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       ]);
       const myWallet = walletRef.current?.publicKey?.toBase58() ?? '';
       const secretChoice = await getStorytellerChoice(gameId, myWallet).catch(() => null);
-      const liarRole = game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal'
+      let liarRole = game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal'
         ? await getLiarRole(gameId).catch(() => null)
         : null;
+      if (liarRole === null && myWallet && (game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal')) {
+        await bindPlayerSession(gameId, myWallet).catch(() => undefined);
+        liarRole = await getLiarRole(gameId).catch(() => null);
+      }
 
       if (!stillThisRoom()) return;
       setRefreshError(null);
 
       setGameState(prev => {
         if (!prev || !stillThisRoom(prev.gameId ?? null)) return prev;
+        if (prev.gameStatus === 'playing' && game.status === 'waiting') return prev;
         const hostWallet = prev.hostWallet ?? '';
         const mapped = playerRowsToPlayers(playersRes, hostWallet);
+        const hotSeat = (game.current_hot_seat_player as string | null) ?? prev.currentPlayerInHotSeat;
+        const seatedNow = mapped.some((player) => player.id === hotSeat) || !prev.players.some((player) => player.id === hotSeat)
+          ? (mapped.length ? mapped : prev.players)
+          : prev.players;
         const patch = sharedFieldsFromRow(game as GameRow, prev);
 
         const voteMap: Record<string, 'transparent' | 'fake'> = {};
@@ -2139,14 +2172,14 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return {
           ...prev,
           ...patch,
-          players: mapped,
-          currentPot: derivePotAmount(mapped, prev.buyInAmount, game.current_pot, prev.currentPot),
-          totalVotes: mapped.length,
+          players: seatedNow,
+          currentPot: derivePotAmount(seatedNow, prev.buyInAmount, game.current_pot, prev.currentPot),
+          totalVotes: seatedNow.length,
           scores: newScores,
           submittedQuestions: mapQuestions(questions),
           questionVotes,
           storytellerChoice,
-          liarIsMe: liarRole,
+          liarIsMe: liarRole ?? (currentRound !== (prev.currentRound ?? 0) ? null : (prev.liarIsMe ?? null)),
           liarWallet: game.game_phase === 'liar-reveal' ? ((game.liar_wallet as string | null) ?? prev.liarWallet ?? null) : null,
           liarVotes: (game.liar_votes as Record<string, string> | null) ?? prev.liarVotes ?? {},
           ...(roundChanged ? { votes: {}, voteCount: 0 } : { votes: voteMap, voteCount: votesRes.length }),
@@ -2938,11 +2971,16 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (host !== state.hostWallet) return;
     const { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } = await import('../lib/config');
     if (SUPABASE_FUNCTIONS_URL) {
-      await fetch(`${SUPABASE_FUNCTIONS_URL}/card-room`, {
+      const approved = await fetch(`${SUPABASE_FUNCTIONS_URL}/card-room`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': (await accessToken()) ?? '' },
         body: JSON.stringify({ action: 'approve', wallet: host, guest: wallet, gameId: state.gameId }),
       });
+      if (!approved.ok) {
+        const payload = await approved.json().catch(() => null) as { error?: string } | null;
+        setError(payload?.error || 'could not approve that join');
+        return;
+      }
     }
     await refreshPlayers();
   }, [refreshPlayers]);

@@ -6,6 +6,10 @@ export interface ClaimResult {
   granted?: number;
   balance?: number;
   result?: string;
+  tapState?: 'first_claim' | 'current_owner' | 'former_owner';
+  firstFinder?: string | null;
+  currentHolder?: string | null;
+  history?: Array<{ from_wallet?: string | null; to_wallet?: string | null; event?: string }>;
   card?: { id: string; serial: string; role: 'host' | 'player' };
   error?: string;
 }

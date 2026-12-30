@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { usePrivy } from '@privy-io/react-auth';
 import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
@@ -97,8 +97,10 @@ const CardClaimInner: React.FC<{
   const [spice, setSpice] = useState('mild');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
   const { joinGame } = useGame();
-  const { publicKey, displayName } = usePrivyWallet();
+  const { publicKey, displayName, signMessage } = usePrivyWallet();
+  const tapGeneration = useRef(0);
 
   const queryPicc = searchParams.get('picc') ?? '';
   const queryDev = searchParams.get('dev') === '1';
@@ -115,20 +117,34 @@ const CardClaimInner: React.FC<{
       sessionStorage.setItem(TAP_KEY, JSON.stringify(stored));
     }
     window.history.replaceState({}, '', '/c');
+    const tapKey = `${queryPicc}:${queryCmac}:${queryDev ? 'dev' : ''}`;
     const existing = sessionStorage.getItem('transparent_tap_reservation');
-    if (existing) {
+    const existingTap = sessionStorage.getItem('transparent_tap_reservation_key');
+    if (existing && existingTap === tapKey) {
       pendingReservation = Promise.resolve(existing);
+    } else if (pendingReservation && existingTap === tapKey) {
+      // Strict Mode remounts reuse the in-flight reserve for this tap.
     } else if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      sessionStorage.removeItem('transparent_tap_reservation');
+      sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
+      const generation = ++tapGeneration.current;
       pendingReservation = reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
         .then((held) => {
+          if (generation !== tapGeneration.current) return held.reservation;
           sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
           return held.reservation;
         });
       void pendingReservation.catch(() => undefined);
     } else if (queryDev) {
+      sessionStorage.removeItem('transparent_tap_reservation');
+      sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
+      const generation = ++tapGeneration.current;
       pendingReservation = reserveCardTap({ savedAt: Date.now(), dev: true })
         .then((held) => {
+          if (generation !== tapGeneration.current) return held.reservation;
           sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
           return held.reservation;
         });
       void pendingReservation.catch(() => undefined);
@@ -159,9 +175,12 @@ const CardClaimInner: React.FC<{
     }
     setWorking(true);
     setError(null);
+    const generation = tapGeneration.current;
+    const stale = () => generation !== tapGeneration.current;
     try {
       const stored = readStoredTap();
       const token = await getAccessToken();
+      if (stale()) return;
       if (!token) {
         setError('log in to sit down');
         setWorking(false);
@@ -169,6 +188,7 @@ const CardClaimInner: React.FC<{
       }
       let reservation = sessionStorage.getItem('transparent_tap_reservation');
       if (!reservation && pendingReservation) reservation = await pendingReservation;
+      if (stale()) return;
       if (!reservation && (tap || stored || queryDev)) {
         const held = await reserveCardTap({
           picc: tap?.picc ?? stored?.picc,
@@ -176,10 +196,12 @@ const CardClaimInner: React.FC<{
           savedAt: stored?.savedAt ?? Date.now(),
           dev: queryDev || (!tap && !stored),
         });
+        if (stale()) return;
         reservation = held.reservation;
         sessionStorage.setItem('transparent_tap_reservation', reservation);
       }
-      const opened = await openCardRoom({
+      const walletMessage = `transparent-wallet:${wallet}`;
+      const openOnce = (walletSignature: string) => openCardRoom({
         picc: tap?.picc ?? stored?.picc,
         cmac: tap?.cmac ?? stored?.cmac,
         savedAt: stored?.savedAt ?? Date.now(),
@@ -190,23 +212,50 @@ const CardClaimInner: React.FC<{
         reservation: reservation ?? undefined,
         questionMode,
         spice,
+        walletMessage,
+        walletSignature,
       });
+      let opened;
+      try {
+        opened = await openOnce('');
+      } catch (err) {
+        if (stale()) return;
+        if (!(err instanceof Error) || err.message !== 'wallet ownership proof required') throw err;
+        const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
+        if (stale()) return;
+        opened = await openOnce(signed ? btoa(String.fromCharCode(...signed)) : '');
+      }
+      if (stale()) return;
       if (opened.action === 'claim-powerup') {
         sessionStorage.removeItem(TAP_KEY);
         sessionStorage.removeItem('transparent_tap_reservation');
-        setResult({ ok: true, granted: 0, balance: 0, card: { id: opened.card?.id ?? '', serial: opened.card?.serial ?? '', role: 'player' } });
+        const tapState = opened.tapState ?? (opened.journey ? 'former_owner' : 'first_claim');
+        setResult({
+          ok: true,
+          granted: 0,
+          balance: 0,
+          result: tapState === 'former_owner' ? 'other_owner_tap' : tapState === 'current_owner' ? 'owner_tap' : undefined,
+          tapState,
+          firstFinder: opened.firstFinder ?? null,
+          currentHolder: opened.currentHolder ?? opened.card?.owner_wallet ?? null,
+          history: opened.history ?? [],
+          card: { id: opened.card?.id ?? '', serial: opened.card?.serial ?? '', role: 'player' },
+        });
+        if (opened.currentHolder) setHolderName(opened.currentHolder);
         return;
       }
       if (!opened.roomCode) throw new Error('could not open the table');
       sessionStorage.removeItem(TAP_KEY);
       sessionStorage.removeItem('transparent_tap_reservation');
       const joined = await joinGame(opened.roomCode, seatName);
+      if (stale()) return;
       if (!joined) throw new Error('could not sit down');
       navigate('/waiting');
     } catch (err) {
+      if (stale()) return;
       setError(err instanceof Error ? err.message : 'could not open the table');
     } finally {
-      setWorking(false);
+      if (!stale()) setWorking(false);
     }
   };
 
@@ -285,11 +334,28 @@ const CardClaimInner: React.FC<{
         </h1>
         {asset && (
           <p className="mono" style={{ fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
-            {tapHeadline(genuineLaterTap ? (result?.result === 'owner_tap' ? 'hand' : 'moved') : 'first', holderName || undefined, asset.gamesPlayed, asset.tablesPlayed)}
+            {result?.tapState === 'current_owner'
+              ? 'In your hand'
+              : result?.tapState === 'former_owner'
+                ? `Currently with ${result.currentHolder || holderName || 'another player'}`
+                : tapHeadline('first', result?.firstFinder || undefined, asset.gamesPlayed, asset.tablesPlayed)}
             {' · '}
             {cardHistoryLine(asset)}
             {asset.mintAddress ? ` · ${asset.mintAddress.slice(0, 6)}` : ' · asset pending'}
           </p>
+        )}
+        {result?.ok && (result.tapState === 'current_owner' || result.tapState === 'former_owner') && (
+          <div className="mono" style={{ fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.6, marginBottom: 12 }}>
+            <p>Current holder: {result.currentHolder || 'unknown'}</p>
+            <p>Original finder: {result.firstFinder || 'unknown'}</p>
+            {(result.history ?? []).length > 0 && (
+              <ul style={{ paddingLeft: 18, margin: '8px 0 0' }}>
+                {(result.history ?? []).map((row, index) => (
+                  <li key={`${row.event ?? 'move'}-${index}`}>{row.event ?? 'move'}: {row.from_wallet || 'custody'} → {row.to_wallet || 'unknown'}</li>
+                ))}
+              </ul>
+            )}
+          </div>
         )}
 
         {!canClaim && (
@@ -353,6 +419,21 @@ const CardClaimInner: React.FC<{
                 join room
               </button>
             )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ width: '100%', marginTop: 10, height: 48 }}
+              onClick={() => {
+                tapGeneration.current += 1;
+                sessionStorage.removeItem('transparent_tap_reservation');
+                sessionStorage.removeItem('transparent_tap_reservation_key');
+                sessionStorage.removeItem(TAP_KEY);
+                pendingReservation = null;
+                navigate('/');
+              }}
+            >
+              cancel
+            </button>
             {authenticated && (
               <button type="button" onClick={() => logout()} className="mono" style={{ marginTop: 12, minHeight: 44, background: 'none', border: 'none', color: 'rgba(255,255,255,0.78)', cursor: 'pointer', textDecoration: 'underline' }}>
                 use another email
@@ -368,9 +449,28 @@ const CardClaimInner: React.FC<{
                 ? 'This card has moved on. Game-key cards stay with the finder.'
                 : 'In your hand'}
             </p>
-            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => (result?.result === 'owner_tap' ? play() : navigate('/'))}>
-              {result?.result === 'owner_tap' ? 'play' : 'follow its journey'}
+            <button
+              type="button"
+              className="btn btn-degen"
+              style={{ width: '100%', marginTop: 22 }}
+              onClick={() => {
+                if (result?.result === 'owner_tap') {
+                  navigate(`/create?card=${encodeURIComponent(result.card?.id ?? '')}&serial=${encodeURIComponent(serial ?? '')}`);
+                  return;
+                }
+                setShowHistory(true);
+              }}
+            >
+              {result?.result === 'owner_tap' ? 'play' : 'card history'}
             </button>
+            {showHistory && result?.result !== 'owner_tap' && (
+              <ul className="mono" style={{ paddingLeft: 18, margin: '12px 0 0', fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.6 }}>
+                {(result?.history ?? []).length === 0 && <li>No ownership changes yet.</li>}
+                {(result?.history ?? []).map((row, index) => (
+                  <li key={`${row.event ?? 'move'}-${index}`}>{row.event ?? 'move'}: {row.from_wallet || 'custody'} → {row.to_wallet || 'unknown'}</li>
+                ))}
+              </ul>
+            )}
           </>
         )}
 

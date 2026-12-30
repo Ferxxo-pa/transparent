@@ -16,6 +16,9 @@ psql "$DB_URL" -v ON_ERROR_STOP=1 -c "do \$\$ begin create role authenticated no
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "do \$\$ begin create role service_role nologin; exception when duplicate_object then null; end \$\$;"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "create schema if not exists auth; create or replace function auth.role() returns text language sql stable as \$\$ select coalesce(nullif(current_setting('request.jwt.claim.role', true), ''), 'anon') \$\$;"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "do \$\$ begin if not exists (select 1 from pg_publication where pubname = 'supabase_realtime') then create publication supabase_realtime; end if; end \$\$;"
+# New Supabase projects do not auto-grant Data API access. Mirror that here.
+psql "$DB_URL" -v ON_ERROR_STOP=1 -c "alter default privileges in schema public revoke all on tables from anon, authenticated, service_role;"
+psql "$DB_URL" -v ON_ERROR_STOP=1 -c "alter default privileges in schema public revoke all on sequences from anon, authenticated, service_role;"
 for file in supabase/migrations/*.sql
 do
   case "$file" in

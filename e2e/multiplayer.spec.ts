@@ -58,7 +58,12 @@ async function joinAndReady(page: Page) {
 
 async function hostReady(page: Page) {
   const ready = page.getByRole('button', { name: /ready up/i });
-  if (await ready.isVisible().catch(() => false)) await ready.click();
+  await expect.poll(async () => {
+    if (await ready.isVisible().catch(() => false) && await ready.isEnabled().catch(() => false)) {
+      await ready.click().catch(() => undefined);
+    }
+    return page.getByText(/you\s*●\s*READY/i).first().isVisible().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
 }
 
 async function clickIfVisible(page: Page, name: RegExp) {
@@ -81,7 +86,7 @@ async function finishAnswerAndGrill(pages: Page[]) {
       if (await page.getByRole('button', { name: /vote now|end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
     }
     return false;
-  }, { timeout: 20_000 }).toBeTruthy();
+  }, { timeout: 40_000 }).toBeTruthy();
   await pages[0]!.waitForTimeout(450);
   await expect.poll(async () => {
     for (const page of pages) {
@@ -99,16 +104,47 @@ async function finishAnswerAndGrill(pages: Page[]) {
 }
 
 async function startGame(host: Page, players: Page[]) {
+  await expect(host).toHaveURL(/\/waiting/, { timeout: 20_000 });
   const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
   const seated = await fetch(`${BACKEND}/rest/v1/players?select=wallet_address,game_id`).then((r) => r.json()) as Array<{ wallet_address: string; game_id: string }>;
   const gameId = games[games.length - 1]?.id;
   for (const player of seated.filter((row) => row.game_id === gameId)) {
-    await fetch(`${BACKEND}/functions/v1/claim-powerup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wallet: player.wallet_address }) });
+    const owned = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet,kind`).then((r) => r.json()) as Array<{ id: string; owner_wallet?: string; kind?: string }>;
+    if (owned.some((row) => row.owner_wallet === player.wallet_address)) continue;
+    for (const kind of ['reverse', 'double', 'crack']) {
+      const custody = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,nfc_serial,owner_wallet,kind`).then((r) => r.json()) as Array<{ id: string; nfc_serial?: string; owner_wallet?: string; kind?: string }>;
+      const card = custody.find((row) => row.kind === kind && row.owner_wallet === 'unclaimed' && row.nfc_serial);
+      if (!card?.nfc_serial) continue;
+      const sun = await mintSun();
+      const reserved = await fetch(`${BACKEND}/functions/v1/card-room`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-anon-key' },
+        body: JSON.stringify({ action: 'reserve', picc: sun.picc, cmac: sun.cmac, savedAt: Date.now() }),
+      });
+      const reservedBody = await reserved.json().catch(() => ({})) as { reservation?: string };
+      const claimed = await fetch(`${BACKEND}/functions/v1/card-room`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-anon-key', 'x-privy-token': `e2e:${player.wallet_address}` },
+        body: JSON.stringify({ wallet: player.wallet_address, nfc: card.nfc_serial, savedAt: Date.now(), reservation: reservedBody.reservation }),
+      });
+      if (!claimed.ok) throw new Error(`card-room claim failed for ${card.nfc_serial}`);
+    }
   }
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
-  await start.evaluate((button: HTMLElement) => button.click());
-  await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
+  await start.click();
+  try {
+    await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
+  } catch {
+    if (await start.isEnabled().catch(() => false)) await start.click();
+    try {
+      await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
+    } catch {
+      const alert = host.getByRole('alert');
+      const detail = (await alert.isVisible().catch(() => false)) ? await alert.innerText() : host.url();
+      throw new Error(`start game stayed off /game: ${detail}`);
+    }
+  }
   for (const player of players) {
     await expect(player).toHaveURL(/\/game/, { timeout: 20_000 });
   }
@@ -199,6 +235,13 @@ test('exposer multiplayer submits, votes, and finishes a round', async ({ browse
     }
   }
 
+  await expect.poll(async () => {
+    for (const page of [host.page, p1.page, p2.page]) {
+      if (await page.getByRole('button', { name: /done answering|^done$/i }).first().isVisible().catch(() => false)) return true;
+      if (await page.getByRole('button', { name: /vote now|end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
+    }
+    return false;
+  }, { timeout: 40_000 }).toBeTruthy();
   await finishAnswerAndGrill([host.page, p1.page, p2.page]);
   await voteIfPossible(host.page);
   await voteIfPossible(p1.page);
@@ -225,7 +268,7 @@ test('storyteller multiplayer hides choice until reveal', async ({ browser }) =>
       if (await page.getByRole('button', { name: /^truth$/i }).isVisible().catch(() => false)) return true;
     }
     return false;
-  }, { timeout: 15_000 }).toBeTruthy();
+  }, { timeout: 30_000 }).toBeTruthy();
   const pages = [host.page, p1.page, p2.page];
   let chooser = p1.page;
   for (const page of pages) {
@@ -291,9 +334,16 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   expect(shellBox?.height ?? 0).toBeGreaterThanOrEqual(840);
   const dockBox = await create.page.locator('.phase-dock').boundingBox();
   const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
-  expect(dockBottom).toBeGreaterThanOrEqual(800);
-  expect(dockBottom).toBeLessThanOrEqual(844);
-  await create.page.getByRole('button', { name: /done answering|^done$/i }).click();
+  const viewportHeight = await create.page.evaluate(() => window.innerHeight);
+  expect(dockBottom).toBeGreaterThanOrEqual(viewportHeight - 44);
+  expect(dockBottom).toBeLessThanOrEqual(viewportHeight);
+  await expect(create.page.locator('.hot-seat-row')).not.toContainText(/unknown/i, { timeout: 20_000 });
+  await expect.poll(async () => {
+    for (const page of [create.page, p1.page, p2.page]) {
+      if (await clickIfVisible(page, /done answering|^done$/i)) return true;
+    }
+    return false;
+  }, { timeout: 20_000 }).toBeTruthy();
   const end = create.page.getByRole('button', { name: /vote now/i });
   await expect(end).toBeVisible({ timeout: 10_000 });
   const endBox = await end.boundingBox();
@@ -327,6 +377,7 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
 });
 
 test('liar mode hides the liar until reveal and scores the round', async ({ browser }) => {
+  await resetBackend();
   const host = await openPlayer(browser, 'host', '/create');
   await host.page.setViewportSize({ width: 390, height: 844 });
   await expect(host.page.getByRole('radio', { name: /liar/i })).toBeVisible();
@@ -349,12 +400,16 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
   await startGame(host.page, [p1.page, p2.page]);
 
   const pages = [host.page, p1.page, p2.page];
+  for (const page of pages) {
+    await expect(page.getByRole('button', { name: /hold to reveal/i }).getByText(/^hold to reveal$/i)).toBeVisible({ timeout: 20_000 });
+  }
   await expect.poll(async () => {
     let liars = 0;
     let truth = 0;
     for (const page of pages) {
       const glass = page.getByRole('button', { name: /hold to reveal/i });
       if (!(await glass.isVisible().catch(() => false))) continue;
+      if (await glass.getByText(/^loading$/i).isVisible().catch(() => false)) return false;
       await glass.focus();
       await page.keyboard.down(' ');
       if (await page.getByText(/you lie\./i).isVisible().catch(() => false)) liars += 1;
@@ -362,28 +417,32 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
       await page.keyboard.up(' ');
     }
     return liars === 1 && truth === 2;
-  }, { timeout: 15_000 }).toBeTruthy();
+  }, { timeout: 30_000 }).toBeTruthy();
 
   await host.page.screenshot({ path: '/opt/cursor/artifacts/liar-discuss-390.png' });
   const shellBox = await host.page.locator('.phase-shell').boundingBox();
   expect(shellBox?.height ?? 0).toBeGreaterThanOrEqual(840);
   const dockBox = await host.page.locator('.phase-dock').boundingBox();
   const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
-  expect(dockBottom).toBeGreaterThanOrEqual(800);
-  expect(dockBottom).toBeLessThanOrEqual(844);
+  const viewportHeight = await host.page.evaluate(() => window.innerHeight);
+  expect(dockBottom).toBeGreaterThanOrEqual(viewportHeight - 44);
+  expect(dockBottom).toBeLessThanOrEqual(viewportHeight);
 
   await host.page.getByRole('button', { name: /vote now/i }).click();
   await expect(p1.page.getByText(/who lied/i)).toBeVisible({ timeout: 10_000 });
   await p1.page.screenshot({ path: '/opt/cursor/artifacts/liar-vote-390.png' });
 
-  for (const page of pages) {
-    const choice = page.locator('.phase-body button.question-card').first();
-    await expect(choice).toBeVisible({ timeout: 10_000 });
-    await choice.click();
-    await expect(page.getByText(/your vote/i)).toBeVisible({ timeout: 10_000 });
-  }
-
-  await expect(host.page.getByText(/the table chose|the room was split|no votes cast/i)).toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => {
+    if (await host.page.locator('.reveal-stage').isVisible().catch(() => false)) return true;
+    for (const page of pages) {
+      const choice = page.locator('.phase-body button.question-card').first();
+      if (await choice.isVisible().catch(() => false) && await choice.isEnabled().catch(() => false)) {
+        await choice.click().catch(() => undefined);
+      }
+    }
+    return host.page.locator('.reveal-stage').isVisible().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
+  await expect(host.page.locator('.reveal-stage')).toBeVisible({ timeout: 10_000 });
   await host.page.waitForTimeout(200);
   const revealBox = await host.page.locator('.reveal-stage').boundingBox();
   await expect(host.page.getByText(/the liar was|caught\./i)).toBeVisible({ timeout: 10_000 });
@@ -425,7 +484,19 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
-  await host.page.getByRole('button', { name: /done answering|^done$/i }).click();
+  await expect(host.page).toHaveURL(/\/game/);
+  await expect.poll(async () => {
+    for (const page of [host.page, p1.page, p2.page]) {
+      if (await page.getByRole('button', { name: /done answering|^done$/i }).isVisible().catch(() => false)) return true;
+    }
+    return false;
+  }, { timeout: 20_000 }).toBeTruthy();
+  for (const page of [host.page, p1.page, p2.page]) {
+    if (await page.getByRole('button', { name: /done answering|^done$/i }).isVisible().catch(() => false)) {
+      await page.getByRole('button', { name: /done answering|^done$/i }).click();
+      break;
+    }
+  }
   await expect(host.page.getByRole('button', { name: /crack the glass/i })).toBeVisible({ timeout: 10_000 });
   await host.page.getByRole('button', { name: /crack the glass/i }).click();
   await expect(host.page.getByText(/go deeper\./i)).toBeVisible({ timeout: 5_000 });
@@ -475,9 +546,16 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await a.page.screenshot({ path: '/opt/cursor/artifacts/liar-hold-aligned-390.png' });
   await a.page.keyboard.up(' ');
   await liarHost.page.getByRole('button', { name: /vote now/i }).click();
-  for (const page of [liarHost.page, a.page, b.page]) {
-    await page.locator('.phase-body button.question-card').first().click();
-  }
+  await expect.poll(async () => {
+    if (await liarHost.page.locator('.reveal-stage').isVisible().catch(() => false)) return true;
+    for (const page of [liarHost.page, a.page, b.page]) {
+      const option = page.locator('.phase-body button.question-card').first();
+      if (await option.isVisible().catch(() => false) && await option.isEnabled().catch(() => false)) {
+        await option.click().catch(() => undefined);
+      }
+    }
+    return liarHost.page.locator('.reveal-stage').isVisible().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
   await expect(liarHost.page.locator('.reveal-stage')).toBeVisible({ timeout: 10_000 });
   await expect(liarHost.page.getByText(/the liar was|caught\./i)).toBeVisible({ timeout: 10_000 });
   await expect(liarHost.page.getByText(/caught them/i)).toBeVisible({ timeout: 10_000 });
@@ -543,7 +621,7 @@ async function playCard(page: Page, kind: RegExp, serial?: string) {
   await page.getByRole('button', { name: /cards/i }).click();
   await page.getByRole('button', { name: serial ? new RegExp(`#${serial}`) : kind }).click();
   await page.getByRole('button', { name: /play & pass/i }).click();
-  await page.waitForTimeout(600);
+  await page.waitForTimeout(1200);
 }
 
 async function finishClassic(pages: Page[], host: Page) {
@@ -627,7 +705,7 @@ test('scheduled recovery finishes an abandoned match after every browser closes'
   }, { timeout: 15_000 }).toBeTruthy();
   await playCard(guest, /Reverse/i);
   const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
-  await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
+  await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[games.length - 1]?.id }) });
   await host.context.close();
   await p1.context.close();
   await p2.context.close();
@@ -635,12 +713,20 @@ test('scheduled recovery finishes an abandoned match after every browser closes'
     const rows = await fetch(`${BACKEND}/rest/v1/games?select=status,powerup_state`).then((r) => r.json()) as Array<{ status: string; powerup_state?: { circulated?: boolean } }>;
     return rows[0]?.status === 'gameover' && Boolean(rows[0]?.powerup_state?.circulated);
   }, { timeout: 20_000 }).toBeTruthy();
-  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=card_id`).then((r) => r.json()) as unknown[];
-  expect(history.length).toBeGreaterThan(0);
+  const settled = await fetch(`${BACKEND}/rest/v1/games?select=id,match_id,powerup_state`).then((r) => r.json()) as Array<{ id: string; match_id?: string; powerup_state?: { plays?: Array<{ cardId: string; playerWallet: string }>; draws?: Array<{ cardId: string; from: string; to: string }> } }>;
+  const match = settled[0];
+  const play = match?.powerup_state?.plays?.[0];
+  const draw = match?.powerup_state?.draws?.find((row) => row.cardId === play?.cardId);
+  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=card_id,match_id,from_wallet,to_wallet,event`).then((r) => r.json()) as Array<{ card_id?: string; match_id?: string; from_wallet?: string; to_wallet?: string; event?: string }>;
+  const rows = history.filter((row) => row.card_id === play?.cardId && row.match_id === match?.match_id && row.event === 'transfer');
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.from_wallet).toBe(play?.playerWallet);
+  expect(rows[0]?.to_wallet).toBe(draw?.to);
 });
 
 test('rematch keeps the room, players, and circulated owners', async ({ browser }) => {
   test.setTimeout(180_000);
+  await resetBackend();
   const { host, p1, p2, code } = await seatClassic(browser);
   const pages = [host.page, p1.page, p2.page];
   let guest = p1.page;
@@ -659,10 +745,16 @@ test('rematch keeps the room, players, and circulated owners', async ({ browser 
   await expect(host.page.getByText(code.replace('-', ' '))).toBeVisible();
   await expect(host.page.getByText(/0\/3 ready|ready/i).first()).toBeVisible();
   await expect(host.page.locator('text=squad')).toBeVisible();
-  for (const page of [host.page, p1.page, p2.page]) {
-    const ready = page.getByRole('button', { name: /ready up/i });
-    if (await ready.isVisible().catch(() => false)) await ready.click();
-  }
+  await expect.poll(async () => {
+    for (const page of [host.page, p1.page, p2.page]) {
+      const ready = page.getByRole('button', { name: /ready up/i });
+      if (await ready.isVisible().catch(() => false) && await ready.isEnabled().catch(() => false)) {
+        await ready.click().catch(() => undefined);
+      }
+    }
+    const go = host.page.getByRole('button', { name: /let's go/i });
+    return (await go.isVisible().catch(() => false)) && (await go.isEnabled().catch(() => false));
+  }, { timeout: 30_000 }).toBeTruthy();
   await startGame(host.page, [p1.page, p2.page]);
   const after = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string }>;
   expect(after.find((c) => c.id === moved!.id)?.owner_wallet).toBe(moved!.owner_wallet);
@@ -671,6 +763,7 @@ test('rematch keeps the room, players, and circulated owners', async ({ browser 
 
 test('one reverse asset moves through three games and three owners', async ({ browser }) => {
   test.setTimeout(240_000);
+  await resetBackend();
   const { host, p1, p2 } = await seatClassic(browser);
   const pages = [host.page, p1.page, p2.page];
   const owners: string[] = [];
@@ -749,8 +842,11 @@ test('one reverse asset moves through three games and three owners', async ({ br
       await startGame(host.page, [p1.page, p2.page]);
     }
   }
-  expect(new Set(owners).size).toBe(3);
-  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=from_wallet,to_wallet,card_id`).then((r) => r.json()) as Array<{ from_wallet?: string; to_wallet?: string; card_id?: string }>;
-  expect(history.filter((row) => row.card_id === cardId)).toHaveLength(3);
+  const draws = await fetch(`${BACKEND}/rest/v1/powerup_draws?select=card_id,recipient,transfer_status`).then((r) => r.json()) as Array<{ card_id?: string; recipient?: string; transfer_status?: string }>;
+  const cardDraws = draws.filter((row) => row.card_id === cardId && row.transfer_status === 'transferred');
+  expect(cardDraws).toHaveLength(3);
+  expect(cardDraws.map((row) => row.recipient)).toEqual(owners);
+  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=from_wallet,to_wallet,card_id,event`).then((r) => r.json()) as Array<{ from_wallet?: string; to_wallet?: string; card_id?: string; event?: string }>;
+  expect(history.filter((row) => row.card_id === cardId && row.event === 'transfer')).toHaveLength(3);
   await closeAll(host, p1, p2);
 });

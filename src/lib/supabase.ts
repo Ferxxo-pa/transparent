@@ -107,14 +107,7 @@ export interface PredictionRow {
   created_at: string;
 }
 
-// ── Mode mapping (app ↔ DB) ─────────────────────────────────
-// DB constraint only allows: classic, hot-take, custom, storyteller
-// App uses: classic, exposer, storyteller, free-for-all
-const modeToDb = (mode: string): string => {
-  if (mode === 'exposer') return 'hot-take';
-  if (mode === 'free-for-all') return 'custom';
-  return mode;
-};
+// Reads still accept the legacy aliases. New writes store the canonical mode names.
 const modeFromDb = (mode: string): string => {
   if (mode === 'hot-take') return 'exposer';
   if (mode === 'custom') return 'free-for-all';
@@ -141,7 +134,6 @@ export async function createGameInDB(data: {
   const insertOnce = async (includeSpice: boolean) => {
     const dbData: Record<string, unknown> = { ...data };
     if (!includeSpice) delete dbData.spice;
-    if (typeof dbData.question_mode === 'string') dbData.question_mode = modeToDb(dbData.question_mode);
     const { data: game, error } = await supabase.from('games').insert(dbData).select().single();
     if (error) throw error;
     if (game.question_mode) game.question_mode = modeFromDb(game.question_mode) as GameRow['question_mode'];

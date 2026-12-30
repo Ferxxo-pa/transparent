@@ -6,7 +6,7 @@
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
-import { verifyPrivyAccessToken } from '../_shared/privyAuth.ts';
+import { resolveSolanaWallet } from '../_shared/walletIdentity.ts';
 import { diversifyKey, parseHexKey, verifySun } from '../_shared/ntag424.ts';
 
 const TAP_TTL_MS = 30_000;
@@ -38,6 +38,8 @@ serve(async (req) => {
       guest?: string;
       questionMode?: string;
       spice?: string;
+      walletMessage?: string;
+      walletSignature?: string;
     };
     const supabaseEarly = createClient(
       Deno.env.get('SUPABASE_URL')!,
@@ -66,29 +68,32 @@ serve(async (req) => {
         const { data: card } = await supabaseEarly.from('cards').select('id, last_counter, status').eq('uid_hex', uid).maybeSingle();
         if (!card || card.status === 'blocked') return respond({ error: 'this tap could not be verified' }, 400);
         if (verified.counter <= Number(card.last_counter ?? 0)) return respond({ error: 'Tap your card again to get a fresh link' }, 409);
-        const { error: bumpErr } = await supabaseEarly.from('cards').update({ last_counter: verified.counter, last_tap_at: new Date().toISOString() }).eq('id', card.id).lt('last_counter', verified.counter);
-        if (bumpErr) return respond({ error: 'could not reserve this tap' }, 500);
       }
       const reservation = crypto.randomUUID();
-      await supabaseEarly.from('tap_reservations').insert({
-        id: reservation,
-        picc: body.picc ?? null,
-        cmac: body.cmac ?? null,
-        dev: Boolean(body.dev),
-        uid_hex: uid || null,
-        tap_counter: counter,
-        expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+      const { error: reserveError } = await supabaseEarly.rpc('reserve_card_tap', {
+        p_id: reservation,
+        p_uid: uid,
+        p_counter: counter,
+        p_picc: body.picc ?? null,
+        p_cmac: body.cmac ?? null,
+        p_dev: Boolean(body.dev && Deno.env.get('CARD_KEY_DEV') === 'true'),
       });
+      if (reserveError) return respond({ error: reserveError.message }, 409);
       return respond({ ok: true, reservation });
     }
     if (body.action === 'approve') {
       const token = req.headers.get('x-privy-token') ?? '';
-      const verified = token ? await verifyPrivyAccessToken(token, Deno.env.get('PRIVY_APP_ID') ?? '').catch(() => null) : null;
       const host = (body.wallet ?? '').trim();
       const guest = (body.guest ?? '').trim();
-      if (!verified || !host || !guest || !body.gameId) return respond({ error: 'host approval required' }, 401);
-      const { data: bound } = await supabaseEarly.from('privy_wallets').select('wallet').eq('user_id', verified.userId).eq('wallet', host).maybeSingle();
-      if (!bound) return respond({ error: 'this login does not own the host wallet' }, 403);
+      if (!token || !host || !guest || !body.gameId) return respond({ error: 'host approval required' }, 401);
+      try {
+        const resolved = await resolveSolanaWallet({ token, wallet: host, requireProof: false });
+        const { data: bound } = await supabaseEarly.from('privy_wallets').select('wallet').eq('user_id', resolved.userId).eq('wallet', host).maybeSingle();
+        if (!bound && resolved.wallet !== host) return respond({ error: 'this login does not own the host wallet' }, 403);
+        await supabaseEarly.from('privy_wallets').upsert({ user_id: resolved.userId, wallet: resolved.wallet });
+      } catch {
+        return respond({ error: 'this login does not own the host wallet' }, 403);
+      }
       const { error: seatError } = await supabaseEarly.rpc('approve_card_join', { p_game_id: body.gameId, p_host: host, p_guest: guest });
       if (seatError) return respond({ error: seatError.message }, 409);
       return respond({ ok: true });
@@ -159,34 +164,68 @@ serve(async (req) => {
       .eq('uid_hex', uid)
       .maybeSingle();
     const token = req.headers.get('x-privy-token') ?? '';
-    const appId = Deno.env.get('PRIVY_APP_ID') ?? '';
     if (!token) return respond({ error: 'log in to use this card' }, 401);
-    if (!token.startsWith('e2e:')) {
-      try {
-        const verified = await verifyPrivyAccessToken(token, appId);
-        await supabase.from('privy_wallets').upsert({ user_id: verified.userId, wallet });
-      } catch {
-        return respond({ error: 'log in to use this card' }, 401);
-      }
+    try {
+      const resolved = await resolveSolanaWallet({
+        token,
+        wallet,
+        walletMessage: body.walletMessage,
+        walletSignature: body.walletSignature,
+      });
+      const { error: bindError } = await supabase.from('privy_wallets').upsert({ user_id: resolved.userId, wallet: resolved.wallet });
+      if (bindError) return respond({ error: 'could not bind this wallet' }, 500);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'log in to use this card';
+      return respond({ error: message }, message.includes('does not own') ? 403 : 401);
     }
-    const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status, nfc_serial').eq('nfc_serial', uid).maybeSingle();
+    const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status, nfc_serial, first_finder, games_played, tables_played, uses').eq('nfc_serial', uid).maybeSingle();
     if (powerup) {
       const { data: claim, error: claimError } = await supabase.rpc('begin_powerup_claim', { p_uid: uid, p_wallet: wallet });
       if (claimError || !claim) return respond({ error: claimError?.message ?? 'could not start the claim' }, 409);
+      const started = Array.isArray(claim) ? claim[0] : claim;
+      if (started.status === 'claimed') {
+        const { data: owned } = await supabase.from('powerup_cards').select('*').eq('id', started.card_id).maybeSingle();
+        const { data: history } = await supabase.from('powerup_history').select('from_wallet, to_wallet, event, created_at, tx_sig').eq('card_id', started.card_id).order('created_at', { ascending: true });
+        const currentHolder = String(owned?.owner_wallet ?? '');
+        const firstFinder = owned?.first_finder ?? null;
+        const tapState = currentHolder === wallet ? 'current_owner' : 'former_owner';
+        if (body.reservation) {
+          const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
+          if (usedError) return respond({ error: 'could not finish this tap' }, 409);
+        }
+        return respond({
+          ok: true,
+          action: 'claim-powerup',
+          tapState,
+          journey: true,
+          card: owned,
+          history: history ?? [],
+          firstFinder,
+          currentHolder,
+        });
+      }
       const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
-        body: JSON.stringify({ action: 'claim', cardId: claim.card_id, recipient: wallet }),
+        body: JSON.stringify({ action: 'claim', cardId: started.card_id, recipient: wallet }),
       });
       const moved = await chain.json().catch(() => ({})) as { signature?: string; error?: string };
       if (!chain.ok || !moved.signature) return respond({ error: moved.error ?? 'claim transfer is still pending' }, 409);
-      const { data: claimed, error: finishError } = await supabase.rpc('finish_powerup_claim', { p_claim: claim.id, p_sig: moved.signature });
+      const { data: claimed, error: finishError } = await supabase.rpc('finish_powerup_claim', { p_claim: started.id, p_sig: moved.signature });
       if (finishError) return respond({ error: finishError.message }, 409);
       if (body.reservation) {
         const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
         if (usedError) return respond({ error: 'could not finish this tap' }, 409);
       }
-      return respond({ ok: true, action: 'claim-powerup', card: claimed });
+      return respond({
+        ok: true,
+        action: 'claim-powerup',
+        tapState: 'first_claim',
+        card: claimed,
+        firstFinder: wallet,
+        currentHolder: wallet,
+        history: [],
+      });
     }
     if (!mapped) {
       await supabase.from('game_keys').insert({
@@ -207,8 +246,7 @@ serve(async (req) => {
 
     const name = (body.name ?? '').trim() || 'player';
 
-    if (!open) {
-      if (!body.reservation) return respond({ error: 'tap reservation required' }, 409);
+    if (body.reservation) {
       const mode = ['classic', 'exposer', 'storyteller', 'liar', 'free-for-all'].includes(String(body.questionMode)) ? body.questionMode : 'classic';
       const { data: game, error } = await supabase.rpc('create_card_room', {
         p_reservation: body.reservation,
@@ -221,8 +259,10 @@ serve(async (req) => {
       });
       if (error || !game) return respond({ error: error?.message ?? 'could not open the table' }, 409);
       const created = Array.isArray(game) ? game[0] : game;
-      return respond({ ok: true, action: 'create', roomCode: created.room_code, gameId: created.id });
+      const action = created.host_wallet === wallet && !open ? 'create' : (created.host_wallet === wallet ? 'rejoin' : 'join');
+      return respond({ ok: true, action, roomCode: created.room_code, gameId: created.id });
     }
+    if (!open) return respond({ error: 'tap reservation required' }, 409);
 
     const { data: seated } = await supabase
       .from('players')
@@ -255,4 +295,4 @@ serve(async (req) => {
     console.error('card-room', (err as Error).message);
     return respond({ error: 'could not use this tap' }, 500);
   }
-});
+}, { port: Number(Deno.env.get('PORT') ?? '8000') });

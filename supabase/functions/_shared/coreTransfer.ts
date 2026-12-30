@@ -12,7 +12,7 @@ export function decodeCoreTransfer(input: Uint8Array | { accounts?: unknown[]; i
 } {
   const umi = createUmi('https://api.devnet.solana.com');
   const tx = input instanceof Uint8Array ? umi.transactions.deserialize(input) : null;
-  const keys = ((tx?.message.accounts ?? (input as { accounts?: unknown[] }).accounts) ?? []).map(String);
+  const keys = ((tx?.message.accounts ?? (input as { accounts?: unknown[] }).accounts) ?? []).map((account) => String(account));
   const instructions = tx?.message.instructions ?? (input as { instructions?: Array<{ programIndex?: number; accountIndexes?: number[]; data?: Uint8Array | number[] }> }).instructions ?? [];
   const serializer = getTransferV1InstructionDataSerializer();
   for (const ix of instructions) {
@@ -24,10 +24,11 @@ export function decodeCoreTransfer(input: Uint8Array | { accounts?: unknown[]; i
     const indexes: number[] = ix.accountIndexes ?? [];
     const accounts = indexes.map((index) => keys[index]);
     if (accounts.length < 5) throw new Error('Core TransferV1 is missing account roles');
+    const authority = !accounts[3] || accounts[3] === CORE_PROGRAM ? accounts[2]! : accounts[3]!;
     return {
       asset: accounts[0]!,
       payer: accounts[2]!,
-      authority: accounts[3]!,
+      authority,
       newOwner: accounts[4]!,
       feePayer: keys[0]!,
     };

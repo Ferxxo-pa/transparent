@@ -3,7 +3,12 @@ import { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } from './config';
 export interface CardRoomResult {
   ok: boolean;
   action?: 'create' | 'join' | 'rejoin' | 'claim-powerup';
-  card?: { id: string; serial: string; kind: string; owner_wallet: string };
+  card?: { id: string; serial: string; kind: string; owner_wallet: string; first_finder?: string | null; games_played?: number; tables_played?: number; uses?: number };
+  journey?: boolean;
+  tapState?: 'first_claim' | 'current_owner' | 'former_owner';
+  firstFinder?: string | null;
+  currentHolder?: string | null;
+  history?: Array<{ from_wallet?: string | null; to_wallet?: string | null; event?: string }>;
   roomCode?: string;
   gameId?: string;
   error?: string;
@@ -41,6 +46,8 @@ export async function openCardRoom(args: {
   reservation?: string;
   questionMode?: string;
   spice?: string;
+  walletMessage?: string;
+  walletSignature?: string;
 }): Promise<CardRoomResult> {
   if (!SUPABASE_FUNCTIONS_URL) throw new Error('Card room is not configured on this build');
   const headers: Record<string, string> = {

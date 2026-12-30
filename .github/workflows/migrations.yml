@@ -20,6 +20,13 @@ jobs:
           --health-retries 10
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: npm ci
       - name: Apply migrations on a fresh database
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
@@ -37,3 +44,82 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: bash scripts/settle-concurrency.sh
+      - name: Round 7 intent, claim, room, and pass regressions
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round7-regression.sql
+      - name: Round 8 acceptance, deposit, vote, and question regressions
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round8-regression.sql
+      - name: Round 10 deposit retry, signature reuse, and retap
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round10-regression.sql
+      - name: Round 10 browser mode names across two rounds
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round10-modes.sql
+      - name: Round 9 grants, finder, liar, and finalize regressions
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round9-regression.sql
+      - name: Real settlement handler lifecycle
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+          PGPASSWORD: postgres
+        run: node scripts/round9-lifecycle.mjs
+      - name: Round 11 real handler lifecycle
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+          PGPASSWORD: postgres
+        run: node scripts/round11-lifecycle.mjs
+      - name: Round 12 abandoned deposit, refund, and recovery
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+          PGPASSWORD: postgres
+        run: node scripts/round12-lifecycle.mjs
+      - name: Round 12 missing hand, roster, and return attempt
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round12-regression.sql
+      - name: Round 11 signature, return, and draw uniqueness
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round11-regression.sql
+  edge-and-unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+      - name: Typecheck Edge Functions
+        run: |
+          deno check --node-modules-dir=none supabase/functions/powerup-escrow/index.ts
+          deno check --node-modules-dir=none supabase/functions/powerup-settle/index.ts
+          deno check --node-modules-dir=none supabase/functions/powerup-chain/index.ts
+          deno check --node-modules-dir=none supabase/functions/card-room/index.ts
+          deno check --node-modules-dir=none supabase/functions/claim-card/index.ts
+          deno check --node-modules-dir=none supabase/functions/credits-balance/index.ts
+          deno check --node-modules-dir=none supabase/functions/advance-phase/index.ts
+          deno check --node-modules-dir=none supabase/functions/settle-game/index.ts
+          deno check --node-modules-dir=none supabase/functions/generate-questions/index.ts
+          deno check --node-modules-dir=none supabase/functions/runtime-config/index.ts
+      - name: Install Supabase CLI 3.8.0
+        run: npm install --prefix "$RUNNER_TEMP/supabase-cli" supabase@3.8.0
+      - name: Staging deploy simulated CLI checks
+        run: |
+          export PATH="$RUNNER_TEMP/supabase-cli/node_modules/.bin:$PATH"
+          supabase --version
+          bash scripts/staging-deploy.test.sh
+      - name: Install Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Multiplayer Playwright
+        run: npm run test:e2e
