@@ -35,6 +35,7 @@ export default defineConfig({
         VITE_USE_EDGE_GAME_AUTH: 'false',
         VITE_SOL_STAKES_ENABLED: 'false',
         VITE_SOLANA_NETWORK: 'devnet',
+        VITE_CARD_KEY_DEV: 'true',
       },
     },
   ],

@@ -34,6 +34,11 @@ const db = {
   liar_secrets: [] as Row[],
   liar_votes: [] as Row[],
   player_sessions: [] as Row[],
+  powerup_cards: [] as Row[],
+  powerup_plays: [] as Row[],
+  powerup_receipts: [] as Row[],
+  powerup_history: [] as Row[],
+  powerup_draws: [] as Row[],
   card_claim_rate: new Map<string, number>(),
 };
 
@@ -416,6 +421,82 @@ async function handleClaim(req: http.IncomingMessage, res: http.ServerResponse) 
   return json(res, 400, { error: 'this card link is not valid' });
 }
 
+async function handleCardRoom(req: http.IncomingMessage, res: http.ServerResponse) {
+  const body = await readBody(req) as Row;
+  const wallet = String(body.wallet ?? '');
+  if (!wallet) return json(res, 400, { error: 'wallet required' });
+  const savedAt = Number(body.savedAt ?? 0);
+  if (!savedAt || Date.now() - savedAt > 30_000) {
+    return json(res, 409, { error: 'Tap your card again to get a fresh link' });
+  }
+  seedCard();
+  const card = db.cards[0]!;
+  if (body.dev) {
+    card.last_counter = Number(card.last_counter ?? 0) + 1;
+  } else {
+    const uid = hexToBytes('04DE5F1EACC040')!;
+    const verified = verifySun({
+      piccHex: String(body.picc ?? ''),
+      cmacHex: String(body.cmac ?? ''),
+      metaKey: META_KEY,
+      fileReadKeyForUid: () => diversifyKey(MASTER_1, uid, 1),
+    });
+    if (!verified.ok) return json(res, 400, { error: 'this tap could not be verified' });
+    if (verified.counter <= Number(card.last_counter ?? 0)) {
+      return json(res, 409, { error: 'Tap your card again to get a fresh link' });
+    }
+    card.last_counter = verified.counter;
+  }
+  const uidHex = String(card.uid_hex);
+  const open = [...db.games].reverse().find((g) => g.card_uid === uidHex && ['waiting', 'playing', 'voting'].includes(String(g.status)));
+  const name = String(body.name ?? 'player');
+  if (!open) {
+    const code = `${Math.floor(100 + Math.random() * 900)}-${Math.floor(100 + Math.random() * 900)}`;
+    const game = {
+      id: randomUUID(),
+      room_code: code,
+      room_name: 'table',
+      host_wallet: wallet,
+      buy_in_lamports: 0,
+      question_mode: 'classic',
+      status: 'waiting',
+      host_plays: true,
+      card_uid: uidHex,
+      spice: 'mild',
+      current_round: 0,
+      join_requests: [],
+      created_at: new Date().toISOString(),
+    };
+    db.games.push(game);
+    db.players.push({
+      id: randomUUID(),
+      game_id: game.id,
+      wallet_address: wallet,
+      display_name: name,
+      has_paid: true,
+      is_ready: false,
+      joined_round: 0,
+    });
+    return json(res, 200, { ok: true, action: 'create', roomCode: code, gameId: game.id });
+  }
+  const seated = db.players.find((p) => p.game_id === open.id && p.wallet_address === wallet);
+  if (!seated && open.status !== 'waiting') {
+    return json(res, 409, { error: 'this table already started. ask the host to approve a join.' });
+  }
+  if (!seated) {
+    db.players.push({
+      id: randomUUID(),
+      game_id: open.id,
+      wallet_address: wallet,
+      display_name: name,
+      has_paid: true,
+      is_ready: false,
+      joined_round: 0,
+    });
+  }
+  return json(res, 200, { ok: true, action: seated ? 'rejoin' : 'join', roomCode: open.room_code, gameId: open.id });
+}
+
 const server = http.createServer(async (req, res) => {
   cors(res);
   if (req.method === 'OPTIONS') {
@@ -460,6 +541,20 @@ const server = http.createServer(async (req, res) => {
 
   if (url.pathname.startsWith('/functions/v1/claim-card') && req.method === 'POST') {
     return handleClaim(req, res);
+  }
+  if (url.pathname.startsWith('/functions/v1/card-room') && req.method === 'POST') {
+    return handleCardRoom(req, res);
+  }
+  if (url.pathname.startsWith('/functions/v1/powerup-chain') && req.method === 'POST') {
+    return json(res, 200, { ok: true, stubbed: true, network: 'devnet', reason: 'e2e keeps cards in the database' });
+  }
+  if (url.pathname.startsWith('/functions/v1/powerup-escrow') && req.method === 'POST') {
+    const body = await readBody(req) as Row;
+    const id = String(body.receiptId ?? '');
+    const prior = db.powerup_receipts.find((r) => r.id === id);
+    if (prior) return json(res, 200, { ok: true, receipt: id, replay: true });
+    db.powerup_receipts.push({ id, game_id: body.gameId, card_id: body.cardId });
+    return json(res, 200, { ok: true, receipt: id, stubbed: true, network: 'devnet' });
   }
   if (url.pathname.startsWith('/functions/v1/credits-balance') && req.method === 'POST') {
     const token = String(req.headers['x-privy-token'] ?? '');

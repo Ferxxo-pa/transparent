@@ -8,14 +8,17 @@ import { QuestionVotePhase } from '../components/QuestionVotePhase';
 import { HostQuestionPicker } from '../components/HostQuestionPicker';
 import { PlayerQuestionVote } from '../components/PlayerQuestionVote';
 import { RaisePot } from '../components/RaisePot';
+import { PowerupHand } from '../components/PowerupHand';
+import { CoinBalance } from '../components/CoinMark';
 import { QUESTIONS } from '../types/game';
 import { questionIndices } from '../lib/spice';
 import { StorytellerPhase } from '../components/StorytellerPhase';
 import { LiarRound } from '../components/LiarRound';
 import { Blobs, BackButton, Avatar, SolMark, WalletChip } from '../components';
-import { isDevMode, isStakedRoom, FREE_SKIP_COPY } from '../lib/ui';
+import { isDevMode, isStakedRoom } from '../lib/ui';
 import { remainingSeconds } from '../lib/sharedRound';
 import { canLockVotes, canSubmitExposerQuestion, creditsOf, eligibleVoterCount, eligibleWriterCount, isFinaleRound, resolvedRoundCount, showModeCue } from '../lib/gameDesign';
+import { eligibleQuestionVoters, questionVoteLabel } from '../lib/week1';
 import { ActionDock, PillChip, ScoresDrawer, SecondaryButton } from '../components/GameChrome';
 import { MuteButton, PromptStage, SpotlightCard, TensionBar, VoterDots } from '../components/StageBits';
 import { interruptionActive, interruptionDeadline } from '../lib/sharedRound';
@@ -32,7 +35,6 @@ export const GamePlayPage: React.FC = () => {
   const isHotSeat = myWallet === gameState?.currentPlayerInHotSeat;
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [autoAdvanced, setAutoAdvanced] = useState<number | null>(null);
-  const [showRaise, setShowRaise] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
   const [showScores, setShowScores] = useState(false);
   const [writeDock, setWriteDock] = useState<React.ReactNode>(null);
@@ -247,7 +249,7 @@ export const GamePlayPage: React.FC = () => {
       )}
       <div className="top-bar-meta">
         <PillChip tone="gold">{round} / {total}</PillChip>
-        <PillChip>{credits} cr</PillChip>
+        <CoinBalance value={credits} />
         {phase !== 'storyteller-reveal' && phase !== 'liar-reveal' && <button
           type="button"
           aria-label="Scores"
@@ -349,7 +351,7 @@ export const GamePlayPage: React.FC = () => {
       </div>
       <button
         className="glass-flat mono"
-        onClick={() => setShowRaise(true)}
+        onClick={() => undefined}
         style={{
           padding: '10px 16px', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6,
           color: 'var(--tangerine)', fontWeight: 700, fontSize: 11, border: '1px solid rgba(255,138,42,0.4)',
@@ -385,7 +387,7 @@ export const GamePlayPage: React.FC = () => {
         </motion.button>
       </div>
       {staked && (
-        <button onClick={() => setShowRaise(true)} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.55)', fontSize: 13, textDecoration: 'underline', cursor: 'pointer', fontFamily: 'inherit' }}>
+        <button onClick={() => undefined} style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.55)', fontSize: 13, textDecoration: 'underline', cursor: 'pointer', fontFamily: 'inherit' }}>
           raise the pot
         </button>
       )}
@@ -426,7 +428,7 @@ export const GamePlayPage: React.FC = () => {
         onVote={castLiarVote}
         onAdvance={liarAdvance}
         onCrack={playDigDeeper}
-        topBar={<TopBar />}
+        topBar={TopBar()}
         scoreSheet={phase !== 'liar-reveal' ? <ScoreSheet /> : null}
       />
     );
@@ -439,7 +441,7 @@ export const GamePlayPage: React.FC = () => {
       <div className={`page page--game phase-shell fade-in${interruptionActive(gameState.digDeeper?.crackedAt) ? ' is-deeper' : ''}`}>
         <Blobs palette="story" />
         <div style={{ position: 'relative', zIndex: 1 }}>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body" style={{ position: 'relative', zIndex: 1 }}>
@@ -482,7 +484,7 @@ export const GamePlayPage: React.FC = () => {
             </div>
           )}
           {phase === 'storyteller-telling' && gameState.players.some((p) => p.id === myWallet) && !(gameState.digDeeper?.used ?? []).length && (
-            <button type="button" className="btn btn-ghost" onClick={() => playDigDeeper()}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 cr' : 'crack the glass · free'}</button>
+            <button type="button" className="btn btn-ghost" onClick={() => playDigDeeper()}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 tokens' : 'crack the glass · free'}</button>
           )}
           {phase === 'storyteller-telling' && (isHotSeat || isHost) && (
             <button type="button" className="btn btn-degen" onClick={() => storytellerAdvance()}>done</button>
@@ -525,11 +527,11 @@ export const GamePlayPage: React.FC = () => {
       <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
         <div>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body">
-          <SubjectCard />
+          {SubjectCard()}
           {isHost ? (
             <HostQuestionPicker
               questions={questionPool}
@@ -571,11 +573,11 @@ export const GamePlayPage: React.FC = () => {
       <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
         <div>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body">
-          <SubjectCard />
+          {SubjectCard()}
           <PlayerQuestionVote
             questions={options}
             questionIndices={[]}
@@ -595,7 +597,7 @@ export const GamePlayPage: React.FC = () => {
       <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
         <div>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body">
@@ -633,7 +635,7 @@ export const GamePlayPage: React.FC = () => {
       <div className="page page--game phase-shell fade-in">
         <Blobs palette="vote" />
         <div>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body">
@@ -648,7 +650,10 @@ export const GamePlayPage: React.FC = () => {
           <VoterDots
             players={gameState.players}
             votedIds={Object.keys(gameState.questionVotes ?? {})}
-            label={`${Object.keys(gameState.questionVotes ?? {}).length}/${Math.max(gameState.players.length - 1, 1)} voted`}
+            label={questionVoteLabel(
+              Object.keys(gameState.questionVotes ?? {}).filter((id) => eligibleQuestionVoters(gameState.players, gameState.currentPlayerInHotSeat, gameState.currentRound ?? 0, gameState.hostWallet, gameState.hostPlays).some((p) => p.id === id)).length,
+              eligibleQuestionVoters(gameState.players, gameState.currentPlayerInHotSeat, gameState.currentRound ?? 0, gameState.hostWallet, gameState.hostPlays).length,
+            )}
           />
         {gameState.questionVotes?.[myWallet] && gameState.gamePhase === 'voting-question' && remainingSeconds(gameState.phaseDeadlineAt, 0) > 0 && (
             <button
@@ -667,7 +672,7 @@ export const GamePlayPage: React.FC = () => {
                 });
               }}
             >
-              boost · +1 vote · 10 cr
+              boost · +1 vote · 10 tokens
             </button>
         )}
           </div>
@@ -682,13 +687,13 @@ export const GamePlayPage: React.FC = () => {
       <div className="page page--game phase-shell fade-in">
         <Blobs palette={blobPalette} />
         <div>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body">
           <div className="center-group">
-            <SubjectCard />
-            <QuestionCard question={gameState.currentQuestion || 'no question selected'} />
+            {SubjectCard()}
+            {QuestionCard({ question: gameState.currentQuestion || 'no question selected' })}
             {!isHotSeat && (
               <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11, textTransform: 'lowercase' }}>
                 listening
@@ -713,18 +718,20 @@ export const GamePlayPage: React.FC = () => {
       <div className="page page--game phase-shell fade-in">
         <Blobs palette={blobPalette} />
         <div>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body">
           <div className="center-group">
-            <SubjectCard />
-            <QuestionCard question={gameState.currentQuestion} />
+            {SubjectCard()}
+            {QuestionCard({ question: gameState.currentQuestion })}
             {!isHotSeat && (
               <p className="mono" style={{ textAlign: 'center', color: 'var(--ink-faint)', fontSize: 11 }}>
                 listening
               </p>
             )}
+            <RaisePot />
+            <PowerupHand />
           </div>
         </div>
         {(isHotSeat || isHost) && (
@@ -733,7 +740,7 @@ export const GamePlayPage: React.FC = () => {
               <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done</button>
               {isHotSeat && isClassicMode && (
                 <SecondaryButton onClick={skipQuestion}>
-                  skip · {staked ? (subMode === 'all-or-nothing' ? 'lose buy-in' : 'lose 15%') : FREE_SKIP_COPY}
+                  skip · {staked ? (subMode === 'all-or-nothing' ? 'lose buy-in' : 'lose 15%') : 'tokens'}
                 </SecondaryButton>
               )}
             </ActionDock>
@@ -750,13 +757,13 @@ export const GamePlayPage: React.FC = () => {
       <div className={`page page--game phase-shell fade-in${interruptionActive(gameState.digDeeper?.crackedAt) ? ' is-deeper' : ''}`}>
         <Blobs palette="vote" />
         <div>
-          <TopBar />
+          {TopBar()}
           <ModeCue />
         </div>
         <div className="phase-body">
           <div className="center-group">
-            <SubjectCard />
-            <QuestionCard question={gameState.currentQuestion || gameState.storytellerPrompt || ''} crack />
+            {SubjectCard()}
+            {QuestionCard({ question: gameState.currentQuestion || gameState.storytellerPrompt || '', crack: true })}
           </div>
         </div>
         <div className="phase-dock">
@@ -769,7 +776,7 @@ export const GamePlayPage: React.FC = () => {
             </div>
             {gameState.players.some(p => p.id === myWallet) && !(gameState.digDeeper?.used ?? []).length && (
               <SecondaryButton onClick={() => playDigDeeper()}>
-                {(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 cr' : 'crack the glass · free'}
+                {(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 tokens' : 'crack the glass · free'}
               </SecondaryButton>
             )}
             {(isHost || isHotSeat) && (
@@ -789,22 +796,22 @@ export const GamePlayPage: React.FC = () => {
     <div className="page page--game phase-shell fade-in">
       <Blobs palette={blobPalette} />
       <div>
-        <TopBar />
+        {TopBar()}
         <ModeCue />
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%', flex: 1 }}>
 
-        <SubjectCard />
+        {SubjectCard()}
 
         {/* Question */}
-        <QuestionCard question={gameState.currentQuestion} />
+        {QuestionCard({ question: gameState.currentQuestion })}
 
         {/* Pot + Raise row */}
-        {staked && !isHost && !isHotSeat && <PotRow />}
+        {staked && !isHost && !isHotSeat && PotRow()}
 
         {gameState.winningQuestionAuthor && isExposer && gameState.currentQuestion && (
           <p className="mono" style={{ textAlign: 'center', color: 'var(--pink)', fontSize: 12 }}>
-            question by {(gameState.players.find(p => p.id === gameState.winningQuestionAuthor)?.name || 'a player').toLowerCase()} · +1 / +10 credits
+            question by {(gameState.players.find(p => p.id === gameState.winningQuestionAuthor)?.name || 'a player').toLowerCase()} · +1 / +10 tokens
           </p>
         )}
 
@@ -827,7 +834,7 @@ export const GamePlayPage: React.FC = () => {
               </div>
             </div>
 
-            {isHotSeat && hostPlays && <HotSeatWaiting />}
+            {isHotSeat && hostPlays && HotSeatWaiting()}
 
             {isDev && isTestMode && (
               <button
@@ -841,7 +848,7 @@ export const GamePlayPage: React.FC = () => {
           </div>
           ) : isHotSeat ? (
           /* === HOT SEAT PLAYER VIEW === */
-          <HotSeatWaiting />
+          HotSeatWaiting()
         ) : null}
 
         <ScoreSheet />
@@ -852,7 +859,7 @@ export const GamePlayPage: React.FC = () => {
           votedIds={Object.keys(gameState.votes ?? {})}
           label={`${votesIn}/${voterCount} voted`}
         />
-        {!isHotSeat && <VoteButtons />}
+        {!isHotSeat && VoteButtons()}
         {isHost && (
           <button className="btn-degen" onClick={() => lockVotes()} disabled={!canLockVotes(votesIn, remainingSeconds(gameState.phaseDeadlineAt, 1) <= 0) && !isDev} style={{ width: '100%', height: 56 }}>
             {allVotesIn ? 'next' : 'lock'}
@@ -899,8 +906,6 @@ export const GamePlayPage: React.FC = () => {
         )}
       </AnimatePresence>
 
-      {/* Raise the Pot — visible during answering/voting phases */}
-      {staked && gameState.gamePhase === 'answering' && showRaise && <RaisePot />}
     </div>
   );
 };

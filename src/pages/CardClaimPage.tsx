@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { usePrivy } from '@privy-io/react-auth';
 import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
+import { openCardRoom } from '../lib/cardRoom';
+import { useGame } from '../contexts/GameContext';
+import { usePrivyWallet } from '../contexts/PrivyContext';
 import { parseCardToken } from '../../supabase/functions/_shared/cards';
 import { isE2EAuth, readE2ESession } from '../lib/e2eAuth';
 import { ConfettiBurst } from '../components/StageBits';
@@ -85,8 +88,11 @@ const CardClaimInner: React.FC<{
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
+  const { joinGame } = useGame();
+  const { publicKey, displayName } = usePrivyWallet();
 
   const queryPicc = searchParams.get('picc') ?? '';
+  const queryDev = searchParams.get('dev') === '1';
   const queryCmac = searchParams.get('cmac') ?? '';
   const queryRoom = (searchParams.get('room') ?? '').replace(/[^0-9]/g, '');
   const ntagTap = Boolean(queryPicc || queryCmac || (!cardToken && readStoredTap()));
@@ -111,7 +117,39 @@ const CardClaimInner: React.FC<{
 
   const parsed = cardToken ? parseCardToken(decodeURIComponent(cardToken)) : null;
   const devPreview = import.meta.env.DEV && cardToken === 'demo-player';
-  const canClaim = Boolean(parsed || devPreview || tap);
+  const canClaim = Boolean(parsed || devPreview || tap || queryDev);
+
+  const play = async () => {
+    const wallet = publicKey?.toBase58();
+    if (!wallet) {
+      login();
+      return;
+    }
+    setWorking(true);
+    setError(null);
+    try {
+      const stored = readStoredTap();
+      const token = await getAccessToken();
+      const opened = await openCardRoom({
+        picc: tap?.picc ?? stored?.picc,
+        cmac: tap?.cmac ?? stored?.cmac,
+        savedAt: stored?.savedAt ?? Date.now(),
+        wallet,
+        name: displayName,
+        dev: queryDev || (!tap && !stored),
+        accessToken: token,
+      });
+      if (!opened.roomCode) throw new Error('could not open the table');
+      sessionStorage.removeItem(TAP_KEY);
+      const joined = await joinGame(opened.roomCode, displayName);
+      if (!joined) throw new Error('could not sit down');
+      navigate('/waiting');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'could not open the table');
+    } finally {
+      setWorking(false);
+    }
+  };
 
   const claim = async () => {
     if (devPreview) {
@@ -157,7 +195,13 @@ const CardClaimInner: React.FC<{
           nfc card
         </p>
         <h1 className="display" style={{ fontSize: 34, margin: '8px 0 12px' }}>
-          {result ? (genuineLaterTap ? 'genuine card' : role === 'host' ? 'host card' : 'player card') : 'claim card'}
+          {result
+            ? (result.result === 'other_owner_tap'
+              ? 'Currently with another player'
+              : result.result === 'owner_tap'
+                ? 'In your hand'
+                : role === 'host' ? 'host card' : 'player card')
+            : (tap || queryDev ? "You're the first finder" : 'claim card')}
         </h1>
 
         {!canClaim && (
@@ -169,15 +213,26 @@ const CardClaimInner: React.FC<{
         {canClaim && !result && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
-              100 credits · one-time claim
+              this card opens the table
             </p>
             {error && (
               <p role="alert" style={{ color: 'var(--coral)', marginTop: 14 }}>{error}</p>
             )}
+            {(tap || queryDev) && (
+              <button
+                type="button"
+                className="btn btn-degen"
+                style={{ width: '100%', marginTop: 22 }}
+                disabled={working || !ready}
+                onClick={() => (authenticated ? play() : login())}
+              >
+                {working ? 'opening…' : authenticated ? 'play' : 'log in'}
+              </button>
+            )}
             <button
               type="button"
-              className="btn btn-degen"
-              style={{ width: '100%', marginTop: 22 }}
+              className={tap || queryDev ? 'btn btn-ghost' : 'btn btn-degen'}
+              style={{ width: '100%', marginTop: 10 }}
               disabled={working || (!ready && !devPreview)}
               onClick={() => (authenticated || devPreview ? claim() : login())}
             >
@@ -204,10 +259,12 @@ const CardClaimInner: React.FC<{
         {result?.ok && genuineLaterTap && (
           <>
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
-              This card is already claimed.
+              {result?.result === 'other_owner_tap'
+                ? 'This card has moved on. Game-key cards stay with the finder.'
+                : 'In your hand'}
             </p>
-            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate(activeRoom.length >= 6 ? `/join/${activeRoom}` : role === 'host' ? '/create' : '/join')}>
-              {activeRoom.length >= 6 ? 'join room' : role === 'host' ? 'start room' : 'join room'}
+            <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => (result?.result === 'owner_tap' ? play() : navigate('/'))}>
+              {result?.result === 'owner_tap' ? 'play' : 'follow its journey'}
             </button>
           </>
         )}
@@ -233,8 +290,8 @@ const CardClaimInner: React.FC<{
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
               {result.alreadyClaimed
                 ? `Card ${serial} was already on this account.`
-                : `Card ${serial} added ${result.granted ?? 0} credits.`}
-              {' '}Balance: {result.balance ?? 0}. These credits cannot be sent or cashed out.
+                : `Card ${serial} is on this account.`}
+              {' '}Each game starts at 100 tokens.
             </p>
             <button type="button" className="btn btn-degen" style={{ width: '100%', marginTop: 22 }} onClick={() => navigate('/join')}>
               join room

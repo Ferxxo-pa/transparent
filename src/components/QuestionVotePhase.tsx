@@ -20,6 +20,7 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
   const [revealed, setRevealed] = useState(false);
 
   const myWallet = publicKey?.toBase58() ?? '';
+  const hotSeat = gameState?.currentPlayerInHotSeat === myWallet;
   const confirmedId = gameState?.questionVotes?.[myWallet] ?? null;
   const confirmed = Boolean(confirmedId);
   const sending = pendingId !== null && !confirmed;
@@ -40,7 +41,7 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
   }, [timeLeft, revealed, onTimerEnd]);
 
   const vote = useCallback(async (id: string) => {
-    if (confirmed || sending || revealed || timeLeft <= 0) return;
+    if (hotSeat || confirmed || sending || revealed || timeLeft <= 0) return;
     setPendingId(id);
     setVoteError(null);
     const ok = await voteForQuestion(id);
@@ -48,7 +49,7 @@ export const QuestionVotePhase: React.FC<Props> = ({ hotSeatPlayerName, onTimerE
       setPendingId(null);
       setVoteError('vote failed. tap again to retry.');
     }
-  }, [confirmed, sending, revealed, timeLeft, voteForQuestion]);
+  }, [hotSeat, confirmed, sending, revealed, timeLeft, voteForQuestion]);
 
   const questions = gameState?.submittedQuestions ?? [];
 

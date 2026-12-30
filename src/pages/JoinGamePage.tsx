@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { motion } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
+import { getGameByRoomCode, getPlayersForGame } from '../lib/supabase';
 import { WalletSetupGate } from '../components/WalletSetupGate';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { Blobs, BackButton } from '../components';
@@ -9,8 +10,9 @@ import { Blobs, BackButton } from '../components';
 export const JoinGamePage: React.FC = () => {
   const navigate = useNavigate();
   const { code: codeParam } = useParams<{ code?: string }>();
-  const { joinGame, createTestGame, loading, error, gameState } = useGame();
-  const { displayName, connected, login } = usePrivyWallet();
+  const { joinGame, requestCardJoin, createTestGame, loading, error, gameState } = useGame();
+  const [pending, setPending] = useState(false);
+  const { displayName, connected, login, publicKey } = usePrivyWallet();
 
   // Parse pre-filled code from URL param into 6 individual digits
   const initialDigits = (() => {
@@ -23,6 +25,22 @@ export const JoinGamePage: React.FC = () => {
 
   const [digits, setDigits] = useState<string[]>(initialDigits);
   const [nickname, setNickname] = useState('');
+
+  useEffect(() => {
+    if (!pending || !publicKey) return;
+    const code = `${digits.slice(0, 3).join('')}-${digits.slice(3).join('')}`;
+    const id = window.setInterval(() => {
+      void (async () => {
+        const room = await getGameByRoomCode(code);
+        if (!room) return;
+        const players = await getPlayersForGame(room.id);
+        if (!players.some((p) => p.wallet_address === publicKey.toBase58())) return;
+        const ok = await joinGame(code, nickname.trim() || undefined);
+        if (ok) navigate('/waiting');
+      })();
+    }, 1500);
+    return () => window.clearInterval(id);
+  }, [pending, publicKey, digits, joinGame, navigate, nickname]);
 
   useEffect(() => {
     if (!gameState || !codeParam) return;
@@ -90,6 +108,12 @@ export const JoinGamePage: React.FC = () => {
     // address and the backend has no guest identity). Ask for sign-in up front
     // instead of failing after the fact.
     if (!connected) { login(); return; }
+    const room = await getGameByRoomCode(codeString);
+    if (room?.card_uid) {
+      const ok = await requestCardJoin(codeString, nickname.trim() || undefined);
+      if (ok) setPending(true);
+      return;
+    }
     const ok = await joinGame(codeString, nickname.trim() || undefined);
     if (ok) {
       // joinGame hydrates status; playing rooms resume on the table, not the lobby.
@@ -125,6 +149,11 @@ export const JoinGamePage: React.FC = () => {
             <h2 className="display" style={{ fontSize: 28, margin: '0 0 32px', lineHeight: '32px', color: '#fff' }}>
               join <span className="italic-serif" style={{ fontWeight: 400, color: 'var(--azure)' }}>a room</span>
             </h2>
+            {pending && (
+              <p className="mono" style={{ fontSize: 13, color: 'var(--ink-soft)', marginBottom: 16 }}>
+                waiting for the host to approve.
+              </p>
+            )}
 
             {/* 6 digit inputs */}
             <div

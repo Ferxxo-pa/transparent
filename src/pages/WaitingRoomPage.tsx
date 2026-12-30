@@ -35,7 +35,7 @@ export const WaitingRoomPage: React.FC = () => {
   const {
     gameState, startGame, loading, error,
     leaveGame, requestLeave, leaveRequests, approveLeave,
-    readyUp, refreshPlayers,
+    readyUp, refreshPlayers, approveCardJoin, setSkipMode,
   } = useGame();
   const { publicKey } = usePrivyWallet();
 
@@ -299,6 +299,20 @@ export const WaitingRoomPage: React.FC = () => {
           </p>
         </motion.div>
 
+        {gameState.cardUid && (
+          <div className="glass-flat" style={{ padding: 14, borderRadius: 16, textAlign: 'center' }}>
+            <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', marginBottom: 8 }}>qr fallback · host approves</p>
+            <p className="mono" style={{ fontSize: 13, color: '#fff', wordBreak: 'break-all' }}>
+              {`${window.location.origin}/join/${gameState.roomCode.replace(/[^0-9]/g, '')}`}
+            </p>
+            {(gameState.joinRequests ?? []).map((req) => (
+              <button key={req.wallet} type="button" className="btn btn-ghost" style={{ width: '100%', marginTop: 8 }} onClick={() => { void approveCardJoin(req.wallet); }}>
+                approve {req.name}
+              </button>
+            ))}
+          </div>
+        )}
+
         {/* ─── pot tracker (staked rooms only) ─── */}
         {gameState.buyInAmount > 0 && <div className="glass-flat" style={{ marginTop: 12, padding: '14px 18px', borderRadius: 16, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <div>
@@ -362,6 +376,22 @@ export const WaitingRoomPage: React.FC = () => {
         <div style={{ width: '100%', marginTop: 12, background: 'rgba(255,92,92,0.08)', border: '1px solid rgba(255,92,92,0.25)', borderRadius: 16, padding: '12px 14px', color: 'var(--coral)', fontSize: 13 }}>
           {error}
         </div>
+      )}
+
+      {isHost && (
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 12 }}>
+          <button type="button" className="btn btn-ghost" onClick={() => { void setSkipMode('chill'); }} style={{ opacity: gameState.skipMode === 'chill' ? 1 : 0.55 }}>
+            Chill
+          </button>
+          <button type="button" className="btn btn-ghost" onClick={() => { void setSkipMode('degen'); }} style={{ opacity: gameState.skipMode !== 'chill' ? 1 : 0.55 }}>
+            Degen 18+
+          </button>
+        </div>
+      )}
+      {!isHost && (
+        <p className="mono" style={{ fontSize: 12, color: 'var(--ink-faint)', marginTop: 12 }}>
+          {gameState.skipMode === 'chill' ? 'Chill · skipping is free' : 'Degen 18+ · skipping costs tokens'}
+        </p>
       )}
 
       {/* ─── CTA ─── */}

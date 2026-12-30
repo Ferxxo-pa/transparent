@@ -36,7 +36,7 @@ const MODES: ModeInfo[] = [
       'one player sits in the hot seat.',
       'everyone else writes a question for them.',
       'the table votes on which question they have to answer.',
-      'the writer of the winning question gets +1 point and +10 credits.',
+      'the writer of the winning question gets +1 point and +10 tokens.',
       'after the answer and a short grill, the table votes truth or bluff.',
     ],
   },
@@ -76,7 +76,7 @@ const FAQ = [
   },
   {
     q: 'what tokens can i use?',
-    a: 'free play uses in-game credits. starter credits can highlight an exposer question or buy a later crack the glass. they cannot be sent or cashed out.',
+    a: 'every player starts each game with 100 tokens. tokens can highlight a question, crack the glass, or raise the pot. they reset every game and cannot be cashed out.',
   },
   {
     q: 'how do predictions work?',

@@ -64,8 +64,12 @@ async function hostReady(page: Page) {
 async function clickIfVisible(page: Page, name: RegExp) {
   const btn = page.getByRole('button', { name }).first();
   if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
-    await btn.click();
-    return true;
+    try {
+      await btn.click({ timeout: 3000 });
+      return true;
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -148,11 +152,11 @@ test('classic multiplayer free-play reaches game over', async ({ browser }) => {
       return voted || /wins\.|done|vote now/i.test(text);
     }, { timeout: 20_000 }).toBeTruthy();
     const next = host.page.getByRole('button', { name: /^next$|^lock$/i });
-    if (await next.isEnabled().catch(() => false)) await next.click();
+    if (await next.isEnabled().catch(() => false)) await next.click({ timeout: 5000 }).catch(() => undefined);
     await host.page.waitForTimeout(800);
   }
 
-  await expect(host.page.getByText(/wins\./i).first()).toBeVisible({ timeout: 30_000 });
+  await expect(host.page.getByText(/wins\.|it's a tie\./i).first()).toBeVisible({ timeout: 30_000 });
   expect(cleanErrors([...host.errors, ...p1.errors, ...p2.errors])).toEqual([]);
   await closeAll(host, p1, p2);
 });
@@ -275,6 +279,7 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   await joinAndReady(p2.page);
   await startGame(create.page, [p1.page, p2.page]);
   await create.page.setViewportSize({ width: 390, height: 844 });
+  await expect(create.page.getByText(/room code/i)).toHaveCount(0);
   await create.page.waitForTimeout(400);
   const shellBox = await create.page.locator('.phase-shell').boundingBox();
   expect(shellBox?.height ?? 0).toBeGreaterThanOrEqual(840);
@@ -311,7 +316,7 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   const choice = voter.locator('button').filter({ hasText: /only this question/i }).first();
   await expect(choice).toBeVisible({ timeout: 15_000 });
   await choice.click();
-  await expect(voter.getByRole('button', { name: /boost · \+1 vote · 10 cr/i })).toBeVisible({ timeout: 10_000 });
+  await expect(voter.getByRole('button', { name: /boost · \+1 vote · 10 tokens/i })).toBeVisible({ timeout: 10_000 });
   await closeAll(host, a, b);
 });
 
@@ -391,10 +396,8 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await guestHome.goto('/');
   const guestAge = guestHome.getByRole('button', { name: /18 or older/i });
   if (await guestAge.isVisible().catch(() => false)) await guestAge.click();
-  await expect(guestHome.getByRole('button', { name: /^log in$/i })).toBeVisible();
+  await expect(guestHome.getByRole('heading', { name: /tap your card to play/i })).toBeVisible();
   await guestHome.waitForTimeout(700);
-  const loginBox = await guestHome.getByRole('button', { name: /^log in$/i }).boundingBox();
-  expect(loginBox && Math.abs((loginBox.x + loginBox.width) - 366)).toBeLessThanOrEqual(1);
   const heroBox = await guestHome.locator('.home-hero').boundingBox();
   expect(heroBox && Math.abs((heroBox.y + heroBox.height / 2) - 390)).toBeLessThanOrEqual(80);
   await guestHome.screenshot({ path: '/opt/cursor/artifacts/home-centered-login-390.png' });
@@ -402,17 +405,10 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
 
   const home = await openPlayer(browser, 'host', '/');
   await home.page.setViewportSize({ width: 390, height: 844 });
-  await expect(home.page.getByText('transparent')).toBeVisible();
-  await expect(home.page.getByRole('heading', { name: /answer honestly/i })).toBeVisible();
-  await expect(home.page.locator('.nfc-hero')).toHaveCount(0);
+  await expect(home.page.getByRole('heading', { name: /tap your card to play/i })).toBeVisible();
+  await expect(home.page.getByRole('button', { name: /create game/i })).toHaveCount(0);
   await home.page.waitForTimeout(700);
-  const createHome = await home.page.getByRole('button', { name: /create game/i }).boundingBox();
-  expect(createHome && createHome.y + createHome.height).toBeLessThanOrEqual(844);
   expect(await home.page.evaluate(() => document.documentElement.scrollHeight <= window.innerHeight + 1)).toBeTruthy();
-  const homeJoin = await home.page.getByRole('button', { name: /join game/i }).boundingBox();
-  const homeCreate = await home.page.getByRole('button', { name: /create game/i }).boundingBox();
-  expect(homeJoin && Math.abs(homeJoin.x - 24)).toBeLessThanOrEqual(1);
-  expect(homeCreate && Math.abs((homeCreate.x + homeCreate.width) - 366)).toBeLessThanOrEqual(1);
 
   const host = await openPlayer(browser, 'host', '/create');
   const code = await createRoom(host.page, 'classic');
@@ -496,4 +492,31 @@ test('NTAG424 tap claim strips the query and rejects replay', async ({ browser }
   await expect(replay.page.getByText(/fresh link|could not|already|verified/i).first()).toBeVisible({ timeout: 15_000 });
   expect(cleanErrors(claimer.errors)).toEqual([]);
   await closeAll(claimer, replay);
+});
+
+test('card tap opens a room and two more taps sit down', async ({ browser }) => {
+  await resetBackend();
+  const hostTap = await mintSun();
+  const host = await openPlayer(browser, 'host', `/c?picc=${hostTap.picc}&cmac=${hostTap.cmac}`);
+  await host.page.getByRole('button', { name: /^play$/i }).click();
+  await expect(host.page).toHaveURL(/\/waiting/, { timeout: 20_000 });
+  await expect(host.page.getByText(/room code/i)).toBeVisible({ timeout: 15_000 });
+  const body = await host.page.locator('body').innerText();
+  const match = body.match(/\b\d{3}\s*-?\s*\d{3}\b/);
+  if (!match) throw new Error(`room code not found in: ${body}`);
+
+  const mayaTap = await mintSun();
+  const maya = await openPlayer(browser, 'maya', `/c?picc=${mayaTap.picc}&cmac=${mayaTap.cmac}`);
+  await maya.page.getByRole('button', { name: /^play$/i }).click();
+  await expect(maya.page).toHaveURL(/\/waiting/, { timeout: 20_000 });
+
+  const devonTap = await mintSun();
+  const devon = await openPlayer(browser, 'devon', `/c?picc=${devonTap.picc}&cmac=${devonTap.cmac}`);
+  await devon.page.getByRole('button', { name: /^play$/i }).click();
+  await expect(devon.page).toHaveURL(/\/waiting/, { timeout: 20_000 });
+  await expect(host.page.getByText(/maya/i)).toBeVisible({ timeout: 10_000 });
+  await expect(host.page.getByText(/devon/i)).toBeVisible({ timeout: 10_000 });
+  await expect(host.page.getByText(/100/)).toHaveCount(0);
+  expect(cleanErrors([...host.errors, ...maya.errors, ...devon.errors])).toEqual([]);
+  await closeAll(host, maya, devon);
 });

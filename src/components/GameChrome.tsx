@@ -70,7 +70,7 @@ export const StandingsCard: React.FC<{
             </span>
             <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
               <span className="mono" style={{ fontSize: 13, color: '#fff', fontVariantNumeric: 'tabular-nums' }}>
-                {points} pts
+                {points} {Math.abs(points) === 1 ? 'pt' : 'pts'}
               </span>
               {deltas && delta > 0 && (
                 <span className="mono" style={{ fontSize: 13, fontWeight: 700, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums' }}>

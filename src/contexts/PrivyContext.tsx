@@ -36,6 +36,7 @@ export interface PrivyWallet {
   publicKey: PublicKey | null;
   address: string | null;
   sendTransaction: ((tx: Transaction) => Promise<string>) | null;
+  playAndPass: ((tx: Transaction, receiptId: string) => Promise<string>) | null;
   signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   connected: boolean;
   walletReady: boolean;
@@ -203,6 +204,32 @@ function WalletInner({ children }: { children: ReactNode }) {
     };
   }, [activeWallet, publicKey, signAndSendTransaction]);
 
+  // One sponsored send for a power-up. No fresh-transaction retry: a timeout
+  // must not mint a second play. Callers check the play receipt first.
+  const playAndPass = useMemo(() => {
+    if (!activeWallet || !publicKey) return null;
+    return async (tx: Transaction, receiptId: string): Promise<string> => {
+      if (!receiptId) throw new Error('play receipt required');
+      const { blockhash } = await connection.getLatestBlockhash('confirmed');
+      tx.recentBlockhash = blockhash;
+      tx.feePayer = publicKey;
+      tx.signatures = [];
+      const serialized = tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+      const chain = SOLANA_NETWORK === 'mainnet-beta' ? 'solana:mainnet-beta' : 'solana:devnet';
+      if (chain !== 'solana:devnet') throw new Error('power-up plays are devnet only');
+      const result = await signAndSendTransaction({
+        transaction: serialized,
+        wallet: activeWallet,
+        chain,
+        options: { sponsor: true, uiOptions: { showWalletUIs: false } },
+      } as Parameters<typeof signAndSendTransaction>[0]);
+      const sig = (result as { signature: unknown }).signature;
+      if (typeof sig === 'string') return sig;
+      const bs58 = ((await import('bs58')) as { default: { encode: (b: Uint8Array) => string } }).default;
+      return bs58.encode(sig as Uint8Array);
+    };
+  }, [activeWallet, publicKey, signAndSendTransaction]);
+
   // Bridge: sign an arbitrary message with the active Solana wallet (ed25519).
   // Used to prove wallet identity to the Supabase Edge Functions.
   const signMessage = useMemo(() => {
@@ -233,6 +260,7 @@ function WalletInner({ children }: { children: ReactNode }) {
     publicKey,
     address: activeWallet?.address ?? null,
     sendTransaction,
+    playAndPass,
     signMessage,
     connected: authenticated,
     walletReady: !!publicKey && !!sendTransaction && walletStabilized,
@@ -242,7 +270,7 @@ function WalletInner({ children }: { children: ReactNode }) {
     user,
     displayName,
     connection,
-  }), [publicKey, activeWallet?.address, sendTransaction, signMessage, authenticated, walletStabilized, walletType, login, logout, user, displayName]);
+  }), [publicKey, activeWallet?.address, sendTransaction, playAndPass, signMessage, authenticated, walletStabilized, walletType, login, logout, user, displayName]);
 
   return (
     <PrivyWalletContext.Provider value={value}>
@@ -284,6 +312,7 @@ const E2EWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     publicKey,
     address: publicKey?.toBase58() ?? null,
     sendTransaction,
+    playAndPass: sendTransaction ? async () => 'e2e-play-receipt' : null,
     signMessage,
     connected: Boolean(session),
     walletReady: Boolean(session && publicKey),

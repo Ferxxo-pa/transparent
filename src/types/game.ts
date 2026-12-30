@@ -126,6 +126,8 @@ export interface GameState {
   questionMode: QuestionMode;
   /** Mild is the default. Spicy is an 18+ opt-in for the room. */
   spice?: 'mild' | 'spicy';
+  /** Chill: skipping is free. Degen 18+: skipping costs tokens and the bidding war is on. */
+  skipMode?: 'chill' | 'degen';
   /** Payout mode */
   payoutMode: PayoutMode;
   /** Number of questions/rounds (0 = auto 1x around the table, -2 = auto 2x) */
@@ -152,6 +154,42 @@ export interface GameState {
   winningQuestionAuthor?: string | null;
   lastRoundDeltas?: Record<string, number>;
   playerCredits?: Record<string, number>;
+  cardUid?: string | null;
+  potRaise?: {
+    skipCost: number;
+    bounty: number;
+    raises: number;
+    status: 'open' | 'closed';
+    escrow: Record<string, number>;
+  } | null;
+  powerupState?: {
+    hands: Record<string, Array<{
+      id: string;
+      serial: string;
+      kind: 'reverse' | 'double' | 'crack';
+      ownerWallet: string;
+      edition: string;
+      gamesPlayed: number;
+      tablesPlayed: number;
+      uses: number;
+    }>>;
+    plays: Array<{ cardId: string; playerWallet: string; round: number; kind: 'reverse' | 'double' | 'crack'; receipt?: string }>;
+    circulated?: boolean;
+    roster?: string[];
+    archive?: Record<string, Array<{
+      id: string;
+      serial: string;
+      kind: 'reverse' | 'double' | 'crack';
+      ownerWallet: string;
+      edition: string;
+      gamesPlayed: number;
+      tablesPlayed: number;
+      uses: number;
+    }>>;
+    draws?: Array<{ cardId: string; from: string; to: string; seed: string }>;
+    revealUntil?: number | null;
+  } | null;
+  joinRequests?: Array<{ wallet: string; name: string }>;
   roundsMode?: 'auto' | 'auto2' | 'fixed';
   /** Round indexes that have already been scored. Prevents double-counting. */
   scoredRounds?: number[];

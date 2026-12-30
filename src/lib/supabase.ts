@@ -51,6 +51,11 @@ export interface GameRow {
   winning_question_author?: string | null;
   last_round_deltas?: Record<string, number> | null;
   player_credits?: Record<string, number> | null;
+  card_uid?: string | null;
+  pot_raise?: Record<string, unknown> | null;
+  powerup_state?: Record<string, unknown> | null;
+  join_requests?: Array<{ wallet: string; name: string }> | null;
+  skip_mode?: 'chill' | 'degen' | null;
   rounds_mode?: string | null;
   scored_rounds?: number[] | null;
   created_at: string;

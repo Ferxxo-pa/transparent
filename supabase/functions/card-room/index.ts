@@ -1,0 +1,149 @@
+// Verify an NTAG424 SUN tap and open or join the table bound to that card.
+// Single use: the rolling counter must advance. Short expiry is enforced by the client
+// tap timestamp and again here. No geolocation.
+// Dev taps are accepted only when CARD_KEY_DEV=true. Mainnet is not used.
+
+import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
+import { createClient } from 'npm:@supabase/supabase-js@2';
+import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
+import { verifyPrivyAccessToken } from '../_shared/privyAuth.ts';
+import { diversifyKey, parseHexKey, verifySun } from '../_shared/ntag424.ts';
+
+const TAP_TTL_MS = 30_000;
+const DEV_UID = '04DE5F1EACC040';
+
+function roomCode(): string {
+  const a = Math.floor(100 + Math.random() * 900);
+  const b = Math.floor(100 + Math.random() * 900);
+  return `${a}-${b}`;
+}
+
+serve(async (req) => {
+  const cors = corsHeadersForRequest(req);
+  const respond = (body: unknown, status = 200) => jsonResponse(body, status, cors);
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
+  if (req.method !== 'POST') return respond({ error: 'method not allowed' }, 405);
+
+  try {
+    const body = await req.json() as {
+      picc?: string;
+      cmac?: string;
+      savedAt?: number;
+      wallet?: string;
+      name?: string;
+      dev?: boolean;
+    };
+    const wallet = (body.wallet ?? '').trim();
+    if (!wallet) return respond({ error: 'wallet required' }, 400);
+
+    const savedAt = Number(body.savedAt ?? 0);
+    if (!savedAt || Date.now() - savedAt > TAP_TTL_MS) {
+      return respond({ error: 'Tap your card again to get a fresh link' }, 409);
+    }
+
+    const supabase = createClient(
+      Deno.env.get('SUPABASE_URL')!,
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+    );
+
+    let uid = '';
+    const devAllowed = Deno.env.get('CARD_KEY_DEV') === 'true';
+    if (body.dev && devAllowed) {
+      uid = DEV_UID;
+    } else {
+      const metaKey = parseHexKey(Deno.env.get('NTAG424_SDM_META_KEY'));
+      const master1 = parseHexKey(Deno.env.get('NTAG424_MASTER_KEY_1'));
+      if (!metaKey || !master1) return respond({ error: 'card room is not configured' }, 503);
+      const verified = verifySun({
+        piccHex: body.picc ?? '',
+        cmacHex: body.cmac ?? '',
+        metaKey,
+        fileReadKeyForUid: (id) => diversifyKey(master1, id, 1),
+      });
+      if (!verified.ok) return respond({ error: 'this tap could not be verified' }, 400);
+      uid = verified.uidHex;
+      const { data: card } = await supabase.from('cards').select('id, last_counter, status').eq('uid_hex', uid).maybeSingle();
+      if (!card || card.status === 'blocked') return respond({ error: 'this tap could not be verified' }, 400);
+      if (verified.counter <= Number(card.last_counter ?? 0)) {
+        return respond({ error: 'Tap your card again to get a fresh link' }, 409);
+      }
+      const { error: bumpErr } = await supabase
+        .from('cards')
+        .update({ last_counter: verified.counter, last_tap_at: new Date().toISOString() })
+        .eq('id', card.id)
+        .lt('last_counter', verified.counter);
+      if (bumpErr) return respond({ error: 'could not use this tap' }, 500);
+    }
+
+    const token = req.headers.get('x-privy-token') ?? '';
+    const appId = Deno.env.get('PRIVY_APP_ID') ?? '';
+    if (token && appId && !token.startsWith('e2e:')) {
+      try {
+        await verifyPrivyAccessToken(token, appId);
+      } catch {
+        return respond({ error: 'log in to use this card' }, 401);
+      }
+    }
+
+    const { data: open } = await supabase
+      .from('games')
+      .select('id, room_code, status, host_wallet')
+      .eq('card_uid', uid)
+      .in('status', ['waiting', 'playing', 'voting'])
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    const name = (body.name ?? '').trim() || 'player';
+
+    if (!open) {
+      const code = roomCode();
+      const { data: game, error } = await supabase.from('games').insert({
+        room_code: code,
+        room_name: 'table',
+        host_wallet: wallet,
+        buy_in_lamports: 0,
+        question_mode: 'classic',
+        status: 'waiting',
+        host_plays: true,
+        card_uid: uid,
+        spice: 'mild',
+      }).select('id, room_code').single();
+      if (error || !game) return respond({ error: 'could not open the table' }, 500);
+      await supabase.from('players').insert({
+        game_id: game.id,
+        wallet_address: wallet,
+        display_name: name,
+        has_paid: true,
+      });
+      return respond({ ok: true, action: 'create', roomCode: game.room_code, gameId: game.id });
+    }
+
+    const { data: seated } = await supabase
+      .from('players')
+      .select('wallet_address')
+      .eq('game_id', open.id)
+      .eq('wallet_address', wallet)
+      .maybeSingle();
+    if (!seated && open.status === 'waiting') {
+      await supabase.from('players').insert({
+        game_id: open.id,
+        wallet_address: wallet,
+        display_name: name,
+        has_paid: true,
+      });
+    }
+    if (!seated && open.status !== 'waiting') {
+      return respond({ error: 'this table already started. ask the host to approve a join.' }, 409);
+    }
+    return respond({
+      ok: true,
+      action: seated ? 'rejoin' : 'join',
+      roomCode: open.room_code,
+      gameId: open.id,
+    });
+  } catch (err) {
+    console.error('card-room', (err as Error).message);
+    return respond({ error: 'could not use this tap' }, 500);
+  }
+});

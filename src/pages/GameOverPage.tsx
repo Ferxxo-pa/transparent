@@ -5,6 +5,8 @@ import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { calculateSplitPayouts } from '../types/game';
 import { gameOverHeadline, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
+import { pointsLabel, tiedLeaders } from '../lib/week1';
+import { AfterpartyCard } from '../components/AfterpartyCard';
 import { Blobs, SolMark, usdEstimate, WalletChip } from '../components';
 import { ConfettiBurst } from '../components/StageBits';
 import { isStakedRoom } from '../lib/ui';
@@ -22,7 +24,8 @@ const FLAVOR = [
 
 export const GameOverPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, resetGame, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState } = useGame();
+  const { gameState, resetGame, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState, circulatePowerups } = useGame();
+  const [revealDone, setRevealDone] = useState(false);
   const { publicKey } = usePrivyWallet();
   const solPrice = useSolPrice();
   const [selected, setSelected] = useState<string | null>(null);
@@ -35,6 +38,11 @@ export const GameOverPage: React.FC = () => {
 
   // Fetch final state on mount
   useEffect(() => { pollGameState(); }, [pollGameState]);
+  useEffect(() => {
+    void circulatePowerups();
+    const t = window.setTimeout(() => setRevealDone(true), 3000);
+    return () => window.clearTimeout(t);
+  }, [circulatePowerups]);
 
   // Show payout popup when player receives funds
   useEffect(() => {
@@ -66,6 +74,23 @@ export const GameOverPage: React.FC = () => {
   // Guard AFTER all hooks to avoid rules-of-hooks violation
   if (!gameState) return null;
 
+  const draws = gameState.powerupState?.draws ?? [];
+  if (!revealDone && (gameState.powerupState?.plays?.length ?? 0) > 0) {
+    const draw = draws[0];
+    const card = Object.values(gameState.powerupState?.archive ?? {}).flat().find((c) => c.id === draw?.cardId)
+      ?? Object.values(gameState.powerupState?.hands ?? {}).flat().find((c) => c.id === draw?.cardId);
+    const from = gameState.players.find((p) => p.id === draw?.from)?.name || 'a player';
+    const to = gameState.players.find((p) => p.id === draw?.to)?.name || 'a player';
+    const label = card ? `${card.kind === 'double' ? 'DOUBLE IT' : card.kind === 'crack' ? 'CRACK THE GLASS' : 'REVERSE'} #${card.serial}` : 'card';
+    return (
+      <div className="page page--game" style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', padding: 24 }}>
+        <p className="display" style={{ fontSize: 28, textAlign: 'center' }}>
+          {draw ? `${label} · ${from} → ${to} · Its journey continues.` : 'passing the cards.'}
+        </p>
+      </div>
+    );
+  }
+
   const staked = isStakedRoom(gameState.buyInAmount);
   // Staked: exclude host from rankings — host is pot holder, not a player.
   // Free: everyone at the table played, so everyone is ranked.
@@ -82,7 +107,8 @@ export const GameOverPage: React.FC = () => {
     })
     .sort((a, b) => (b.points - a.points) || (b.honesty - a.honesty));
 
-  const activeWinner = selected ?? ranked[0]?.p.id ?? null;
+  const tied = !selected && tiedLeaders(ranked.map(({ p, points, honesty }) => ({ id: p.id, points, honesty })));
+  const activeWinner = tied ? null : (selected ?? ranked[0]?.p.id ?? null);
   const winnerPlayer = gameState.players.find(p => p.id === activeWinner);
   const myWallet = publicKey?.toBase58() ?? '';
 
@@ -175,11 +201,16 @@ export const GameOverPage: React.FC = () => {
             transition={{ type: 'spring', stiffness: 260, damping: 20 }}
           >
             <p className="display" style={{ fontSize: 36, lineHeight: '40px', color: '#fff', marginBottom: 12 }}>
-              <span aria-hidden="true">♛ </span>
-              <span style={{ color: 'var(--acid)' }}>{(winnerPlayer?.name ?? 'nobody').toLowerCase()}</span>
-              {staked
-                ? <> takes {(isSplitPot ? Math.max(winnerNet + gameState.buyInAmount, 0) : gameState.currentPot).toFixed(2)} SOL.</>
-                : <> {gameOverHeadline(gameState.questionMode, winnerPlayer?.name ?? 'nobody').replace(`${(winnerPlayer?.name ?? 'nobody').toLowerCase()} `, '')}</>}
+              {tied && !staked ? (
+                <span style={{ color: 'var(--acid)' }}>{gameOverHeadline(gameState.questionMode, '', true)}</span>
+              ) : (
+                <>
+                  <span style={{ color: 'var(--acid)' }}>{(winnerPlayer?.name ?? 'nobody').toLowerCase()}</span>
+                  {staked
+                    ? <> takes {(isSplitPot ? Math.max(winnerNet + gameState.buyInAmount, 0) : gameState.currentPot).toFixed(2)} SOL.</>
+                    : <> {gameOverHeadline(gameState.questionMode, winnerPlayer?.name ?? 'nobody').replace(`${(winnerPlayer?.name ?? 'nobody').toLowerCase()} `, '')}</>}
+                </>
+              )}
             </p>
             <p style={{ fontSize: 16, lineHeight: '24px', color: 'rgba(255,255,255,0.55)' }}>
               {staked
@@ -188,6 +219,8 @@ export const GameOverPage: React.FC = () => {
             </p>
             {staked && usdWinner && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 4 }}>≈ {usdWinner}</p>}
           </motion.div>
+
+          <AfterpartyCard />
 
           {/* ── leaderboard ── */}
           <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -218,7 +251,7 @@ export const GameOverPage: React.FC = () => {
                   <span className="mono" style={{ fontSize: 13, color: staked && netGain >= 0.001 ? 'var(--acid)' : 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap' }}>
                     {staked
                       ? `${netGain >= 0 ? '+' : ''}${netGain.toFixed(3)} SOL`
-                      : `${s.points ?? 0} pts`}
+                      : pointsLabel(s.points ?? 0)}
                   </span>
                 </motion.div>
               );

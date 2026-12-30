@@ -25,7 +25,7 @@ export function AgeGate({ children }: { children: React.ReactNode }) {
           this room is <span className="italic-serif" style={{ color: 'var(--pink)' }}>18+</span>
         </h1>
         <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
-          Questions default to mild. Hotter questions stay off until a host opts in. Free play is the default. Credits on a card cannot be transferred or cashed out.
+          Questions default to mild. Hotter questions stay off until a host opts in. Free play is the default. Tokens reset every game and cannot be cashed out.
         </p>
         <button
           type="button"

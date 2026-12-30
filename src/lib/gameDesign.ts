@@ -352,7 +352,8 @@ export function gameOverLabel(score: PlayerScore | undefined): string {
   if (score.skipped && (score.points ?? 0) === 0 && score.transparent === 0) return '0% (skipped)';
   if ((score.points ?? 0) > 0 || score.points === 0) {
     const pct = honestyPercent(score);
-    return `${score.points ?? 0} pts · ${pct}%`;
+    const pts = score.points ?? 0;
+    return `${pts} ${Math.abs(pts) === 1 ? 'pt' : 'pts'} · ${pct}%`;
   }
   return `${honestyPercent(score)}%`;
 }
@@ -496,8 +497,9 @@ export function lateJoinRound(status: string | null | undefined, currentRound: n
   return 0;
 }
 
-export function gameOverHeadline(mode: string | undefined, winnerName: string): string {
-  const name = (winnerName || 'nobody').toLowerCase();
+export function gameOverHeadline(mode: string | undefined, winnerName: string, tied = false): string {
   void mode;
+  if (tied) return "it's a tie.";
+  const name = (winnerName || 'nobody').toLowerCase();
   return `${name} wins.`;
 }

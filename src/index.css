@@ -508,6 +508,49 @@ body::before {
   from { transform: translate3d(0, 0, 0); }
   to { transform: translate3d(-3%, 3%, 0); }
 }
+.coin-balance {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.86);
+}
+.coin-ticker {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: rgba(255, 255, 255, 0.72);
+}
+.coin-balance-num {
+  font-variant-numeric: tabular-nums;
+  font-weight: 800;
+  font-size: 13px;
+  color: #fff;
+}
+.coin-balance.is-bounce { animation: coinBounce 0.45s ease; }
+.coin-float {
+  position: absolute;
+  right: 4px;
+  top: -14px;
+  font-size: 11px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.86);
+  animation: coinFloat 0.7s ease forwards;
+}
+@keyframes coinBounce {
+  0% { transform: translateY(0); }
+  40% { transform: translateY(-4px); }
+  100% { transform: translateY(0); }
+}
+@keyframes coinFloat {
+  from { opacity: 1; transform: translateY(0); }
+  to { opacity: 0; transform: translateY(-10px); }
+}
 .home-hero {
   margin: 0;
   color: #f4f0ea;
@@ -515,6 +558,11 @@ body::before {
   line-height: 0.92;
   letter-spacing: -0.065em;
   font-weight: 800;
+}
+.home-hero-tap {
+  font-size: clamp(40px, 12vw, 56px);
+  line-height: 0.95;
+  text-align: center;
 }
 .home-hero em {
   display: block;

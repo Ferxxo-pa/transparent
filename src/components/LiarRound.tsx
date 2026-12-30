@@ -148,7 +148,7 @@ export const LiarRound: React.FC<{
           </div>
         )}
         {phase === 'liar-discuss' && gameState.players.some((p) => p.id === myWallet) && !(gameState.digDeeper?.used ?? []).length && (
-          <button type="button" className="btn btn-ghost" onClick={onCrack}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 cr' : 'crack the glass · free'}</button>
+          <button type="button" className="btn btn-ghost" onClick={onCrack}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 tokens' : 'crack the glass · free'}</button>
         )}
         {phase === 'liar-discuss' && isHost && (
           <button type="button" className="btn btn-degen" onClick={onAdvance}>vote now</button>
@@ -205,7 +205,7 @@ const DoubleExposure: React.FC<{
       {beat >= 3 && (
         <>
           <p className="reveal-summary">
-            {caught}/{Math.max(voters, 1)} caught them
+            {voters <= 0 ? 'no votes cast.' : `${caught}/${voters} caught them`}
           </p>
           <div style={{ width: '100%', marginTop: 28 }}>
             <StandingsCard players={players.map((p) => ({ id: p.id, name: p.name || 'player', balance: 0 }))} scores={scores} deltas={deltas} myWallet={myWallet} />
