@@ -1,5 +1,6 @@
 // Devnet escrow for one power-up play.
 // prepare registers an immutable intent, then builds a Core transfer.
+// broadcast co-signs as sponsor, persists signature slot 0, then sends.
 // accept verifies the confirmed deposit against that intent, then records the play once.
 // pending sweeps escrow for stranded deposits even when the hand UI never recorded a signature.
 
@@ -13,6 +14,7 @@ import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
 import { resolveSolanaWallet } from '../_shared/walletIdentity.ts';
 import { buildCoreEscrowTransaction } from '../_shared/coreEscrow.ts';
 import { blockhashExpired, findCoreMove, verifyCoreMove } from '../_shared/coreVerify.ts';
+import { encodeTx, messagesMatch, slot0Signature } from '../_shared/txMessage.ts';
 
 function payerBytes(secret: string): Uint8Array {
   const trimmed = secret.trim();
@@ -52,6 +54,9 @@ serve(async (req) => {
   const privy = req.headers.get('x-privy-token') ?? '';
   if (!privy) return respond({ error: 'player login required' }, 401);
 
+  const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
+  if (!chainOn) return respond({ error: 'power-up chain is disabled' }, 409);
+
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   try {
     const resolved = await resolveSolanaWallet({
@@ -69,7 +74,6 @@ serve(async (req) => {
     return respond({ error: message }, status);
   }
 
-  const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
   const payer = Deno.env.get('SOLANA_DEVNET_PAYER_SECRET') ?? '';
   const collection = Deno.env.get('POWERUP_COLLECTION') ?? '';
   const rpc = Deno.env.get('SOLANA_RPC') ?? 'https://api.devnet.solana.com';
@@ -80,8 +84,54 @@ serve(async (req) => {
     return String(createUmi(rpc).eddsa.createKeypairFromSecretKey(payerBytes(payer)).publicKey);
   };
 
+  const persistSlot0 = async (receiptId: string, signature: string) => {
+    const { data, error } = await supabase.rpc('record_play_signature', { p_receipt: receiptId, p_sig: signature });
+    if (error || !data) throw new Error(error?.message ?? 'could not persist the deposit signature');
+    return data;
+  };
+
+  const returnDeposit = async (receipt: Record<string, unknown>, wallet: string) => {
+    const umi = createUmi(rpc).use(mplCore());
+    const escrowSigner = createSignerFromKeypair(umi, umi.eddsa.createKeypairFromSecretKey(payerBytes(payer)));
+    umi.use(signerIdentity(escrowSigner));
+    const mint = String(receipt.intent_mint ?? '');
+    const escrow = escrowAddress();
+    const asset = await fetchAsset(umi, mint);
+    let returnSig = String(receipt.return_sig ?? '');
+    if (String(asset.owner) === escrow) {
+      const latest = await umi.rpc.getLatestBlockhash();
+      const builder = transfer(umi, {
+        asset,
+        newOwner: publicKey(wallet),
+        authority: escrowSigner,
+        payer: escrowSigner,
+        collection: collection ? { publicKey: publicKey(collection) } : undefined,
+      }).setBlockhash({ blockhash: latest.blockhash, lastValidBlockHeight: Number(latest.lastValidBlockHeight) });
+      const signed = await builder.buildAndSign(umi);
+      returnSig = slot0Signature(signed);
+      const sent = await umi.rpc.sendTransaction(signed);
+      const confirmed = await builder.confirm(umi, sent);
+      if (confirmed.value?.err) throw new Error('could not return the deposited card');
+    } else if (String(asset.owner) === wallet) {
+      const recovered = returnSig || await findCoreMove(rpc, umi, mint, wallet, escrow, {
+        afterUnix: Math.floor((Date.parse(String(receipt.created_at ?? '')) || 0) / 1000),
+      });
+      if (!recovered) throw new Error('return signature missing for a card already back with the player');
+      returnSig = recovered;
+    } else {
+      throw new Error('deposited card is not in escrow');
+    }
+    const verified = await verifyCoreMove(umi, returnSig, mint, wallet, escrow);
+    if (!verified.ok) throw new Error(verified.error);
+    const moved = await fetchAsset(umi, mint);
+    if (String(moved.owner) !== wallet) throw new Error('return ownership was not confirmed');
+    const { error } = await supabase.rpc('close_returned_deposit', { p_receipt: receipt.id, p_return_sig: returnSig });
+    if (error) throw new Error(error.message);
+    return { ok: true, reconciled: true, receipt: receipt.id };
+  };
+
   const sweepReceipt = async (receipt: Record<string, unknown>) => {
-    if (!chainOn || !payer) return receipt;
+    if (!payer) return receipt;
     const mint = String(receipt.intent_mint ?? '');
     const wallet = String(receipt.player_wallet ?? '');
     const escrow = escrowAddress();
@@ -89,11 +139,12 @@ serve(async (req) => {
     const umi = createUmi(rpc).use(mplCore());
     let signature = String(receipt.pending_sig ?? receipt.tx_sig ?? '');
     const createdAt = Date.parse(String(receipt.created_at ?? '')) || 0;
+    const afterUnix = Math.floor(createdAt / 1000);
     const { data: consumedRows } = await supabase.from('powerup_receipts').select('pending_sig, tx_sig').neq('id', receipt.id);
     const consumed = new Set((consumedRows ?? []).flatMap((row) => [row.pending_sig, row.tx_sig].filter(Boolean).map(String)));
     if (signature) {
       if (consumed.has(signature)) return receipt;
-      const verified = await verifyCoreMove(umi, signature, mint, escrow, wallet);
+      const verified = await verifyCoreMove(umi, signature, mint, escrow, wallet, { afterUnix });
       if (verified.ok) {
         const asset = await fetchAsset(umi, mint);
         if (String(asset.owner) !== escrow) return receipt;
@@ -105,11 +156,11 @@ serve(async (req) => {
         return { ...receipt, deposit_state: 'failed', reconciled: true };
       }
       if (verified.missing && await blockhashExpired(umi, receipt.deposit_last_valid_height as number | null)) {
-        const recovered = await findCoreMove(rpc, umi, mint, escrow, wallet, { afterUnix: Math.floor(createdAt / 1000), consumed });
+        const recovered = await findCoreMove(rpc, umi, mint, escrow, wallet, { afterUnix, consumed });
         if (recovered) {
           const asset = await fetchAsset(umi, mint);
           if (String(asset.owner) !== escrow) return receipt;
-          await supabase.rpc('record_play_signature', { p_receipt: receipt.id, p_sig: recovered });
+          await persistSlot0(String(receipt.id), recovered);
           await supabase.rpc('mark_deposit_state', { p_receipt: receipt.id, p_state: 'confirmed' });
           return { ...receipt, pending_sig: recovered, deposit_state: 'confirmed' };
         }
@@ -118,11 +169,11 @@ serve(async (req) => {
       }
       return receipt;
     }
-    const recovered = await findCoreMove(rpc, umi, mint, escrow, wallet, { afterUnix: Math.floor(createdAt / 1000), consumed });
+    const recovered = await findCoreMove(rpc, umi, mint, escrow, wallet, { afterUnix, consumed });
     if (!recovered) return receipt;
     const asset = await fetchAsset(umi, mint);
     if (String(asset.owner) !== escrow) return receipt;
-    await supabase.rpc('record_play_signature', { p_receipt: receipt.id, p_sig: recovered });
+    await persistSlot0(String(receipt.id), recovered);
     await supabase.rpc('mark_deposit_state', { p_receipt: receipt.id, p_state: 'confirmed' });
     return { ...receipt, pending_sig: recovered, deposit_state: 'confirmed' };
   };
@@ -138,12 +189,22 @@ serve(async (req) => {
       .eq('player_wallet', body.wallet)
       .eq('accepted', false)
       .eq('reconciled', false)
-      .in('deposit_state', ['unsigned', 'broadcast', 'confirmed'])
+      .in('deposit_state', ['unsigned', 'broadcast', 'confirmed', 'return_pending'])
       .order('created_at', { ascending: false })
       .limit(5);
     if (error) return respond({ error: error.message }, 500);
     const recovered = [];
-    for (const row of pendingRows ?? []) recovered.push(await sweepReceipt(row as Record<string, unknown>));
+    for (const row of pendingRows ?? []) {
+      if (row.deposit_state === 'return_pending') {
+        try {
+          recovered.push(await returnDeposit(row as Record<string, unknown>, String(row.player_wallet)));
+        } catch {
+          recovered.push(row);
+        }
+        continue;
+      }
+      recovered.push(await sweepReceipt(row as Record<string, unknown>));
+    }
     const pending = recovered.find((row) => !row.reconciled && row.deposit_state !== 'failed' && row.deposit_state !== 'expired') ?? null;
     return respond({ ok: true, receipt: pending, swept: recovered.length });
   }
@@ -166,7 +227,7 @@ serve(async (req) => {
     const umi = createUmi(rpc);
     const escrow = umi.eddsa.createKeypairFromSecretKey(keypairBytes).publicKey;
     const asset = String(card.mint_address || card.asset_id || card.id);
-    if (chainOn && (!card.mint_address || card.owner_wallet !== body.wallet)) {
+    if (!card.mint_address || card.owner_wallet !== body.wallet) {
       return respond({ error: card.mint_address ? 'this card is not in your hand' : 'card asset is not minted' }, 409);
     }
     const latest = await umi.rpc.getLatestBlockhash();
@@ -179,10 +240,14 @@ serve(async (req) => {
       feePayer: String(escrow),
       blockhash: String(latest.blockhash),
     });
-    await supabase.from('powerup_receipts').update({
-      deposit_blockhash: String(latest.blockhash ?? ''),
-      deposit_last_valid_height: Number(latest.lastValidBlockHeight ?? 0) || null,
-    }).eq('id', locked.id ?? body.receiptId);
+    const transaction = encodeTx(bytes);
+    const { error: storeError } = await supabase.rpc('store_prepared_deposit', {
+      p_receipt: locked.id ?? body.receiptId,
+      p_tx: transaction,
+      p_blockhash: String(latest.blockhash ?? ''),
+      p_height: Number(latest.lastValidBlockHeight ?? 0) || null,
+    });
+    if (storeError) return respond({ error: storeError.message }, 409);
     return respond({
       ok: true,
       chainRequired: true,
@@ -191,7 +256,7 @@ serve(async (req) => {
       owner: body.wallet,
       escrow: String(escrow),
       intent: locked,
-      transaction: btoa(String.fromCharCode(...bytes)),
+      transaction,
     });
   }
 
@@ -200,28 +265,48 @@ serve(async (req) => {
     const { data: prior } = await supabase.from('powerup_receipts').select('*').eq('id', body.receiptId).maybeSingle();
     if (!prior?.intent_locked) return respond({ error: 'play intent required' }, 409);
     if (prior.deposit_state === 'returned' || prior.reconciled) return respond({ error: 'this deposit is already closed' }, 409);
-    const { data: recorded, error } = await supabase.rpc('record_play_signature', { p_receipt: body.receiptId, p_sig: body.txSig });
+    const { error } = await supabase.rpc('store_player_signature', {
+      p_receipt: body.receiptId,
+      p_player_sig: body.txSig,
+      p_signed_tx: body.transaction ?? prior.signed_tx ?? null,
+    });
     if (error) return respond({ error: error.message }, 409);
-    return respond({ ok: true, receipt: recorded ?? { ...prior, pending_sig: body.txSig, deposit_state: 'broadcast' } });
+    return respond({ ok: true, receipt: { ...prior, player_sig: body.txSig } });
   }
 
   if (body.action === 'broadcast') {
-    if (!body.signedTransaction || !body.txSig) return respond({ error: 'signed asset transfer required' }, 400);
     const { data: prior } = await supabase.from('powerup_receipts').select('*').eq('id', body.receiptId).maybeSingle();
     if (!prior?.intent_locked) return respond({ error: 'play intent required' }, 409);
-    if (prior.pending_sig && prior.pending_sig !== body.txSig) return respond({ error: 'the first recorded signature is immutable' }, 409);
-    if (!prior.pending_sig) {
-      const { error } = await supabase.rpc('record_play_signature', { p_receipt: body.receiptId, p_sig: body.txSig });
-      if (error) return respond({ error: error.message }, 409);
-    }
     if (!payer) return respond({ error: 'escrow wallet is not configured' }, 503);
+    const submitted = body.signedTransaction || prior.signed_tx;
+    if (!submitted) return respond({ error: 'signed asset transfer required' }, 400);
+    if (!prior.prepared_tx) return respond({ error: 'prepared transaction required' }, 409);
+    if (!messagesMatch(String(prior.prepared_tx), String(submitted))) {
+      return respond({ error: 'submitted transaction does not match the prepared deposit' }, 409);
+    }
+    const { error: playerError } = await supabase.rpc('store_player_signature', {
+      p_receipt: body.receiptId,
+      p_player_sig: body.txSig ?? prior.player_sig ?? 'player',
+      p_signed_tx: submitted,
+    });
+    if (playerError) return respond({ error: playerError.message }, 409);
     const umi = createUmi(rpc);
     const signer = createSignerFromKeypair(umi, umi.eddsa.createKeypairFromSecretKey(payerBytes(payer)));
     umi.use(signerIdentity(signer));
-    const signed = umi.transactions.deserialize(Uint8Array.from(atob(body.signedTransaction), (c) => c.charCodeAt(0)));
+    const signed = umi.transactions.deserialize(Uint8Array.from(atob(String(submitted)), (c) => c.charCodeAt(0)));
     const withFeePayer = await umi.identity.signTransaction(signed);
+    const signature = slot0Signature(withFeePayer);
+    if (!signature) return respond({ error: 'sponsor signature missing' }, 409);
+    if (prior.pending_sig && prior.pending_sig !== signature) {
+      return respond({ error: 'the first recorded signature is immutable' }, 409);
+    }
+    try {
+      await persistSlot0(String(body.receiptId), signature);
+    } catch (err) {
+      return respond({ error: (err as Error).message }, 409);
+    }
     const sent = await umi.rpc.sendTransaction(withFeePayer);
-    return respond({ ok: true, signature: body.txSig, sent: String(sent) });
+    return respond({ ok: true, signature, sent: String(sent) });
   }
 
   if (body.action !== 'accept' && body.action !== 'confirm') return respond({ error: 'unknown action' }, 400);
@@ -231,6 +316,13 @@ serve(async (req) => {
   if (!prior?.intent_locked) return respond({ error: 'play intent required' }, 409);
   if (prior.accepted) {
     return respond({ ok: true, replay: true, receipt: prior.id, result: prior.result });
+  }
+  if (prior.deposit_state === 'return_pending') {
+    try {
+      return respond(await returnDeposit(prior as Record<string, unknown>, body.wallet));
+    } catch (err) {
+      return respond({ error: (err as Error).message }, 409);
+    }
   }
   if (prior.deposit_state === 'returned' || prior.deposit_state === 'failed' || prior.deposit_state === 'expired' || prior.reconciled) {
     return respond({ error: 'this deposit is already closed' }, 409);
@@ -242,55 +334,24 @@ serve(async (req) => {
   if (prior.deposit_state === 'failed' || prior.deposit_state === 'expired' || prior.reconciled) {
     return respond({ error: 'this deposit is already closed' }, 409);
   }
-  const txSig = prior.pending_sig || body.txSig || prior.tx_sig;
-  if (txSig && prior.pending_sig && body.txSig && body.txSig !== prior.pending_sig) {
+  const txSig = prior.pending_sig || prior.tx_sig;
+  if (!txSig) return respond({ error: 'signed asset transfer required' }, 400);
+  if (body.txSig && body.txSig !== txSig && body.txSig !== prior.player_sig) {
     return respond({ error: 'the first recorded signature is immutable' }, 409);
   }
-  if (txSig && !prior.pending_sig) {
-    const { error: recordError } = await supabase.rpc('record_play_signature', { p_receipt: prior.id, p_sig: txSig });
-    if (recordError) return respond({ error: recordError.message }, 409);
-  }
-  if (!txSig) return respond({ error: 'signed asset transfer required' }, 400);
 
-  const stale = gameRow?.match_id !== prior.match_id || gameRow?.status === 'gameover' || gameRow?.current_round !== prior.round;
-  const kind = String(prior.intent_kind ?? card.kind);
-  const bounty = Number((gameRow?.pot_raise as { bounty?: number } | null)?.bounty ?? 0);
-  const cracked = Array.isArray((gameRow?.dig_deeper as { used?: unknown[] } | null)?.used) && ((gameRow?.dig_deeper as { used?: unknown[] }).used?.length ?? 0) > 0;
-  const unplayable = (kind === 'reverse' && gameRow?.game_phase !== 'answering')
-    || (kind === 'double' && (gameRow?.game_phase !== 'answering' || bounty !== 20))
-    || (kind === 'crack' && (!['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(String(gameRow?.game_phase ?? '')) || cracked));
-  if (chainOn) {
-    const umi = createUmi(rpc).use(mplCore());
-    if (payer) umi.use(signerIdentity(createSignerFromKeypair(umi, umi.eddsa.createKeypairFromSecretKey(payerBytes(payer)))));
-    const escrow = escrowAddress();
-    const verified = await verifyCoreMove(umi, String(txSig), String(prior.intent_mint ?? card.mint_address), escrow, body.wallet);
-    if (!verified.ok) {
-      if (verified.failed) await supabase.rpc('mark_deposit_state', { p_receipt: prior.id, p_state: 'failed' });
-      return respond({ error: verified.error }, 409);
-    }
-    await supabase.rpc('mark_deposit_state', { p_receipt: prior.id, p_state: 'confirmed' });
-    if (stale || unplayable) {
-      const asset = await fetchAsset(umi, String(prior.intent_mint ?? card.mint_address));
-      if (String(asset.owner) === escrow) {
-        const escrowSigner = createSignerFromKeypair(umi, umi.eddsa.createKeypairFromSecretKey(payerBytes(payer)));
-        const returned = await transfer(umi, {
-          asset,
-          newOwner: publicKey(body.wallet),
-          authority: escrowSigner,
-          payer: escrowSigner,
-          collection: collection ? { publicKey: publicKey(collection) } : undefined,
-        }).sendAndConfirm(umi);
-        if (returned.result?.value?.err) return respond({ error: 'could not return the deposited card' }, 409);
-      }
-      const { error: reconError } = await supabase.from('powerup_receipts').update({ reconciled: true, accepted: false, deposit_state: 'returned' }).eq('id', prior.id);
-      if (reconError) return respond({ error: reconError.message }, 500);
-      return respond({ ok: true, reconciled: true, receipt: prior.id });
-    }
-  } else if (stale || unplayable) {
-    const { error: reconError } = await supabase.from('powerup_receipts').update({ reconciled: true, deposit_state: 'returned' }).eq('id', prior.id);
-    if (reconError) return respond({ error: reconError.message }, 500);
-    return respond({ ok: true, reconciled: true, receipt: prior.id });
+  const umi = createUmi(rpc).use(mplCore());
+  if (payer) umi.use(signerIdentity(createSignerFromKeypair(umi, umi.eddsa.createKeypairFromSecretKey(payerBytes(payer)))));
+  const escrow = escrowAddress();
+  const createdAt = Math.floor((Date.parse(String(prior.created_at ?? '')) || 0) / 1000);
+  const verified = await verifyCoreMove(umi, String(txSig), String(prior.intent_mint ?? card.mint_address), escrow, body.wallet, { afterUnix: createdAt });
+  if (!verified.ok) {
+    if (verified.failed) await supabase.rpc('mark_deposit_state', { p_receipt: prior.id, p_state: 'failed' });
+    return respond({ error: verified.error }, 409);
   }
+  const held = await fetchAsset(umi, String(prior.intent_mint ?? card.mint_address));
+  if (String(held.owner) !== escrow) return respond({ error: 'escrow does not currently hold this card' }, 409);
+  await supabase.rpc('mark_deposit_state', { p_receipt: prior.id, p_state: 'confirmed' });
 
   const { data: accepted, error } = await supabase.rpc('accept_play', {
     p_receipt: prior.id,
@@ -302,5 +363,12 @@ serve(async (req) => {
     p_tx_sig: txSig ?? null,
   });
   if (error) return respond({ error: error.message }, 409);
+  if (accepted && typeof accepted === 'object' && (accepted as { return?: boolean }).return) {
+    try {
+      return respond(await returnDeposit({ ...prior, deposit_state: 'return_pending' }, body.wallet));
+    } catch (err) {
+      return respond({ error: (err as Error).message }, 409);
+    }
+  }
   return respond({ ok: true, receipt: prior.id, result: accepted });
-});
+}, { port: Number(Deno.env.get('PORT') ?? '8000') });

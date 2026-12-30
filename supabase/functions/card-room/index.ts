@@ -186,7 +186,25 @@ serve(async (req) => {
       if (started.status === 'claimed') {
         const { data: owned } = await supabase.from('powerup_cards').select('*').eq('id', started.card_id).maybeSingle();
         const { data: history } = await supabase.from('powerup_history').select('from_wallet, to_wallet, event, created_at, tx_sig').eq('card_id', started.card_id).order('created_at', { ascending: true });
-        return respond({ ok: true, action: 'claim-powerup', journey: owned?.owner_wallet !== wallet, card: owned, history: history ?? [], firstFinder: owned?.first_finder ?? null });
+        const currentHolder = String(owned?.owner_wallet ?? '');
+        const firstFinder = owned?.first_finder ?? null;
+        const tapState = currentHolder === wallet
+          ? (firstFinder === wallet && (history ?? []).length === 0 ? 'first_claim' : 'current_owner')
+          : 'former_owner';
+        if (body.reservation) {
+          const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
+          if (usedError) return respond({ error: 'could not finish this tap' }, 409);
+        }
+        return respond({
+          ok: true,
+          action: 'claim-powerup',
+          tapState,
+          journey: tapState !== 'first_claim',
+          card: owned,
+          history: history ?? [],
+          firstFinder,
+          currentHolder,
+        });
       }
       const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
         method: 'POST',
@@ -201,7 +219,15 @@ serve(async (req) => {
         const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
         if (usedError) return respond({ error: 'could not finish this tap' }, 409);
       }
-      return respond({ ok: true, action: 'claim-powerup', card: claimed });
+      return respond({
+        ok: true,
+        action: 'claim-powerup',
+        tapState: 'first_claim',
+        card: claimed,
+        firstFinder: wallet,
+        currentHolder: wallet,
+        history: [],
+      });
     }
     if (!mapped) {
       await supabase.from('game_keys').insert({
@@ -271,4 +297,4 @@ serve(async (req) => {
     console.error('card-room', (err as Error).message);
     return respond({ error: 'could not use this tap' }, 500);
   }
-});
+}, { port: Number(Deno.env.get('PORT') ?? '8000') });

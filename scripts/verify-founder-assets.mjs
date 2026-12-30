@@ -5,13 +5,9 @@ import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';
 import { publicKey } from '@metaplex-foundation/umi';
 import { fetchAsset, mplCore } from '@metaplex-foundation/mpl-core';
 import { readFileSync } from 'node:fs';
+import { ownerAgrees } from './ownership.mjs';
 
-export function ownerAgrees({ dbOwner, chainOwner, custody, escrow, appliedDeposit }) {
-  if (dbOwner === 'unclaimed') return chainOwner === custody;
-  if (escrow && chainOwner === escrow && dbOwner !== escrow && appliedDeposit) return true;
-  if (escrow && dbOwner === escrow) return chainOwner === escrow;
-  return chainOwner === dbOwner;
-}
+export { ownerAgrees };
 
 export function assertUniqueManifest(manifest, rows) {
   if (!Array.isArray(manifest) || manifest.length !== 75) throw new Error('manifest must list 75 physical cards');
@@ -47,7 +43,8 @@ if (isMain) {
   const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const supabase = createClient(url, key);
   const { data, error } = await supabase.from('powerup_cards').select('id, serial, kind, nfc_serial, mint_address, owner_wallet, chain_status, sdm_bound').eq('edition', 'founder');
-  const deposits = await supabase.from('powerup_receipts').select('card_id, accepted, deposit_state').eq('accepted', true);
+  const deposits = await supabase.from('powerup_receipts').select('card_id, accepted, deposit_state, reconciled');
+  const draws = await supabase.from('powerup_draws').select('card_id, recipient, transfer_status, transfer_sig, transfer_confirmed_at, match_id');
   const registry = await supabase.from('cards').select('uid_hex, status, card_type').eq('card_type', 'ntag424');
   if (error) {
     console.error(error.message);
@@ -79,9 +76,10 @@ if (isMain) {
     let expectedOwner = dbOwner;
     if (dbOwner === 'unclaimed') expectedOwner = custody;
     else if (escrow && dbOwner === escrow) expectedOwner = escrow;
-    const appliedDeposit = (deposits.data ?? []).some((receipt) => receipt.card_id === row.id && receipt.accepted && receipt.deposit_state === 'applied');
+    const openDeposit = (deposits.data ?? []).some((receipt) => receipt.card_id === row.id && !receipt.reconciled && ['broadcast', 'confirmed', 'return_pending'].includes(String(receipt.deposit_state)));
+    const settled = (draws.data ?? []).find((draw) => draw.card_id === row.id && draw.transfer_status === 'transferred' && draw.transfer_sig && draw.transfer_confirmed_at && draw.recipient === dbOwner);
     const collectionAddress = asset.updateAuthority?.type === 'Collection' ? String(asset.updateAuthority.address) : '';
-    if (!ownerAgrees({ dbOwner, chainOwner: owner, custody, escrow, appliedDeposit }) || collectionAddress !== collection) continue;
+    if (!ownerAgrees({ dbOwner, chainOwner: owner, custody, escrow, openDeposit, settledRecipient: settled?.recipient }) || collectionAddress !== collection) continue;
     matched += 1;
   }
   const report = {

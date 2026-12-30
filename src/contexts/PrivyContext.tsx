@@ -37,7 +37,7 @@ export interface PrivyWallet {
   publicKey: PublicKey | null;
   address: string | null;
   sendTransaction: ((tx: Transaction) => Promise<string>) | null;
-  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string, persistSignature?: (signature: string, signedTransaction: string) => Promise<void>) => Promise<string>) | null;
+  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string, persistSignature?: (signature: string, signedTransaction: string) => Promise<string | void>) => Promise<string>) | null;
   getAccessToken: () => Promise<string | null>;
   signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   connected: boolean;
@@ -215,7 +215,7 @@ function WalletInner({ children }: { children: ReactNode }) {
     return async (
       tx: Transaction | import('@solana/web3.js').VersionedTransaction,
       receiptId: string,
-      persistSignature?: (signature: string, signedTransaction: string) => Promise<void>,
+      persistSignature?: (signature: string, signedTransaction: string) => Promise<string | void>,
     ): Promise<string> => {
       if (!receiptId) throw new Error('play receipt required');
       const serialized = 'version' in tx
@@ -238,8 +238,8 @@ function WalletInner({ children }: { children: ReactNode }) {
       if (!signature) throw new Error('signed asset transfer required');
       let binary = '';
       for (const byte of signedBytes) binary += String.fromCharCode(byte);
-      await persistSignature(signature, btoa(binary));
-      return signature;
+      const persisted = await persistSignature(signature, btoa(binary));
+      return typeof persisted === 'string' && persisted ? persisted : signature;
     };
   }, [activeWallet, publicKey, signAndSendTransaction, signTransaction]);
 
@@ -326,7 +326,22 @@ const E2EWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     publicKey,
     address: publicKey?.toBase58() ?? null,
     sendTransaction,
-    playAndPass: sendTransaction ? async () => 'e2e-play-receipt' : null,
+    playAndPass: sendTransaction && keypair ? async (tx, receiptId, persistSignature) => {
+      if (!receiptId) throw new Error('play receipt required');
+      const { VersionedTransaction } = await import('@solana/web3.js');
+      const serialized = 'version' in tx ? tx.serialize() : tx.serialize({ requireAllSignatures: false, verifySignatures: false });
+      const decoded = VersionedTransaction.deserialize(serialized);
+      decoded.sign([keypair]);
+      const signedBytes = decoded.serialize();
+      const bs58 = ((await import('bs58')) as { default: { encode: (b: Uint8Array) => string } }).default;
+      const rawSig = decoded.signatures.find((item) => item.some((byte) => byte !== 0)) ?? decoded.signatures[0];
+      const signature = rawSig ? bs58.encode(rawSig) : '';
+      if (!signature) throw new Error('signed asset transfer required');
+      let binary = '';
+      for (const byte of signedBytes) binary += String.fromCharCode(byte);
+      const persisted = persistSignature ? await persistSignature(signature, btoa(binary)) : signature;
+      return typeof persisted === 'string' && persisted ? persisted : signature;
+    } : null,
     getAccessToken: async () => (session ? `e2e:${session.userId}` : null),
     signMessage,
     connected: Boolean(session),
@@ -337,7 +352,7 @@ const E2EWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     user: null as PrivyWallet['user'],
     displayName: session?.displayName ?? 'Anon',
     connection,
-  }), [publicKey, sendTransaction, signMessage, session, login, logout]);
+  }), [publicKey, sendTransaction, signMessage, session, login, logout, keypair]);
 
   return (
     <PrivyWalletContext.Provider value={value}>

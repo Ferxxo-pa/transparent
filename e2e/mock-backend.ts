@@ -757,6 +757,32 @@ async function handleCardRoom(req: http.IncomingMessage, res: http.ServerRespons
   }
   const wallet = String(body.wallet ?? '');
   if (!wallet) return json(res, 400, { error: 'wallet required' });
+  if (body.nfc) {
+    seedCustody();
+    const card = db.powerup_cards.find((row) => row.nfc_serial === body.nfc);
+    if (!card) return json(res, 404, { error: 'not a power-up card' });
+    if (card.owner_wallet === 'unclaimed') {
+      card.owner_wallet = wallet;
+      card.first_finder = wallet;
+      card.edition = 'e2e';
+      db.powerup_history.push({ card_id: card.id, from_wallet: 'custody', to_wallet: wallet, event: 'claim' });
+      if (body.reservation) tapReservations.delete(String(body.reservation));
+      return json(res, 200, { ok: true, action: 'claim-powerup', tapState: 'first_claim', card, firstFinder: wallet, currentHolder: wallet, history: [] });
+    }
+    const history = db.powerup_history.filter((row) => row.card_id === card.id);
+    const tapState = card.owner_wallet === wallet ? 'current_owner' : 'former_owner';
+    if (body.reservation) tapReservations.delete(String(body.reservation));
+    return json(res, 200, {
+      ok: true,
+      action: 'claim-powerup',
+      tapState,
+      journey: tapState !== 'first_claim',
+      card,
+      history,
+      firstFinder: card.first_finder ?? null,
+      currentHolder: card.owner_wallet,
+    });
+  }
   const savedAt = Number(body.savedAt ?? 0);
   if (!savedAt || Date.now() - savedAt > 30_000) {
     return json(res, 409, { error: 'Tap your card again to get a fresh link' });
@@ -848,6 +874,7 @@ const server = http.createServer(async (req, res) => {
     }
     db.card_claim_rate.clear();
     seedCard();
+    seedCustody();
     return json(res, 200, { ok: true });
   }
   if (url.pathname === '/e2e/mint-sun' && req.method === 'POST') {
@@ -973,11 +1000,7 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true, powerups: last });
   }
   if (url.pathname === '/functions/v1/claim-powerup' && req.method === 'POST') {
-    const body = await readBody(req) as Row;
-    const wallet = String(body.wallet ?? '');
-    if (!wallet) return json(res, 400, { error: 'wallet required' });
-    claimCustody(wallet);
-    return json(res, 200, { ok: true });
+    return json(res, 404, { error: 'use card-room to claim a physical card' });
   }
   if (url.pathname.startsWith('/functions/v1/powerup-escrow') && req.method === 'POST') {
     if (!String(req.headers.authorization ?? '').startsWith('Bearer ') || !req.headers['x-privy-token']) {
@@ -1028,10 +1051,13 @@ const server = http.createServer(async (req, res) => {
           deposit_state: 'unsigned',
         });
       }
-      const bytes = await buildCoreEscrowTransaction({ rpc: 'https://api.devnet.solana.com', asset, owner, escrow });
+      const bytes = await buildCoreEscrowTransaction({ rpc: 'https://api.devnet.solana.com', asset, owner, escrow, feePayer: escrow });
       const transaction = Buffer.from(bytes).toString('base64');
       const intent = db.powerup_receipts.find((r) => r.id === id);
-      if (intent) intent.transaction = transaction;
+      if (intent) {
+        intent.transaction = transaction;
+        intent.prepared_tx = transaction;
+      }
       return json(res, 200, {
         ok: true,
         chainRequired: true,
@@ -1043,17 +1069,34 @@ const server = http.createServer(async (req, res) => {
     }
     if (body.action === 'record') {
       if (!prior?.intent_locked || !body.txSig) return json(res, 409, { error: 'play intent required' });
-      if (prior.pending_sig && prior.pending_sig !== body.txSig) return json(res, 409, { error: 'the first recorded signature is immutable' });
-      prior.pending_sig = prior.pending_sig ?? body.txSig;
-      prior.deposit_state = prior.deposit_state === 'unsigned' || !prior.deposit_state ? 'broadcast' : prior.deposit_state;
-      prior.transaction = body.transaction ?? prior.transaction;
+      if (prior.player_sig && prior.player_sig !== body.txSig) return json(res, 409, { error: 'the first player signature is immutable' });
+      prior.player_sig = prior.player_sig ?? body.txSig;
+      prior.signed_tx = body.transaction ?? prior.signed_tx;
       return json(res, 200, { ok: true, receipt: prior });
+    }
+    if (body.action === 'broadcast') {
+      if (!prior?.intent_locked) return json(res, 409, { error: 'play intent required' });
+      const submitted = String(body.signedTransaction || prior.signed_tx || '');
+      if (!submitted) return json(res, 400, { error: 'signed asset transfer required' });
+      if (prior.prepared_tx) {
+        const { VersionedTransaction } = await import('@solana/web3.js');
+        const prepared = VersionedTransaction.deserialize(Buffer.from(String(prior.prepared_tx), 'base64'));
+        const signed = VersionedTransaction.deserialize(Buffer.from(submitted, 'base64'));
+        if (Buffer.compare(Buffer.from(prepared.message.serialize()), Buffer.from(signed.message.serialize())) !== 0) {
+          return json(res, 409, { error: 'submitted transaction does not match the prepared deposit' });
+        }
+      }
+      prior.player_sig = prior.player_sig ?? body.txSig;
+      prior.signed_tx = submitted;
+      prior.pending_sig = prior.pending_sig ?? `sponsor-${prior.id}-${randomUUID()}`;
+      prior.deposit_state = 'broadcast';
+      return json(res, 200, { ok: true, signature: prior.pending_sig });
     }
     if (body.action === 'accept' || body.action === 'confirm') {
       if (!prior?.intent_locked) return json(res, 409, { error: 'play intent required' });
-      const txSig = String(body.txSig || prior.pending_sig || '');
+      const txSig = String(prior.pending_sig || body.txSig || '');
       if (!txSig) return json(res, 400, { error: 'signed asset transfer required' });
-      const transaction = String(body.transaction || prior.transaction || '');
+      const transaction = String(prior.prepared_tx || body.transaction || prior.transaction || '');
       if (!transaction) return json(res, 400, { error: 'confirmed transaction is not a Core TransferV1' });
       try {
         const { decodeCoreTransfer } = await import('../src/lib/coreEscrow.ts');
@@ -1064,7 +1107,7 @@ const server = http.createServer(async (req, res) => {
       } catch {
         return json(res, 409, { error: 'confirmed transaction is not a Core TransferV1' });
       }
-      if (prior.pending_sig && prior.pending_sig !== txSig) return json(res, 409, { error: 'the first recorded signature is immutable' });
+      if (prior.pending_sig && body.txSig && prior.pending_sig !== body.txSig && prior.player_sig !== body.txSig) return json(res, 409, { error: 'the first recorded signature is immutable' });
       if (txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });
       if (db.powerup_receipts.some((row) => row.id !== prior.id && (row.pending_sig === txSig || row.tx_sig === txSig))) {
         return json(res, 409, { error: 'this deposit signature was already used' });

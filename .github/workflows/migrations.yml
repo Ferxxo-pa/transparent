@@ -69,6 +69,15 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
           PGPASSWORD: postgres
         run: node scripts/round9-lifecycle.mjs
+      - name: Round 11 real handler lifecycle
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+          PGPASSWORD: postgres
+        run: node scripts/round11-lifecycle.mjs
+      - name: Round 11 signature, return, and draw uniqueness
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round11-regression.sql
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:
@@ -96,3 +105,7 @@ jobs:
           deno check --node-modules-dir=none supabase/functions/runtime-config/index.ts
       - name: Staging deploy simulated CLI checks
         run: bash scripts/staging-deploy.test.sh
+      - name: Install Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Multiplayer Playwright
+        run: npm run test:e2e

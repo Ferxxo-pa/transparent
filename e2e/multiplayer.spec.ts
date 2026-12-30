@@ -103,7 +103,17 @@ async function startGame(host: Page, players: Page[]) {
   const seated = await fetch(`${BACKEND}/rest/v1/players?select=wallet_address,game_id`).then((r) => r.json()) as Array<{ wallet_address: string; game_id: string }>;
   const gameId = games[games.length - 1]?.id;
   for (const player of seated.filter((row) => row.game_id === gameId)) {
-    await fetch(`${BACKEND}/functions/v1/claim-powerup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ wallet: player.wallet_address }) });
+    for (const kind of ['reverse', 'double', 'crack']) {
+      const custody = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,nfc_serial,owner_wallet,kind`).then((r) => r.json()) as Array<{ id: string; nfc_serial?: string; owner_wallet?: string; kind?: string }>;
+      const card = custody.find((row) => row.kind === kind && row.owner_wallet === 'unclaimed' && row.nfc_serial);
+      if (!card?.nfc_serial) continue;
+      const claimed = await fetch(`${BACKEND}/functions/v1/card-room`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer e2e-anon-key', 'x-privy-token': 'e2e:claim' },
+        body: JSON.stringify({ wallet: player.wallet_address, nfc: card.nfc_serial, savedAt: Date.now(), dev: true }),
+      });
+      if (!claimed.ok) throw new Error(`card-room claim failed for ${card.nfc_serial}`);
+    }
   }
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
@@ -648,6 +658,7 @@ test('scheduled recovery finishes an abandoned match after every browser closes'
 
 test('rematch keeps the room, players, and circulated owners', async ({ browser }) => {
   test.setTimeout(180_000);
+  await resetBackend();
   const { host, p1, p2, code } = await seatClassic(browser);
   const pages = [host.page, p1.page, p2.page];
   let guest = p1.page;
@@ -678,6 +689,7 @@ test('rematch keeps the room, players, and circulated owners', async ({ browser 
 
 test('one reverse asset moves through three games and three owners', async ({ browser }) => {
   test.setTimeout(240_000);
+  await resetBackend();
   const { host, p1, p2 } = await seatClassic(browser);
   const pages = [host.page, p1.page, p2.page];
   const owners: string[] = [];
@@ -760,7 +772,7 @@ test('one reverse asset moves through three games and three owners', async ({ br
   const cardDraws = draws.filter((row) => row.card_id === cardId && row.transfer_status === 'transferred');
   expect(cardDraws).toHaveLength(3);
   expect(cardDraws.map((row) => row.recipient)).toEqual(owners);
-  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=from_wallet,to_wallet,card_id`).then((r) => r.json()) as Array<{ from_wallet?: string; to_wallet?: string; card_id?: string }>;
-  expect(history.filter((row) => row.card_id === cardId)).toHaveLength(3);
+  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=from_wallet,to_wallet,card_id,event`).then((r) => r.json()) as Array<{ from_wallet?: string; to_wallet?: string; card_id?: string; event?: string }>;
+  expect(history.filter((row) => row.card_id === cardId && row.event === 'transfer')).toHaveLength(3);
   await closeAll(host, p1, p2);
 });

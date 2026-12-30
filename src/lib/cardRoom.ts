@@ -5,7 +5,9 @@ export interface CardRoomResult {
   action?: 'create' | 'join' | 'rejoin' | 'claim-powerup';
   card?: { id: string; serial: string; kind: string; owner_wallet: string; first_finder?: string | null; games_played?: number; tables_played?: number; uses?: number };
   journey?: boolean;
+  tapState?: 'first_claim' | 'current_owner' | 'former_owner';
   firstFinder?: string | null;
+  currentHolder?: string | null;
   history?: Array<{ from_wallet?: string | null; to_wallet?: string | null; event?: string }>;
   roomCode?: string;
   gameId?: string;

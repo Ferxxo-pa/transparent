@@ -35,6 +35,19 @@ if [[ "$STAGE" == "before-replay" ]]; then
   owner=$(psql "$DATABASE_URL" -At -c "select owner_wallet from public.powerup_cards where id = '$CARD_ID';")
   [[ "$owner" == "$RECIPIENT" ]] || fail "database owner is $owner, expected $RECIPIENT"
   chain_owner=$(chain_owner_of "$mint")
+  DB_OWNER="$owner" CHAIN_OWNER="$chain_owner" RECIPIENT="$RECIPIENT" FOUNDER_CUSTODY="${FOUNDER_CUSTODY:-}" ESCROW="${ESCROW:-}" \
+    node --input-type=module -e "
+      import { ownerAgrees } from './scripts/ownership.mjs';
+      const ok = ownerAgrees({
+        dbOwner: process.env.DB_OWNER,
+        chainOwner: process.env.CHAIN_OWNER,
+        custody: process.env.FOUNDER_CUSTODY || '',
+        escrow: process.env.ESCROW || '',
+        openDeposit: false,
+        settledRecipient: process.env.RECIPIENT,
+      });
+      if (!ok) process.exit(1);
+    " || fail "shared ownership verifier rejected db=$owner chain=$chain_owner"
   [[ "$chain_owner" == "$RECIPIENT" ]] || fail "chain owner is $chain_owner, expected $RECIPIENT"
 elif [[ "$STAGE" == "after-replay" ]]; then
   [[ -n "${NEXT_MATCH_ID:-}" ]] || fail "NEXT_MATCH_ID is required after replay"
@@ -45,18 +58,21 @@ elif [[ "$STAGE" == "after-replay" ]]; then
   [[ "$deposit" == "1" ]] || fail "second deposit was not confirmed for $CARD_ID"
   owner=$(psql "$DATABASE_URL" -At -c "select owner_wallet from public.powerup_cards where id = '$CARD_ID';")
   chain_owner=$(chain_owner_of "$mint")
-  if [[ "$owner" != "$chain_owner" && ! ( "$owner" == "unclaimed" && -n "${FOUNDER_CUSTODY:-}" && "$chain_owner" == "$FOUNDER_CUSTODY" ) ]]; then
-    fail "after replay, database owner $owner does not match chain owner $chain_owner"
-  fi
-  if [[ -n "${NEXT_RECIPIENT:-}" && "$owner" == "$NEXT_RECIPIENT" && "$chain_owner" == "$NEXT_RECIPIENT" ]]; then
-    :
-  elif [[ -n "${ESCROW:-}" && "$owner" == "$ESCROW" && "$chain_owner" == "$ESCROW" ]]; then
-    :
-  elif [[ "$owner" != "unclaimed" && "$chain_owner" == "$owner" ]]; then
-    :
-  else
-    fail "after replay, owner is db=$owner chain=$chain_owner, expected custody, player, or escrow with DB and chain agreement"
-  fi
+  open_deposit=$(psql "$DATABASE_URL" -At -c "select count(*) from public.powerup_receipts where card_id = '$CARD_ID' and reconciled = false and deposit_state in ('broadcast','confirmed','return_pending');")
+  DB_OWNER="$owner" CHAIN_OWNER="$chain_owner" FOUNDER_CUSTODY="${FOUNDER_CUSTODY:-}" ESCROW="${ESCROW:-}" OPEN_DEPOSIT="$open_deposit" NEXT_RECIPIENT="${NEXT_RECIPIENT:-}" \
+    node --input-type=module -e "
+      import { ownerAgrees } from './scripts/ownership.mjs';
+      const openDeposit = process.env.OPEN_DEPOSIT !== '0';
+      const ok = ownerAgrees({
+        dbOwner: process.env.DB_OWNER,
+        chainOwner: process.env.CHAIN_OWNER,
+        custody: process.env.FOUNDER_CUSTODY || '',
+        escrow: process.env.ESCROW || '',
+        openDeposit,
+        settledRecipient: openDeposit ? '' : (process.env.NEXT_RECIPIENT || process.env.DB_OWNER),
+      });
+      if (!ok) process.exit(1);
+    " || fail "after replay, shared ownership verifier rejected db=$owner chain=$chain_owner"
 else
   fail "STAGE must be before-replay or after-replay"
 fi

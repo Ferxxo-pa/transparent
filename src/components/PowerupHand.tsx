@@ -39,10 +39,15 @@ export const PowerupHand: React.FC = () => {
   });
   const targetName = gameState.players.find((p) => p.id === targetId)?.name ?? null;
 
+  const rotateAttempt = (cardId: string, round: number) => {
+    const attemptKey = `transparent_play_attempt:${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${cardId}:${wallet}:${round}`;
+    sessionStorage.removeItem(attemptKey);
+  };
+
   const play = async (card: PowerupCard) => {
     const round = gameState.currentRound ?? 0;
     const attemptKey = `transparent_play_attempt:${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}`;
-    const receipt = sessionStorage.getItem(attemptKey) || `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}:${crypto.randomUUID()}`;
+    let receipt = sessionStorage.getItem(attemptKey) || `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}:${crypto.randomUUID()}`;
     sessionStorage.setItem(attemptKey, receipt);
     if (!playAndPass) { setPlayError('wallet is not ready'); return; }
     const plays = gameState.powerupState?.plays ?? [];
@@ -74,9 +79,13 @@ export const PowerupHand: React.FC = () => {
       const cancelled = await callEscrow({ action: 'cancel', receiptId: pendingReceipt.id, gameId: gameState.gameId, wallet });
       if (!cancelled.ok) {
         const cancelledBody = await cancelled.json().catch(() => null) as { error?: string } | null;
+        rotateAttempt(card.id, round);
         setPlayError(cancelledBody?.error || 'could not cancel the unsigned deposit');
         return;
       }
+      rotateAttempt(card.id, round);
+      receipt = `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}:${crypto.randomUUID()}`;
+      sessionStorage.setItem(attemptKey, receipt);
     } else if (pendingReceipt?.id) {
       const resumed = await callEscrow({
         action: 'confirm',
@@ -94,6 +103,7 @@ export const PowerupHand: React.FC = () => {
         return;
       }
       if (resumedBody?.reconciled) {
+        rotateAttempt(card.id, round);
         setPlayError('the round ended before this deposit could play');
         return;
       }
@@ -108,22 +118,23 @@ export const PowerupHand: React.FC = () => {
       return;
     }
     const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow, sponsor: prepared.escrow });
-    const txSig = await playAndPass(tx, receipt, async (signature, signedTransaction) => {
-      const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig: signature, transaction: prepared.transaction });
-      if (!recorded.ok) {
-        const recordedBody = await recorded.json().catch(() => null) as { error?: string } | null;
-        throw new Error(recordedBody?.error || 'the deposit is still confirming');
-      }
-      const broadcast = await callEscrow({ action: 'broadcast', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig: signature, signedTransaction });
-      if (!broadcast.ok) {
-        const broadcastBody = await broadcast.json().catch(() => null) as { error?: string } | null;
-        throw new Error(broadcastBody?.error || 'the deposit is still confirming');
-      }
-    });
-    const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig, transaction: prepared.transaction });
-    if (!recorded.ok) {
-      const recordedBody = await recorded.json().catch(() => null) as { error?: string } | null;
-      setPlayError(recordedBody?.error || 'the deposit is still confirming');
+    let txSig = '';
+    try {
+      txSig = await playAndPass(tx, receipt, async (signature, signedTransaction) => {
+        const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig: signature, transaction: signedTransaction });
+        if (!recorded.ok) {
+          const recordedBody = await recorded.json().catch(() => null) as { error?: string } | null;
+          throw new Error(recordedBody?.error || 'the deposit is still confirming');
+        }
+        const broadcast = await callEscrow({ action: 'broadcast', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig: signature, signedTransaction });
+        const broadcastBody = await broadcast.json().catch(() => null) as { error?: string; signature?: string } | null;
+        if (!broadcast.ok || !broadcastBody?.signature) {
+          throw new Error(broadcastBody?.error || 'the deposit is still confirming');
+        }
+        return broadcastBody.signature;
+      });
+    } catch (err) {
+      setPlayError(err instanceof Error ? err.message : 'the deposit is still confirming');
       return;
     }
     const accepted = await callEscrow({
@@ -138,10 +149,12 @@ export const PowerupHand: React.FC = () => {
     });
     const payload = await accepted.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; phase_deadline_at?: string | null }; reconciled?: boolean; error?: string } | null;
     if (!accepted.ok) {
+      if (/expired|failed|closed|returned/i.test(payload?.error ?? '')) rotateAttempt(card.id, round);
       setPlayError(payload?.error || 'the card did not play');
       return;
     }
     if (payload?.reconciled) {
+      rotateAttempt(card.id, round);
       setPlayError('the round ended before this deposit could play');
       return;
     }
@@ -190,7 +203,9 @@ export const PowerupHand: React.FC = () => {
                     const card = picked;
                     setPicked(null);
                     setOpen(false);
-                    void play(card);
+                    void play(card).catch((err) => {
+                      setPlayError(err instanceof Error ? err.message : 'the card did not play');
+                    });
                   }}
                 >
                   play & pass

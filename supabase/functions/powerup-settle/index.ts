@@ -191,4 +191,4 @@ serve(async (req) => {
     if (schedError) return respond({ ok: false, scheduled, failures, error: schedError.message }, 500);
   }
   return respond({ ok: !incomplete, scheduled, powerups: last, failures }, incomplete ? 409 : 200);
-});
+}, { port: Number(Deno.env.get('PORT') ?? '8000') });

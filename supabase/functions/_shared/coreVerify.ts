@@ -21,6 +21,7 @@ export async function verifyCoreMove(
   mint: string,
   recipient: string,
   source?: string,
+  opts?: { afterUnix?: number },
 ): Promise<CoreMoveCheck> {
   const status = (await umi.rpc.getSignatureStatuses([base58.serialize(signature)], { searchTransactionHistory: true }))?.[0];
   if (!status) return { ok: false, missing: true, error: 'transfer signature not found' };
@@ -30,6 +31,10 @@ export async function verifyCoreMove(
   }
   const fetched = await umi.rpc.getTransaction(base58.serialize(signature));
   if (!fetched || fetched.meta?.err) return { ok: false, failed: Boolean(fetched?.meta?.err), missing: !fetched, error: 'transfer transaction missing' };
+  const blockTime = (fetched as { blockTime?: number | null }).blockTime;
+  if (opts?.afterUnix && blockTime && Number(blockTime) < opts.afterUnix) {
+    return { ok: false, error: 'confirmed transfer is older than this intent' };
+  }
   const message = messageOf(fetched);
   if (!message) return { ok: false, error: 'transfer transaction missing' };
   let decoded;
@@ -62,7 +67,7 @@ export async function findCoreMove(
     if (!row.signature || row.err) continue;
     if (opts?.consumed?.has(row.signature)) continue;
     if (opts?.afterUnix && row.blockTime && row.blockTime < opts.afterUnix) continue;
-    const verified = await verifyCoreMove(umi, row.signature, mint, recipient, source);
+    const verified = await verifyCoreMove(umi, row.signature, mint, recipient, source, { afterUnix: opts?.afterUnix });
     if (verified.ok) return row.signature;
   }
   return null;

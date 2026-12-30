@@ -52,10 +52,12 @@ test('real SDK claim and settlement transfers name the signing authority', async
 test('founder ownership accepts an applied deposit still sitting in escrow', () => {
   const custody = 'custody';
   const escrow = 'escrow';
-  assert.equal(ownerAgrees({ dbOwner: 'unclaimed', chainOwner: custody, custody, escrow, appliedDeposit: false }), true);
-  assert.equal(ownerAgrees({ dbOwner: 'alice', chainOwner: 'alice', custody, escrow, appliedDeposit: false }), true);
-  assert.equal(ownerAgrees({ dbOwner: 'alice', chainOwner: escrow, custody, escrow, appliedDeposit: true }), true);
-  assert.equal(ownerAgrees({ dbOwner: 'alice', chainOwner: escrow, custody, escrow, appliedDeposit: false }), false);
+  assert.equal(ownerAgrees({ dbOwner: 'unclaimed', chainOwner: custody, custody, escrow, openDeposit: false }), true);
+  assert.equal(ownerAgrees({ dbOwner: 'alice', chainOwner: 'alice', custody, escrow, openDeposit: false }), true);
+  assert.equal(ownerAgrees({ dbOwner: 'alice', chainOwner: escrow, custody, escrow, openDeposit: true }), true);
+  assert.equal(ownerAgrees({ dbOwner: 'alice', chainOwner: escrow, custody, escrow, openDeposit: false }), false);
+  assert.equal(ownerAgrees({ dbOwner: 'bob', chainOwner: 'bob', custody, escrow, openDeposit: false, settledRecipient: 'bob' }), true);
+  assert.equal(ownerAgrees({ dbOwner: 'bob', chainOwner: escrow, custody, escrow, openDeposit: false, settledRecipient: 'bob' }), false);
 });
 
 test('browser writes keep canonical mode names', () => {
