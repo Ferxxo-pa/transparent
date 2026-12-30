@@ -52,6 +52,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round8-regression.sql
+      - name: Round 10 deposit retry, signature reuse, and retap
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round10-regression.sql
       - name: Round 10 browser mode names across two rounds
         env:
           PGPASSWORD: postgres

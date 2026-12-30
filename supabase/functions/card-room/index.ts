@@ -178,14 +178,15 @@ serve(async (req) => {
       const message = err instanceof Error ? err.message : 'log in to use this card';
       return respond({ error: message }, message.includes('does not own') ? 403 : 401);
     }
-    const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status, nfc_serial').eq('nfc_serial', uid).maybeSingle();
+    const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status, nfc_serial, first_finder, games_played, tables_played, uses').eq('nfc_serial', uid).maybeSingle();
     if (powerup) {
       const { data: claim, error: claimError } = await supabase.rpc('begin_powerup_claim', { p_uid: uid, p_wallet: wallet });
       if (claimError || !claim) return respond({ error: claimError?.message ?? 'could not start the claim' }, 409);
       const started = Array.isArray(claim) ? claim[0] : claim;
       if (started.status === 'claimed') {
         const { data: owned } = await supabase.from('powerup_cards').select('*').eq('id', started.card_id).maybeSingle();
-        return respond({ ok: true, action: 'claim-powerup', card: owned });
+        const { data: history } = await supabase.from('powerup_history').select('from_wallet, to_wallet, event, created_at, tx_sig').eq('card_id', started.card_id).order('created_at', { ascending: true });
+        return respond({ ok: true, action: 'claim-powerup', journey: owned?.owner_wallet !== wallet, card: owned, history: history ?? [], firstFinder: owned?.first_finder ?? null });
       }
       const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
         method: 'POST',

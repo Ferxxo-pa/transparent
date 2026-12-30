@@ -24,10 +24,11 @@ export function decodeCoreTransfer(input: Uint8Array | { accounts?: unknown[]; i
     const indexes: number[] = ix.accountIndexes ?? [];
     const accounts = indexes.map((index) => keys[index]);
     if (accounts.length < 5) throw new Error('Core TransferV1 is missing account roles');
+    const authority = !accounts[3] || accounts[3] === CORE_PROGRAM ? accounts[2]! : accounts[3]!;
     return {
       asset: accounts[0]!,
       payer: accounts[2]!,
-      authority: accounts[3]!,
+      authority,
       newOwner: accounts[4]!,
       feePayer: keys[0]!,
     };

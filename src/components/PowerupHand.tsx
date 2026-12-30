@@ -41,7 +41,9 @@ export const PowerupHand: React.FC = () => {
 
   const play = async (card: PowerupCard) => {
     const round = gameState.currentRound ?? 0;
-    const receipt = `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}`;
+    const attemptKey = `transparent_play_attempt:${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}`;
+    const receipt = sessionStorage.getItem(attemptKey) || `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}:${crypto.randomUUID()}`;
+    sessionStorage.setItem(attemptKey, receipt);
     if (!playAndPass) { setPlayError('wallet is not ready'); return; }
     const plays = gameState.powerupState?.plays ?? [];
     if (!canPlayPowerup({ plays, wallet, round })) { setPlayError('one card a round, two a game'); return; }
@@ -96,6 +98,7 @@ export const PowerupHand: React.FC = () => {
         return;
       }
       await playPowerup(pendingReceipt.card_id ?? card.id, resumedBody?.result ?? undefined);
+      sessionStorage.removeItem(attemptKey);
       return;
     }
     const preparedRes = await callEscrow({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round });
@@ -104,12 +107,17 @@ export const PowerupHand: React.FC = () => {
       setPlayError(prepared?.error || 'could not prepare the card');
       return;
     }
-    const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow });
-    const txSig = await playAndPass(tx, receipt, async (signature) => {
+    const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow, sponsor: prepared.escrow });
+    const txSig = await playAndPass(tx, receipt, async (signature, signedTransaction) => {
       const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig: signature, transaction: prepared.transaction });
       if (!recorded.ok) {
         const recordedBody = await recorded.json().catch(() => null) as { error?: string } | null;
         throw new Error(recordedBody?.error || 'the deposit is still confirming');
+      }
+      const broadcast = await callEscrow({ action: 'broadcast', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig: signature, signedTransaction });
+      if (!broadcast.ok) {
+        const broadcastBody = await broadcast.json().catch(() => null) as { error?: string } | null;
+        throw new Error(broadcastBody?.error || 'the deposit is still confirming');
       }
     });
     const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig, transaction: prepared.transaction });
@@ -138,6 +146,7 @@ export const PowerupHand: React.FC = () => {
       return;
     }
     await playPowerup(card.id, payload?.result);
+    sessionStorage.removeItem(attemptKey);
   };
 
   return (

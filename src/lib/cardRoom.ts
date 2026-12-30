@@ -3,7 +3,10 @@ import { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } from './config';
 export interface CardRoomResult {
   ok: boolean;
   action?: 'create' | 'join' | 'rejoin' | 'claim-powerup';
-  card?: { id: string; serial: string; kind: string; owner_wallet: string };
+  card?: { id: string; serial: string; kind: string; owner_wallet: string; first_finder?: string | null; games_played?: number; tables_played?: number; uses?: number };
+  journey?: boolean;
+  firstFinder?: string | null;
+  history?: Array<{ from_wallet?: string | null; to_wallet?: string | null; event?: string }>;
   roomCode?: string;
   gameId?: string;
   error?: string;

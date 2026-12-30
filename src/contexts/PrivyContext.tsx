@@ -37,7 +37,7 @@ export interface PrivyWallet {
   publicKey: PublicKey | null;
   address: string | null;
   sendTransaction: ((tx: Transaction) => Promise<string>) | null;
-  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string, persistSignature?: (signature: string) => Promise<void>) => Promise<string>) | null;
+  playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string, persistSignature?: (signature: string, signedTransaction: string) => Promise<void>) => Promise<string>) | null;
   getAccessToken: () => Promise<string | null>;
   signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   connected: boolean;
@@ -215,7 +215,7 @@ function WalletInner({ children }: { children: ReactNode }) {
     return async (
       tx: Transaction | import('@solana/web3.js').VersionedTransaction,
       receiptId: string,
-      persistSignature?: (signature: string) => Promise<void>,
+      persistSignature?: (signature: string, signedTransaction: string) => Promise<void>,
     ): Promise<string> => {
       if (!receiptId) throw new Error('play receipt required');
       const serialized = 'version' in tx
@@ -224,31 +224,22 @@ function WalletInner({ children }: { children: ReactNode }) {
       const chain = SOLANA_NETWORK === 'mainnet-beta' ? 'solana:mainnet-beta' : 'solana:devnet';
       if (chain !== 'solana:devnet') throw new Error('power-up plays are devnet only');
       const bs58 = ((await import('bs58')) as { default: { encode: (b: Uint8Array) => string } }).default;
-      if (signTransaction && persistSignature) {
-        const signed = await signTransaction({
-          transaction: serialized,
-          wallet: activeWallet,
-          chain,
-        } as Parameters<typeof signTransaction>[0]);
-        const signedBytes = signed.signedTransaction;
-        const { VersionedTransaction } = await import('@solana/web3.js');
-        const decoded = VersionedTransaction.deserialize(signedBytes);
-        const rawSig = decoded.signatures[0];
-        const signature = rawSig ? bs58.encode(rawSig) : '';
-        if (!signature) throw new Error('signed asset transfer required');
-        await persistSignature(signature);
-        await connection.sendRawTransaction(signedBytes, { skipPreflight: false, preflightCommitment: 'confirmed' });
-        return signature;
-      }
-      const result = await signAndSendTransaction({
+      if (!signTransaction || !persistSignature) throw new Error('wallet is not ready');
+      const signed = await signTransaction({
         transaction: serialized,
         wallet: activeWallet,
         chain,
-        options: { sponsor: true, uiOptions: { showWalletUIs: false } },
-      } as Parameters<typeof signAndSendTransaction>[0]);
-      const sig = (result as { signature: unknown }).signature;
-      if (typeof sig === 'string') return sig;
-      return bs58.encode(sig as Uint8Array);
+      } as Parameters<typeof signTransaction>[0]);
+      const signedBytes = signed.signedTransaction;
+      const { VersionedTransaction } = await import('@solana/web3.js');
+      const decoded = VersionedTransaction.deserialize(signedBytes);
+      const rawSig = decoded.signatures.find((item) => item.some((byte) => byte !== 0)) ?? decoded.signatures[0];
+      const signature = rawSig ? bs58.encode(rawSig) : '';
+      if (!signature) throw new Error('signed asset transfer required');
+      let binary = '';
+      for (const byte of signedBytes) binary += String.fromCharCode(byte);
+      await persistSignature(signature, btoa(binary));
+      return signature;
     };
   }, [activeWallet, publicKey, signAndSendTransaction, signTransaction]);
 

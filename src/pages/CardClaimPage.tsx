@@ -225,7 +225,14 @@ const CardClaimInner: React.FC<{
       if (opened.action === 'claim-powerup') {
         sessionStorage.removeItem(TAP_KEY);
         sessionStorage.removeItem('transparent_tap_reservation');
-        setResult({ ok: true, granted: 0, balance: 0, card: { id: opened.card?.id ?? '', serial: opened.card?.serial ?? '', role: 'player' } });
+        setResult({
+          ok: true,
+          granted: 0,
+          balance: 0,
+          result: opened.journey ? 'other_owner_tap' : undefined,
+          card: { id: opened.card?.id ?? '', serial: opened.card?.serial ?? '', role: 'player' },
+        });
+        if (opened.firstFinder) setHolderName(opened.firstFinder);
         return;
       }
       if (!opened.roomCode) throw new Error('could not open the table');

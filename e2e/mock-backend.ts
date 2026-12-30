@@ -986,7 +986,7 @@ const server = http.createServer(async (req, res) => {
     const body = await readBody(req) as Row;
     const game = db.games.find((g) => g.id === body.gameId);
     if (body.action === 'pending') {
-      const receipt = [...db.powerup_receipts].reverse().find((r) => r.game_id === body.gameId && r.player_wallet === body.wallet && r.match_id === game?.match_id && !r.accepted && !r.reconciled && r.deposit_state !== 'returned' && r.deposit_state !== 'failed' && r.deposit_state !== 'expired') ?? null;
+      const receipt = [...db.powerup_receipts].reverse().find((r) => r.player_wallet === body.wallet && !r.accepted && !r.reconciled && r.deposit_state !== 'returned' && r.deposit_state !== 'failed' && r.deposit_state !== 'expired') ?? null;
       return json(res, 200, { ok: true, receipt });
     }
     const id = String(body.receiptId ?? '');
@@ -1065,12 +1065,16 @@ const server = http.createServer(async (req, res) => {
         return json(res, 409, { error: 'confirmed transaction is not a Core TransferV1' });
       }
       if (prior.pending_sig && prior.pending_sig !== txSig) return json(res, 409, { error: 'the first recorded signature is immutable' });
+      if (txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });
+      if (db.powerup_receipts.some((row) => row.id !== prior.id && (row.pending_sig === txSig || row.tx_sig === txSig))) {
+        return json(res, 409, { error: 'this deposit signature was already used' });
+      }
       prior.pending_sig = prior.pending_sig ?? txSig;
       prior.deposit_state = 'confirmed';
-      if (txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });
       if (!game) return json(res, 404, { error: 'missing game' });
       const kind = String(prior.intent_kind ?? card?.kind);
-      if (game.status === 'gameover' || game.current_round !== prior.round || (kind === 'reverse' && game.game_phase !== 'answering')) {
+      const bounty = Number((game.pot_raise as { bounty?: number } | undefined)?.bounty ?? 0);
+      if (game.status === 'gameover' || game.current_round !== prior.round || (kind === 'reverse' && game.game_phase !== 'answering') || (kind === 'double' && (game.game_phase !== 'answering' || bounty !== 20)) || (kind === 'crack' && !['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(String(game.game_phase)))) {
         prior.reconciled = true;
         prior.deposit_state = 'returned';
         return json(res, 200, { ok: true, reconciled: true, receipt: prior.id });

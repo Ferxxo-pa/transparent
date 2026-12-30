@@ -1,6 +1,10 @@
 #!/usr/bin/env node
 // Runs the real Deno settlement handler against Postgres and a simulated ledger.
 import http from 'node:http';
+import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';
+import { createNoopSigner, publicKey, signerIdentity } from '@metaplex-foundation/umi';
+import { mplCore, transfer } from '@metaplex-foundation/mpl-core';
+import { decodeCoreTransfer } from '../src/lib/coreEscrow.ts';
 import { spawn } from 'node:child_process';
 import pg from 'pg';
 
@@ -225,6 +229,17 @@ function assert(cond, message) {
 
 let child;
 try {
+  const umi = createUmi('https://api.devnet.solana.com').use(mplCore());
+  const custody = createNoopSigner(publicKey('11111111111111111111111111111112'));
+  umi.use(signerIdentity(custody));
+  const built = transfer(umi, {
+    asset: { publicKey: publicKey('11111111111111111111111111111113'), owner: publicKey(String(custody.publicKey)) },
+    newOwner: publicKey('11111111111111111111111111111114'),
+    authority: custody,
+    payer: custody,
+  }).setBlockhash('11111111111111111111111111111111');
+  const decoded = decodeCoreTransfer(Buffer.from(umi.transactions.serialize(built.build(umi))).toString('base64'));
+  assert(decoded.authority === String(custody.publicKey), 'real claim builder left authority implicit');
   await seed();
   confirmations = true;
   moveLedger = true;
@@ -264,15 +279,17 @@ try {
   assert((state.hands?.[recipient] ?? []).some((card) => card.id === 'life-card'), 'retry lost the recipient hand');
   assert((state.archive?.lifealice ?? []).some((card) => card.id === 'life-card'), 'retry lost the sender archive');
 
-  const inventory = (await pool.query(`select id from public.powerup_cards where owner_wallet = $1 and game_key = false`, [recipient])).rows;
+  const inventory = (await pool.query(`select id, serial, kind, owner_wallet, mint_address, chain_status from public.powerup_cards where owner_wallet = $1 and game_key = false`, [recipient])).rows
+    .filter((row) => row.mint_address && (row.chain_status === 'minted' || row.chain_status === 'transferred'));
   assert(inventory.some((row) => row.id === 'life-card'), 'next hand inventory did not load the circulated card');
+  const nextHand = inventory.map((row) => ({ id: row.id, serial: row.serial, kind: row.kind, ownerWallet: row.owner_wallet }));
 
   await withServer((client) => client.query(`
     update public.games set match_id = 'e9211111-1111-1111-1111-111111111111', status = 'playing', current_round = 0, game_phase = 'answering',
       current_hot_seat_player = $1,
       powerup_state = $2
     where id = 'd9111111-1111-1111-1111-111111111111'
-  `, [recipient, JSON.stringify({ roster: ['lifealice', 'lifemaya', 'liferio'], hands: { [recipient]: [{ id: 'life-card' }] }, plays: [] })]));
+  `, [recipient, JSON.stringify({ roster: ['lifealice', 'lifemaya', 'liferio'], hands: { [recipient]: nextHand }, plays: [] })]));
   await pool.query(`select public.register_play_intent('life-replay', 'd9111111-1111-1111-1111-111111111111', 'life-card', $1, 0)`, [recipient]);
   await pool.query(`select public.record_play_signature('life-replay', 'replay-sig')`);
   ledger.set('mint-life', 'escrow');

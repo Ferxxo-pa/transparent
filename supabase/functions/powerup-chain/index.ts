@@ -103,11 +103,14 @@ serve(async (req) => {
     }
     if (String(asset.owner) !== custody) return respond({ error: 'asset is not in founder custody' }, 409);
     const latest = await umi.rpc.getLatestBlockhash();
+    const custodySigner = createSignerFromKeypair(umi, keypair);
     const builder = transfer(umi, {
       asset,
       newOwner: publicKey(body.recipient),
       collection: { publicKey: publicKey(collection) },
-    });
+      authority: custodySigner,
+      payer: custodySigner,
+    }).setBlockhash(latest.blockhash);
     const signed = await builder.buildAndSign(umi);
     const signature = base58.deserialize(signed.signatures[0])[0];
     const { error: persistError } = await supabase.from('powerup_claims').update({
@@ -142,9 +145,9 @@ serve(async (req) => {
     if (!draw) return respond({ error: 'transfer does not match the persisted draw' }, 409);
     const { data: card } = await supabase.from('powerup_cards').select('mint_address, owner_wallet').eq('id', body.cardId).maybeSingle();
     if (!card?.mint_address) return respond({ error: 'card is not minted' }, 409);
-    const source = String(card.owner_wallet ?? '');
+    const escrow = String(keypair.publicKey);
     if (draw.transfer_sig) {
-      const verified = await confirmMove(draw.transfer_sig, card.mint_address, body.recipient, source === 'unclaimed' ? undefined : source);
+      const verified = await confirmMove(draw.transfer_sig, card.mint_address, body.recipient, escrow);
       if (verified.ok) {
         await supabase.from('powerup_draws').update({
           transfer_sig: verified.signature,
@@ -159,17 +162,20 @@ serve(async (req) => {
     }
     const asset = await fetchAsset(umi, card.mint_address);
     if (String(asset.owner) === body.recipient) {
-      const recovered = await findCoreMove(rpc, umi, card.mint_address, body.recipient);
+      const recovered = await findCoreMove(rpc, umi, card.mint_address, body.recipient, escrow);
       if (!recovered) return respond({ error: 'destination already holds the asset but the transfer is not confirmed' }, 409);
       await supabase.from('powerup_draws').update({ transfer_sig: recovered, transfer_confirmed_at: new Date().toISOString() }).eq('match_id', body.matchId).eq('card_id', body.cardId);
       return respond({ ok: true, stubbed: false, signature: recovered });
     }
     const latest = await umi.rpc.getLatestBlockhash();
+    const escrowSigner = createSignerFromKeypair(umi, keypair);
     const builder = transfer(umi, {
       asset,
       newOwner: publicKey(body.recipient),
       collection: { publicKey: publicKey(collection) },
-    });
+      authority: escrowSigner,
+      payer: escrowSigner,
+    }).setBlockhash(latest.blockhash);
     const signed = await builder.buildAndSign(umi);
     const signature = base58.deserialize(signed.signatures[0])[0];
     if (!signature) return respond({ error: 'transfer confirmation failed' }, 409);
@@ -190,7 +196,7 @@ serve(async (req) => {
     const sent = await umi.rpc.sendTransaction(signed);
     const confirmed = await builder.confirm(umi, sent);
     if (confirmed.value?.err) return respond({ error: 'transfer confirmation failed' }, 409);
-    const verified = await verifyCoreMove(umi, signature, card.mint_address, body.recipient);
+    const verified = await verifyCoreMove(umi, signature, card.mint_address, body.recipient, escrow);
     if (!verified.ok) return respond({ error: verified.error }, 409);
     await supabase.from('powerup_draws').update({ transfer_confirmed_at: new Date().toISOString() }).eq('match_id', body.matchId).eq('card_id', body.cardId);
     return respond({ ok: true, stubbed: false, network: 'devnet', mint: card.mint_address, signature });

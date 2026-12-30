@@ -1,5 +1,5 @@
-// Verify a Metaplex Core TransferV1 against the expected asset, source, and destination.
-// Recovery searches address history instead of the recent signature cache.
+// Verify a Metaplex Core TransferV1 against the expected asset, signing authority, and destination.
+// Recovery searches address history and ignores transfers already consumed by another play.
 
 import { createUmi } from 'npm:@metaplex-foundation/umi-bundle-defaults@0.9.2';
 import { base58 } from 'npm:@metaplex-foundation/umi/serializers';
@@ -22,7 +22,7 @@ export async function verifyCoreMove(
   recipient: string,
   source?: string,
 ): Promise<CoreMoveCheck> {
-  const status = (await umi.rpc.getSignatureStatuses([base58.serialize(signature)]))?.[0];
+  const status = (await umi.rpc.getSignatureStatuses([base58.serialize(signature)], { searchTransactionHistory: true }))?.[0];
   if (!status) return { ok: false, missing: true, error: 'transfer signature not found' };
   if (status.error) return { ok: false, failed: true, error: 'transfer failed' };
   if (status.commitment !== 'confirmed' && status.commitment !== 'finalized') {
@@ -50,15 +50,18 @@ export async function findCoreMove(
   mint: string,
   recipient: string,
   source?: string,
+  opts?: { afterUnix?: number; consumed?: Set<string> },
 ): Promise<string | null> {
   const res = await fetch(rpcUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'getSignaturesForAddress', params: [mint, { limit: 25 }] }),
   });
-  const payload = await res.json().catch(() => null) as { result?: Array<{ signature?: string; err?: unknown }> } | null;
+  const payload = await res.json().catch(() => null) as { result?: Array<{ signature?: string; err?: unknown; blockTime?: number | null }> } | null;
   for (const row of payload?.result ?? []) {
     if (!row.signature || row.err) continue;
+    if (opts?.consumed?.has(row.signature)) continue;
+    if (opts?.afterUnix && row.blockTime && row.blockTime < opts.afterUnix) continue;
     const verified = await verifyCoreMove(umi, row.signature, mint, recipient, source);
     if (verified.ok) return row.signature;
   }
@@ -70,6 +73,12 @@ export async function blockhashExpired(
   lastValidBlockHeight: number | null | undefined,
 ): Promise<boolean> {
   if (lastValidBlockHeight == null) return false;
-  const height = await umi.rpc.getSlot();
+  const height = await umi.rpc.call<number>('getBlockHeight');
   return Number(height) > Number(lastValidBlockHeight);
+}
+
+export function signedBlockhash(bytes: Uint8Array): string {
+  const umi = createUmi('https://api.devnet.solana.com');
+  const tx = umi.transactions.deserialize(bytes);
+  return String(tx.message.blockhash ?? '');
 }
