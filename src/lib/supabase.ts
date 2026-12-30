@@ -1,6 +1,7 @@
 import { createClient, RealtimeChannel } from '@supabase/supabase-js';
 import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_EDGE_GAME_AUTH } from './config';
 import { advancePhaseViaEdge, settleGameViaEdge } from './gameAuth';
+import { callGameAction } from './gameAction';
 
 // ============================================================
 // Supabase Client + Real-Time Helpers
@@ -278,34 +279,15 @@ export async function voteForQuestionInDB(
   questionId: string,
   opts?: { gameId: string; round: number; voter: string },
 ): Promise<void> {
-  if (opts) {
-    const { error } = await supabase.rpc('cast_question_vote', {
-      p_game_id: opts.gameId,
-      p_round: opts.round,
-      p_voter: opts.voter,
-      p_question_id: questionId,
-    });
-    if (!error) return;
-    if (/already voted/i.test(error.message)) throw error;
-    // Fall through only when the new RPC is not deployed yet.
-    if (!/cast_question_vote|schema cache|function/i.test(error.message)) throw error;
-  }
-  // Atomic increment via Supabase RPC to avoid race conditions
-  const { error } = await supabase.rpc('increment_question_votes', { question_id: questionId });
-  if (error) {
-    // Fallback: non-atomic increment if RPC not yet deployed
-    const { data: current, error: fetchErr } = await supabase
-      .from('question_submissions')
-      .select('votes')
-      .eq('id', questionId)
-      .single();
-    if (fetchErr) throw fetchErr;
-    const { error: updateErr } = await supabase
-      .from('question_submissions')
-      .update({ votes: (current?.votes ?? 0) + 1 })
-      .eq('id', questionId);
-    if (updateErr) throw updateErr;
-  }
+  if (!opts) throw new Error('question vote requires the game');
+  await callGameAction({
+    action: 'cast_question_vote',
+    gameId: opts.gameId,
+    wallet: opts.voter,
+    sessionToken: readPlayerSession(opts.gameId),
+    round: opts.round,
+    questionId,
+  });
 }
 
 export async function getQuestionVotesForRound(
@@ -334,13 +316,14 @@ export async function putStorytellerSecret(
   choice: 'truth' | 'fake',
   wallet: string,
 ): Promise<void> {
-  const { error } = await supabase.rpc('put_storyteller_secret', {
-    p_game_id: gameId,
-    p_round: round,
-    p_choice: choice,
-    p_wallet: wallet,
+  await callGameAction({
+    action: 'put_storyteller_secret',
+    gameId,
+    wallet,
+    sessionToken: readPlayerSession(gameId),
+    round,
+    choice,
   });
-  if (error) throw error;
 }
 
 const SESSION_PREFIX = 'transparent_player_session_';
@@ -365,13 +348,13 @@ export async function issuePlayerSession(
   token: string,
   previousToken?: string | null,
 ): Promise<void> {
-  const { error } = await supabase.rpc('issue_player_session', {
-    p_game_id: gameId,
-    p_wallet: wallet,
-    p_token: token,
-    p_previous_token: previousToken ?? null,
+  await callGameAction({
+    action: 'issue_session',
+    gameId,
+    wallet,
+    sessionToken: token,
+    previousToken: previousToken ?? null,
   });
-  if (error) throw error;
 }
 
 export async function revealAndScoreStoryteller(gameId: string): Promise<{
@@ -380,11 +363,13 @@ export async function revealAndScoreStoryteller(gameId: string): Promise<{
   deltas: Record<string, number>;
   scoredRounds: number[];
 } | null> {
-  const { data, error } = await supabase.rpc('reveal_and_score_storyteller', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, unknown> | null>({
+    action: 'reveal_and_score_storyteller',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   const row = data as {
     choice?: string;
     scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
@@ -400,11 +385,13 @@ export async function revealAndScoreStoryteller(gameId: string): Promise<{
 }
 
 export async function getLiarRole(gameId: string): Promise<boolean | null> {
-  const { data, error } = await supabase.rpc('get_liar_role', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, unknown> | null>({
+    action: 'get_liar_role',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   return Boolean((data as { isLiar?: boolean }).isLiar);
 }
 
@@ -421,30 +408,38 @@ export async function startLiarRound(args: {
   credits?: unknown;
   status?: string;
 }): Promise<boolean> {
-  const { error } = await supabase.rpc('start_liar_round', {
-    p_game_id: args.gameId,
-    p_token: readPlayerSession(args.gameId),
-    p_round: args.round,
-    p_prompt: args.prompt,
-    p_deadline: args.deadline,
-    p_scores: args.scores ?? null,
-    p_ffa_bag: args.ffaBag ?? null,
-    p_used_prompts: args.usedPrompts ?? null,
-    p_hot_seat_history: args.history ?? null,
-    p_num_questions: args.numQuestions ?? null,
-    p_player_credits: args.credits ?? null,
-    p_status: args.status ?? null,
-  });
-  return !error;
+  try {
+    await callGameAction({
+      action: 'start_liar_round',
+      gameId: args.gameId,
+      wallet: '',
+      sessionToken: readPlayerSession(args.gameId),
+      round: args.round,
+      prompt: args.prompt,
+      deadline: args.deadline,
+      scores: args.scores ?? null,
+      ffaBag: args.ffaBag ?? null,
+      usedPrompts: args.usedPrompts ?? null,
+      history: args.history ?? null,
+      numQuestions: args.numQuestions ?? null,
+      credits: args.credits ?? null,
+      status: args.status ?? null,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function castLiarVote(gameId: string, target: string): Promise<Record<string, string> | null> {
-  const { data, error } = await supabase.rpc('cast_liar_vote', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-    p_target: target,
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, string> | null>({
+    action: 'cast_liar_vote',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+    target,
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   return data as Record<string, string>;
 }
 
@@ -455,11 +450,13 @@ export async function revealAndScoreLiar(gameId: string): Promise<{
   scoredRounds: number[];
   votes: Record<string, string>;
 } | null> {
-  const { data, error } = await supabase.rpc('reveal_and_score_liar', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, unknown> | null>({
+    action: 'reveal_and_score_liar',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   const row = data as {
     liar?: string;
     scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
@@ -478,12 +475,14 @@ export async function revealAndScoreLiar(gameId: string): Promise<{
 }
 
 export async function getStorytellerChoice(gameId: string, wallet: string): Promise<'truth' | 'fake' | null> {
-  const { data, error } = await supabase.rpc('get_storyteller_choice', {
-    p_game_id: gameId,
-    p_wallet: wallet,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || (data !== 'truth' && data !== 'fake')) return null;
+  const payload = await callGameAction<{ choice?: string }>({
+    action: 'get_storyteller_choice',
+    gameId,
+    wallet,
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  const data = payload?.choice;
+  if (data !== 'truth' && data !== 'fake') return null;
   return data;
 }
 

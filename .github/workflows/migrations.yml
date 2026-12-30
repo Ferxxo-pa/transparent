@@ -97,6 +97,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round16-regression.sql
+      - name: Round 17 anon abuse attempts
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round17-abuse.sql
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:
@@ -124,6 +128,7 @@ jobs:
           deno check --node-modules-dir=none supabase/functions/settle-game/index.ts
           deno check --node-modules-dir=none supabase/functions/generate-questions/index.ts
           deno check --node-modules-dir=none supabase/functions/runtime-config/index.ts
+          deno check --node-modules-dir=none supabase/functions/game-action/index.ts
       - name: Install Supabase CLI 3.8.0
         run: npm install --prefix "$RUNNER_TEMP/supabase-cli" supabase@3.8.0
       - name: Staging deploy simulated CLI checks

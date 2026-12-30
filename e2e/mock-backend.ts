@@ -237,6 +237,20 @@ function applyNtagTap(uidHex: string, counter: number, userId: string | null) {
   return { result: decision.result, card_id: card.id, serial: card.serial, role: card.role, granted: 0 };
 }
 
+function captureRpc(name: string, body: Row): Promise<{ status: number; body: unknown }> {
+  return new Promise((resolve) => {
+    const stub = {
+      statusCode: 200,
+      setHeader() {},
+      writeHead(status: number) { stub.statusCode = status; },
+      end(payload?: string) {
+        resolve({ status: stub.statusCode, body: payload ? JSON.parse(payload) : null });
+      },
+    };
+    void handleRpc(name, body, stub as unknown as http.ServerResponse);
+  });
+}
+
 async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   if (name === 'offer_pot') {
     const game = db.games.find((g) => g.id === body.p_game_id);
@@ -344,7 +358,7 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     credits[wallet] = (credits[wallet] ?? 100) - cost;
     game.player_credits = credits;
     const nextRound = Number(body.p_round ?? 0) + 1;
-    if (nextRound >= Number(body.p_total_rounds ?? 3)) {
+    if (nextRound >= Number(game.num_questions ?? 3)) {
       game.status = 'gameover';
       game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
     } else {
@@ -457,8 +471,8 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     if (q) q.votes = Number(q.votes ?? 0) + 1;
     return json(res, 200, null);
   }
-  if (name === 'increment_question_votes') {
-    const q = db.question_submissions.find((row) => row.id === body.question_id);
+  if (name === 'highlight_question') {
+    const q = db.question_submissions.find((row) => row.id === body.p_question_id);
     if (q) q.votes = Number(q.votes ?? 0) + 1;
     return json(res, 200, null);
   }
@@ -1227,6 +1241,61 @@ const server = http.createServer(async (req, res) => {
       ? db.credits_ledger.filter((r) => r.user_id === userId).reduce((s, r) => s + Number(r.delta ?? 0), 0)
       : 0;
     return json(res, 200, { balance, transferable: false, cashOut: false });
+  }
+  if (url.pathname.startsWith('/functions/v1/game-action') && req.method === 'POST') {
+    const body = await readBody(req) as Row;
+    const wallet = String(body.wallet ?? '');
+    const gameId = String(body.gameId ?? '');
+    const action = String(body.action ?? '');
+    const game = db.games.find((g) => g.id === gameId);
+    if (!game) return json(res, 404, { error: 'game not found' });
+    const token = String(req.headers['x-privy-token'] ?? '');
+    if (!token.startsWith('e2e:') || !wallet) return json(res, 401, { error: 'player login required' });
+    const seated = db.players.some((p) => p.game_id === gameId && p.wallet_address === wallet);
+    if (wallet !== game.host_wallet && !seated && action !== 'request_card_join') {
+      return json(res, 403, { error: 'not a player in this game' });
+    }
+    if (['start_table', 'reset_match', 'initialize_next_round', 'start_liar_round'].includes(action) && wallet !== game.host_wallet) {
+      return json(res, 403, { error: 'only the host can do that' });
+    }
+    if (action !== 'issue_session' && action !== 'request_card_join') {
+      const bound = db.player_sessions.find((s) => s.game_id === gameId && s.token === body.sessionToken);
+      if (!bound || bound.wallet !== wallet) return json(res, 401, { error: 'player session required' });
+    }
+    const rpcName = action === 'issue_session' ? 'issue_player_session' : action;
+    const rpcBody: Row = {
+      p_game_id: gameId,
+      p_wallet: wallet,
+      p_token: body.sessionToken,
+      p_previous_token: body.previousToken ?? null,
+      p_hot_seat: body.hotSeat,
+      p_rounds: body.rounds,
+      p_match_id: body.matchId,
+      p_from_round: body.fromRound,
+      p_next_hot_seat: body.nextHotSeat,
+      p_start: body.start,
+      p_round: body.round,
+      p_amount: body.amount,
+      p_question_id: body.questionId,
+      p_choice: body.choice,
+      p_target: body.target,
+      p_name: body.name,
+      p_prompt: body.prompt,
+      p_deadline: body.deadline,
+      p_voter: wallet,
+      question_id: body.questionId,
+    };
+    if (action === 'start_table' || action === 'reset_match') {
+      const before = await captureRpc(rpcName, rpcBody);
+      return json(res, before.status, before.status === 200 ? { matchId: before.body } : { error: (before.body as Row)?.message ?? 'failed' });
+    }
+    if (action === 'get_storyteller_choice') {
+      const choice = await captureRpc(rpcName, rpcBody);
+      return json(res, choice.status, choice.status === 200 ? { choice: choice.body } : { error: 'failed' });
+    }
+    const result = await captureRpc(rpcName, rpcBody);
+    if (result.status !== 200) return json(res, result.status, { error: (result.body as Row)?.message ?? 'failed' });
+    return json(res, 200, result.body ?? { ok: true });
   }
   if (url.pathname.startsWith('/functions/v1/')) {
     return json(res, 200, { ok: true });

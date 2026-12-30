@@ -172,7 +172,7 @@ fi
 # Every config check runs before any function deploy.
 verify_remote_secrets
 
-for fn in advance-phase settle-game card-room claim-card powerup-escrow powerup-settle powerup-chain credits-balance generate-questions runtime-config; do
+for fn in advance-phase settle-game card-room claim-card powerup-escrow powerup-settle powerup-chain credits-balance generate-questions runtime-config game-action; do
   supabase functions deploy "$fn" --project-ref "$SUPABASE_PROJECT_REF" --yes
 done
 

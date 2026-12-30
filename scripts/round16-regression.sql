@@ -17,27 +17,8 @@ end $$;
 do $$
 declare
   rec record;
-  -- Browser-callable game RPCs. Each stays public because the web client calls it
-  -- with the anon key, and the function binds the wallet, hot seat, or session token.
-  allowed text[] := array[
-    'cast_liar_vote',              -- session token
-    'cast_question_vote',          -- seated voter
-    'collect_offer',               -- hot-seat wallet
-    'get_liar_role',               -- session token
-    'get_storyteller_choice',      -- session token; 2-arg overload is dropped
-    'increment_question_votes',    -- open question-vote phase only
-    'initialize_next_round',       -- current match id
-    'issue_player_session',        -- seated wallet
-    'offer_pot',                   -- seated wallet
-    'pass_and_advance',            -- hot-seat wallet via pass_question
-    'put_storyteller_secret',      -- hot-seat wallet
-    'request_card_join',           -- open game and wallet
-    'reset_match',                 -- finished game only
-    'reveal_and_score_liar',       -- session token
-    'reveal_and_score_storyteller',-- session token
-    'start_liar_round',            -- session token
-    'start_table'                  -- seated hot seat
-  ];
+  -- Round 17 closed every game RPC to browser roles. The allowlist is empty.
+  allowed text[] := array[]::text[];
 begin
   if (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.proname = 'get_storyteller_choice') <> 1 then
@@ -50,9 +31,6 @@ begin
     where n.nspname = 'public' and p.prosecdef
   loop
     if rec.proname = any(allowed) then
-      if not has_function_privilege('anon', rec.oid, 'execute') then
-        raise exception 'anon cannot execute browser RPC %', rec.proname;
-      end if;
       continue;
     end if;
     if has_function_privilege('anon', rec.oid, 'execute')

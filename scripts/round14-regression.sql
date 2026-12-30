@@ -33,25 +33,7 @@ end $$;
 do $$
 declare
   rec record;
-  allowed text[] := array[
-    'cast_liar_vote',
-    'cast_question_vote',
-    'collect_offer',
-    'get_liar_role',
-    'get_storyteller_choice',
-    'increment_question_votes',
-    'initialize_next_round',
-    'issue_player_session',
-    'offer_pot',
-    'pass_and_advance',
-    'put_storyteller_secret',
-    'request_card_join',
-    'reset_match',
-    'reveal_and_score_liar',
-    'reveal_and_score_storyteller',
-    'start_liar_round',
-    'start_table'
-  ];
+  allowed text[] := array[]::text[];
 begin
   for rec in
     select p.oid, p.proname, pg_get_function_identity_arguments(p.oid) as args

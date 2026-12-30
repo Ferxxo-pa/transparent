@@ -11,6 +11,9 @@ insert into public.players (game_id, wallet_address, display_name) values
   ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'maya', 'maya');
 update public.players set is_ready = true where game_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
 
+-- Game RPCs are service-role only. Lobby writes above stay on the anon role.
+reset role;
+
 select public.start_table('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'host', 3);
 select public.initialize_next_round(
   'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
@@ -84,9 +87,6 @@ begin
     raise exception 'FFA did not deal a first mode';
   end if;
 end $$;
-
--- Phase advance is service-role only. The browser uses advance-phase.
-reset role;
 
 select public.advance_phase_server(
   'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1',
