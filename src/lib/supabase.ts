@@ -163,16 +163,83 @@ export async function getGameByRoomCode(roomCode: string): Promise<GameRow | nul
   return data ?? null;
 }
 
+const LOBBY_KEYS = new Set(['skip_mode', 'question_mode', 'spice']);
+
 export async function updateGameStatus(
   gameId: string,
   updates: Partial<GameRow>
 ) {
-  await callGameAction({
-    action: 'update_game',
-    gameId,
-    sessionToken: readPlayerSession(gameId),
-    updates,
-  });
+  const sessionToken = readPlayerSession(gameId);
+  const keys = Object.keys(updates);
+  if (keys.length === 1 && keys[0] === 'host_seen_at') {
+    await callGameAction({ action: 'touch_host', gameId, sessionToken });
+    return;
+  }
+  if (keys.length > 0 && keys.every((key) => LOBBY_KEYS.has(key))) {
+    await callGameAction({ action: 'set_lobby', gameId, sessionToken, updates });
+    return;
+  }
+  if (updates.status === 'cancelled') {
+    await callGameAction({ action: 'cancel_waiting', gameId, sessionToken });
+    return;
+  }
+  if (updates.status === 'gameover') {
+    if (updates.scores) {
+      await callGameAction({ action: 'record_round_scores', gameId, sessionToken }).catch(() => undefined);
+    }
+    await callGameAction({ action: 'finish_match', gameId, sessionToken });
+    return;
+  }
+  if (updates.status === 'playing') {
+    return;
+  }
+  if (updates.scores && !updates.game_phase) {
+    await callGameAction({ action: 'record_round_scores', gameId, sessionToken });
+    return;
+  }
+  if (updates.game_phase) {
+    await callGameAction({
+      action: 'advance_phase',
+      gameId,
+      sessionToken,
+      toPhase: updates.game_phase,
+      deadline: updates.phase_deadline_at ?? null,
+    });
+    if (updates.scores) {
+      await callGameAction({ action: 'record_round_scores', gameId, sessionToken }).catch(() => undefined);
+    }
+    return;
+  }
+  if (updates.current_question_index != null && updates.game_phase === undefined) {
+    await callGameAction({
+      action: 'host_pick_question',
+      gameId,
+      sessionToken,
+      questionIndex: updates.current_question_index,
+      questionText: updates.current_question_text ?? '',
+    });
+    return;
+  }
+  if (updates.stake_votes) {
+    const entries = Object.entries(updates.stake_votes);
+    const last = entries[entries.length - 1];
+    if (last) {
+      await callGameAction({
+        action: 'cast_stake_vote',
+        gameId,
+        sessionToken,
+        vote: last[1].vote,
+        stake: last[1].stake,
+      });
+    }
+    return;
+  }
+  if (updates.player_credits && keys.every((key) => key === 'player_credits' || key === 'pot_raise' || key === 'powerup_state')) {
+    await callGameAction({ action: 'spend_highlight', gameId, sessionToken }).catch(() => undefined);
+    return;
+  }
+  // Power-up plays, settlement, reverse seats, and pot raises are written by
+  // their own server actions. Client-supplied protected columns are dropped.
 }
 
 export async function addPlayerToDB(data: {

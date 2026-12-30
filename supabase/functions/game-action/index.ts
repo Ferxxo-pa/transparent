@@ -3,9 +3,18 @@
 // calls the service-role RPC with that wallet and the player session token.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
-import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 import { corsHeadersForRequest, jsonResponse } from '../_shared/gameAuth.ts';
 import { resolveSolanaWallet } from '../_shared/walletIdentity.ts';
+import {
+  assertJoinAllowed,
+  assertPhaseAdvance,
+  sanitizeCreateGame,
+  sanitizeDisplayName,
+  sanitizeLobby,
+  sanitizeStats,
+  sanitizeVote,
+} from '../_shared/gameActionPolicy.ts';
 
 type Body = {
   action?: string;
@@ -39,11 +48,46 @@ type Body = {
   questionIndex?: number;
   questionText?: string;
   roundMode?: string;
+  updates?: Record<string, unknown>;
+  displayName?: string;
+  stats?: Record<string, unknown>;
+  game?: Record<string, unknown>;
+  vote?: string;
+  stake?: number;
+  toPhase?: string;
+  email?: string;
 };
 
-const HOST_ACTIONS = new Set(['start_table', 'reset_match', 'initialize_next_round', 'start_liar_round']);
+const HOST_ACTIONS = new Set([
+  'start_table',
+  'reset_match',
+  'initialize_next_round',
+  'start_liar_round',
+  'touch_host',
+  'set_lobby',
+  'cancel_waiting',
+  'finish_match',
+  'open_match_economy',
+  'record_round_scores',
+  'host_pick_question',
+]);
 
-serve(async (req) => {
+type Deps = {
+  resolveWallet: typeof resolveSolanaWallet;
+  createServiceClient: () => SupabaseClient;
+};
+
+function defaultDeps(): Deps {
+  return {
+    resolveWallet: resolveSolanaWallet,
+    createServiceClient: () => createClient(
+      Deno.env.get('SUPABASE_URL')!,
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+    ),
+  };
+}
+
+export async function handleGameAction(req: Request, deps: Deps = defaultDeps()): Promise<Response> {
   const cors = corsHeadersForRequest(req);
   const respond = (body: unknown, status = 200) => jsonResponse(body, status, cors);
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
@@ -53,20 +97,19 @@ serve(async (req) => {
     const action = body.action ?? '';
     const gameId = body.gameId ?? '';
     if (!action) return respond({ error: 'action required' }, 400);
-    if (!gameId && action !== 'create_game' && action !== 'waitlist_join') {
+    if (action === 'update_game') {
+      return respond({ error: 'generic game updates are closed' }, 403);
+    }
+    if (!gameId && action !== 'create_game' && action !== 'waitlist_join' && action !== 'upsert_stats') {
       return respond({ error: 'action and gameId required' }, 400);
     }
 
-    const supabaseEarly = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-    );
+    const supabase = deps.createServiceClient();
     if (action === 'waitlist_join') {
-      const entry = body as { email?: string; displayName?: string };
-      const email = (entry.email ?? '').trim().toLowerCase();
+      const email = (body.email ?? '').trim().toLowerCase();
       if (!email.includes('@')) return respond({ error: 'email required' }, 400);
-      const { error } = await supabaseEarly.from('waitlist').upsert(
-        { email, name: entry.displayName ?? null },
+      const { error } = await supabase.from('waitlist').upsert(
+        { email, name: body.displayName ?? null },
         { onConflict: 'email', ignoreDuplicates: true },
       );
       if (error) return respond({ error: error.message }, 409);
@@ -76,7 +119,7 @@ serve(async (req) => {
     const token = req.headers.get('x-privy-token') ?? '';
     let wallet: string;
     try {
-      const resolved = await resolveSolanaWallet({
+      const resolved = await deps.resolveWallet({
         token,
         wallet: body.wallet ?? '',
         walletMessage: body.walletMessage,
@@ -87,41 +130,38 @@ serve(async (req) => {
       return respond({ error: (err as Error).message }, 401);
     }
 
-    const supabase = createClient(
-      Deno.env.get('SUPABASE_URL')!,
-      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
-    );
-
     if (action === 'upsert_stats') {
-      const stats = body as { displayName?: string; stats?: Record<string, unknown> };
-      const { error } = await supabase.from('player_stats').upsert({
-        wallet_address: wallet,
-        display_name: stats.displayName,
-        ...(stats.stats ?? {}),
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'wallet_address' });
-      if (error) return respond({ error: error.message }, 409);
-      return respond({ ok: true });
+      try {
+        const row = sanitizeStats(wallet, body.displayName, body.stats);
+        const { error } = await supabase.from('player_stats').upsert(row, { onConflict: 'wallet_address' });
+        if (error) return respond({ error: error.message }, 409);
+        return respond({ ok: true });
+      } catch (err) {
+        return respond({ error: (err as Error).message }, 400);
+      }
     }
 
     if (action === 'create_game') {
-      const created = body as { game?: Record<string, unknown> };
-      const row = { ...(created.game ?? {}), host_wallet: wallet, status: 'waiting' };
-      const { data, error } = await supabase.from('games').insert(row).select().single();
-      if (error) return respond({ error: error.message }, 409);
-      return respond(data);
+      try {
+        const row = sanitizeCreateGame(body.game, wallet);
+        const { data, error } = await supabase.from('games').insert(row).select().single();
+        if (error) return respond({ error: error.message }, 409);
+        return respond(data);
+      } catch (err) {
+        return respond({ error: (err as Error).message }, 400);
+      }
     }
 
     const { data: game, error: gameErr } = await supabase
       .from('games')
-      .select('id, host_wallet, status, game_phase, current_hot_seat_player')
+      .select('id, host_wallet, status, game_phase, current_hot_seat_player, current_round, match_id, scores, scored_rounds, num_questions, player_credits, powerup_state')
       .eq('id', gameId)
       .maybeSingle();
     if (gameErr || !game) return respond({ error: 'game not found' }, 404);
 
     const { data: seated } = await supabase
       .from('players')
-      .select('wallet_address')
+      .select('wallet_address, display_name')
       .eq('game_id', gameId)
       .eq('wallet_address', wallet)
       .maybeSingle();
@@ -328,39 +368,209 @@ serve(async (req) => {
       const { error } = await supabase.rpc('request_card_join', {
         p_game_id: gameId,
         p_wallet: wallet,
-        p_name: body.name ?? 'player',
+        p_name: sanitizeDisplayName(body.name),
       });
       if (error) return respond({ error: error.message }, 409);
       return respond({ ok: true });
     }
 
-    if (action === 'update_game') {
-      const updates = (body as { updates?: Record<string, unknown> }).updates;
-      if (!updates || typeof updates !== 'object') return respond({ error: 'updates required' }, 400);
-      const { error } = await supabase.from('games').update(updates).eq('id', gameId);
+    if (action === 'touch_host') {
+      const { error } = await supabase.from('games').update({ host_seen_at: new Date().toISOString() }).eq('id', gameId);
       if (error) return respond({ error: error.message }, 409);
       return respond({ ok: true });
     }
 
+    if (action === 'set_lobby') {
+      if (game.status !== 'waiting') return respond({ error: 'lobby settings are closed' }, 409);
+      try {
+        const updates = sanitizeLobby(body.updates);
+        const { error } = await supabase.from('games').update(updates).eq('id', gameId);
+        if (error) return respond({ error: error.message }, 409);
+        return respond({ ok: true });
+      } catch (err) {
+        return respond({ error: (err as Error).message }, 403);
+      }
+    }
+
+    if (action === 'cancel_waiting') {
+      if (game.status !== 'waiting') return respond({ error: 'only a waiting table can be cancelled' }, 409);
+      const { error } = await supabase.from('games').update({ status: 'cancelled' }).eq('id', gameId);
+      if (error) return respond({ error: error.message }, 409);
+      return respond({ ok: true });
+    }
+
+    if (action === 'finish_match') {
+      if (game.status !== 'playing' && game.status !== 'voting') {
+        return respond({ error: 'only a live table can finish' }, 409);
+      }
+      const { error } = await supabase.from('games').update({ status: 'gameover' }).eq('id', gameId);
+      if (error) return respond({ error: error.message }, 409);
+      return respond({ ok: true });
+    }
+
+    if (action === 'advance_phase') {
+      const toPhase = String(body.toPhase ?? '');
+      try {
+        assertPhaseAdvance(game.game_phase, toPhase);
+      } catch (err) {
+        return respond({ error: (err as Error).message }, 409);
+      }
+      if (!isHost && wallet !== game.current_hot_seat_player) {
+        return respond({ error: 'only the host or hot seat can advance' }, 403);
+      }
+      const deadline = body.deadline ?? null;
+      const { error } = await supabase.from('games').update({
+        game_phase: toPhase,
+        phase_deadline_at: deadline,
+      }).eq('id', gameId);
+      if (error) return respond({ error: error.message }, 409);
+      return respond({ ok: true });
+    }
+
+    if (action === 'open_match_economy') {
+      if (game.status !== 'playing') return respond({ error: 'the table is not playing' }, 409);
+      const { data: players } = await supabase.from('players').select('wallet_address').eq('game_id', gameId);
+      const credits: Record<string, number> = {};
+      const hands: Record<string, unknown[]> = {};
+      const roster = (players ?? []).map((player) => String(player.wallet_address));
+      for (const seat of roster) {
+        credits[seat] = 100;
+        const { data: cards } = await supabase
+          .from('powerup_cards')
+          .select('id, serial, kind, owner_wallet, edition, games_played, tables_played, uses, mint_address, chain_status, game_key')
+          .eq('owner_wallet', seat)
+          .eq('game_key', false);
+        hands[seat] = ((cards ?? []) as Array<Record<string, unknown>>)
+          .filter((row) => row.mint_address && (row.chain_status === 'minted' || row.chain_status === 'transferred'))
+          .map((row) => ({
+            id: String(row.id),
+            serial: String(row.serial ?? ''),
+            kind: row.kind,
+            ownerWallet: String(row.owner_wallet),
+            edition: String(row.edition ?? 'first'),
+            gamesPlayed: Number(row.games_played ?? 0),
+            tablesPlayed: Number(row.tables_played ?? 0),
+            uses: Number(row.uses ?? 0),
+            mintAddress: (row.mint_address as string | null) ?? null,
+            chainStatus: String(row.chain_status ?? 'pending'),
+          }));
+      }
+      const powerupState = { hands, plays: [], circulated: false, roster, archive: {}, draws: [] };
+      const { error } = await supabase.from('games').update({
+        player_credits: credits,
+        powerup_state: powerupState,
+        pot_raise: { bounty: 0, raises: 0, escrow: {}, status: 'open' },
+      }).eq('id', gameId);
+      if (error) return respond({ error: error.message }, 409);
+      return respond({ player_credits: credits, powerup_state: powerupState });
+    }
+
+    if (action === 'record_round_scores') {
+      if (game.status !== 'playing' && game.status !== 'voting') {
+        return respond({ error: 'scores are closed' }, 409);
+      }
+      const round = Number(game.current_round ?? 0);
+      const scored = Array.isArray(game.scored_rounds) ? game.scored_rounds as number[] : [];
+      if (scored.includes(round)) return respond({ scores: game.scores ?? {}, scored_rounds: scored });
+      const { data: votes } = await supabase
+        .from('votes')
+        .select('vote')
+        .eq('game_id', gameId)
+        .eq('round', round);
+      const rows = votes ?? [];
+      const transparent = rows.filter((row) => row.vote === 'transparent').length;
+      const fake = rows.filter((row) => row.vote === 'fake').length;
+      const hotSeat = String(game.current_hot_seat_player ?? '');
+      const scores = { ...((game.scores as Record<string, Record<string, number>>) ?? {}) };
+      const existing = scores[hotSeat] ?? { transparent: 0, fake: 0, rounds: 0, points: 0, fakeRounds: 0 };
+      scores[hotSeat] = {
+        ...existing,
+        transparent: Number(existing.transparent ?? 0) + transparent,
+        fake: Number(existing.fake ?? 0) + fake,
+        rounds: Number(existing.rounds ?? 0) + 1,
+        points: Number(existing.points ?? 0) + transparent,
+        fakeRounds: Number(existing.fakeRounds ?? 0) + (fake > rows.length / 2 ? 1 : 0),
+      };
+      const nextScored = [...scored, round];
+      const { error } = await supabase.from('games').update({ scores, scored_rounds: nextScored }).eq('id', gameId);
+      if (error) return respond({ error: error.message }, 409);
+      return respond({ scores, scored_rounds: nextScored });
+    }
+
+    if (action === 'host_pick_question') {
+      if (!isHost) return respond({ error: 'only the host can do that' }, 403);
+      const { error } = await supabase.from('games').update({
+        current_question_index: Number(body.questionIndex ?? 0),
+        current_question_text: String(body.questionText ?? ''),
+        game_phase: 'answering',
+      }).eq('id', gameId);
+      if (error) return respond({ error: error.message }, 409);
+      return respond({ ok: true });
+    }
+
+    if (action === 'spend_highlight') {
+      if (game.game_phase !== 'voting-question') return respond({ error: 'highlight is closed' }, 409);
+      const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+      if ((credits[wallet] ?? 100) < 10) return respond({ error: 'not enough tokens' }, 409);
+      credits[wallet] = (credits[wallet] ?? 100) - 10;
+      const { error } = await supabase.from('games').update({ player_credits: credits }).eq('id', gameId);
+      if (error) return respond({ error: error.message }, 409);
+      return respond({ player_credits: credits });
+    }
+
+    if (action === 'cast_stake_vote') {
+      try {
+        const vote = sanitizeVote(body.vote);
+        const stake = Number(body.stake ?? 0);
+        if (!Number.isFinite(stake) || stake < 0) return respond({ error: 'invalid stake' }, 400);
+        const { data: current } = await supabase.from('games').select('stake_votes').eq('id', gameId).maybeSingle();
+        const stakeVotes = { ...((current?.stake_votes as Record<string, unknown>) ?? {}), [wallet]: { vote, stake } };
+        const { error } = await supabase.from('games').update({ stake_votes: stakeVotes }).eq('id', gameId);
+        if (error) return respond({ error: error.message }, 409);
+        return respond({ ok: true });
+      } catch (err) {
+        return respond({ error: (err as Error).message }, 400);
+      }
+    }
+
     if (action === 'join_player') {
-      const { data, error } = await supabase.from('players').upsert({
+      const name = sanitizeDisplayName(body.name);
+      const { data: roster } = await supabase.from('players').select('wallet_address, display_name').eq('game_id', gameId);
+      const already = (roster ?? []).find((player) => player.wallet_address === wallet);
+      const duplicateName = (roster ?? []).some((player) =>
+        player.wallet_address !== wallet && String(player.display_name ?? '').toLowerCase() === name.toLowerCase()
+      );
+      try {
+        assertJoinAllowed({
+          status: game.status,
+          seatedCount: (roster ?? []).length,
+          alreadySeated: Boolean(already),
+          duplicateName,
+        });
+      } catch (err) {
+        return respond({ error: (err as Error).message }, 409);
+      }
+      if (already) return respond(already);
+      const { data, error } = await supabase.from('players').insert({
         game_id: gameId,
         wallet_address: wallet,
-        display_name: body.name ?? 'player',
+        display_name: name,
         has_paid: true,
-      }, { onConflict: 'game_id,wallet_address' }).select().single();
+        is_ready: false,
+      }).select().single();
       if (error) return respond({ error: error.message }, 409);
       return respond(data);
     }
 
     if (action === 'ready_player') {
+      if (game.status !== 'waiting') return respond({ error: 'ready is only open while waiting' }, 409);
       const { error } = await supabase.from('players').update({ is_ready: true }).eq('game_id', gameId).eq('wallet_address', wallet);
       if (error) return respond({ error: error.message }, 409);
       return respond({ ok: true });
     }
 
     if (action === 'leave_player') {
-      const target = (body as { target?: string }).target ?? wallet;
+      const target = body.target ?? wallet;
       if (target !== wallet && !isHost) return respond({ error: 'only the host can remove another player' }, 403);
       const { error } = await supabase.from('players').delete().eq('game_id', gameId).eq('wallet_address', target);
       if (error) return respond({ error: error.message }, 409);
@@ -368,24 +578,34 @@ serve(async (req) => {
     }
 
     if (action === 'cast_vote') {
-      const { data, error } = await supabase.from('votes').insert({
-        game_id: gameId,
-        match_id: body.matchId,
-        round: body.round,
-        voter_wallet: wallet,
-        vote: (body as { vote?: string }).vote,
-      }).select().single();
-      if (error) return respond({ error: error.message }, 409);
-      return respond(data);
+      if (game.status !== 'playing' && game.status !== 'voting') {
+        return respond({ error: 'voting is closed' }, 409);
+      }
+      try {
+        const vote = sanitizeVote(body.vote);
+        const { data, error } = await supabase.from('votes').insert({
+          game_id: gameId,
+          match_id: game.match_id ?? body.matchId,
+          round: body.round ?? game.current_round,
+          voter_wallet: wallet,
+          vote,
+        }).select().single();
+        if (error) return respond({ error: error.message }, 409);
+        return respond(data);
+      } catch (err) {
+        return respond({ error: (err as Error).message }, 400);
+      }
     }
 
     if (action === 'submit_question') {
+      const text = String(body.questionText ?? '').trim();
+      if (!text || text.length > 240) return respond({ error: 'question text required' }, 400);
       const { data, error } = await supabase.from('question_submissions').insert({
         game_id: gameId,
-        match_id: body.matchId,
-        round: body.round,
+        match_id: game.match_id ?? body.matchId,
+        round: body.round ?? game.current_round,
         submitter_wallet: wallet,
-        question_text: (body as { questionText?: string }).questionText,
+        question_text: text,
       }).select().single();
       if (error) return respond({ error: error.message }, 409);
       return respond(data);
@@ -396,34 +616,21 @@ serve(async (req) => {
       const { data, error } = await supabase.from('predictions').insert({
         game_id: gameId,
         bettor_wallet: wallet,
-        bettor_name: prediction.bettorName,
-        predicted_winner_wallet: prediction.predictedWinner,
-        amount_lamports: prediction.amountLamports,
+        bettor_name: sanitizeDisplayName(prediction.bettorName ?? body.name ?? body.displayName),
+        predicted_winner_wallet: String(prediction.predictedWinner ?? body.target ?? ''),
+        amount_lamports: Number(prediction.amountLamports ?? body.amount ?? 0),
       }).select().single();
       if (error) return respond({ error: error.message }, 409);
       return respond(data);
     }
 
     if (action === 'name_consent') {
-      const consent = body as { matchId?: string; showName?: boolean };
       const { error } = await supabase.from('name_consent').upsert({
         game_id: gameId,
-        match_id: consent.matchId,
+        match_id: body.matchId ?? game.match_id,
         wallet,
-        show_name: Boolean(consent.showName),
+        show_name: Boolean((body as { showName?: boolean }).showName),
       });
-      if (error) return respond({ error: error.message }, 409);
-      return respond({ ok: true });
-    }
-
-    if (action === 'upsert_stats') {
-      const stats = body as { displayName?: string; stats?: Record<string, unknown> };
-      const { error } = await supabase.from('player_stats').upsert({
-        wallet_address: wallet,
-        display_name: stats.displayName,
-        ...(stats.stats ?? {}),
-        updated_at: new Date().toISOString(),
-      }, { onConflict: 'wallet_address' });
       if (error) return respond({ error: error.message }, 409);
       return respond({ ok: true });
     }
@@ -432,4 +639,8 @@ serve(async (req) => {
   } catch (err) {
     return respond({ error: (err as Error).message ?? 'internal error' }, 500);
   }
-});
+}
+
+if (import.meta.main) {
+  serve((req) => handleGameAction(req));
+}

@@ -965,6 +965,18 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
       const powerupState = { hands, plays: [] as PowerupPlay[], circulated: false, roster: seated.map((p) => p.id), archive: {}, draws: [] };
       const potRaise = emptyRaise();
+      let matchId: string | undefined;
+      if (gid) {
+        const started = await callGameAction<{ matchId?: string }>({
+          action: 'start_table',
+          gameId: gid,
+          sessionToken: readPlayerSession(gid),
+          hotSeat: firstPlayer,
+          rounds: totalRounds,
+        });
+        matchId = started.matchId;
+        if (!matchId) throw new Error('could not start the match');
+      }
 
       if (startMode === 'liar') {
         const prompt = pickLiarPrompt(gameState.spice, []);
@@ -1119,22 +1131,29 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             : null,
         );
       }
-      if (gid) {
-        const started = await callGameAction<{ matchId?: string }>({
-          action: 'start_table',
+      if (gid && matchId) {
+        if (startMode !== 'liar') {
+          await callGameAction({
+            action: 'initialize_next_round',
+            gameId: gid,
+            sessionToken: readPlayerSession(gid),
+            matchId,
+            fromRound: 0,
+            nextHotSeat: firstPlayer,
+            start: true,
+          });
+        }
+        const opened = await callGameAction<{ player_credits?: Record<string, number>; powerup_state?: GameState['powerupState'] }>({
+          action: 'open_match_economy',
           gameId: gid,
           sessionToken: readPlayerSession(gid),
-          hotSeat: firstPlayer,
-          rounds: totalRounds,
         });
-        const matchId = started.matchId;
-        if (!matchId) throw new Error('could not start the match');
-        await updateGameStatus(gid, {
-          player_credits: credits,
-          powerup_state: powerupState as unknown as Record<string, unknown>,
-          pot_raise: potRaise as unknown as Record<string, unknown>,
-        });
-        setGameState((prev) => prev ? { ...prev, matchId: String(matchId) } : null);
+        setGameState((prev) => prev ? {
+          ...prev,
+          matchId: String(matchId),
+          playerCredits: opened.player_credits ?? credits,
+          powerupState: opened.powerup_state ?? powerupState,
+        } : null);
       }
       setGameState((prev) => prev ? { ...prev, playerCredits: credits, powerupState, potRaise } : null);
     } catch (err) {
@@ -1532,9 +1551,12 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const gid = gameState.gameId;
 
     if (gid) {
-      await updateGameStatus(gid, {
-        current_question_index: index >= 0 ? index : 0,
-        game_phase: 'answering',
+      await callGameAction({
+        action: 'host_pick_question',
+        gameId: gid,
+        sessionToken: readPlayerSession(gid),
+        questionIndex: index >= 0 ? index : 0,
+        questionText: question,
       });
     }
 
@@ -2081,7 +2103,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       if (!stillThisRoom()) return;
       const game = gameRes.data;
       if (!gameRes.error && game && walletRef.current?.publicKey?.toBase58() === game.host_wallet) {
-        await callGameAction({ action: 'update_game', gameId, sessionToken: readPlayerSession(gameId), updates: { host_seen_at: new Date().toISOString() } });
+        await callGameAction({ action: 'touch_host', gameId, sessionToken: readPlayerSession(gameId) });
       }
       if (gameRes.error || !game) {
         setRefreshError('Your saved game may be out of date. We could not refresh it.');
@@ -3054,7 +3076,11 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const questions = (state.submittedQuestions ?? []).map((q) => q.id === questionId ? { ...q, votes: q.votes + 1 } : q);
     const gid = state.gameId;
     if (gid) {
-      await updateGameStatus(gid, { player_credits: spent.credits });
+      await callGameAction({
+        action: 'spend_highlight',
+        gameId: gid,
+        sessionToken: readPlayerSession(gid),
+      });
       try {
         await callGameAction({
           action: 'highlight_question',

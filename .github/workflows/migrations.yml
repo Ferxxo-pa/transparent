@@ -118,7 +118,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Deno transaction message tests
-        run: deno test --allow-net --allow-env --node-modules-dir=none tests/tx-message.deno.ts tests/privy-auth.deno.ts
+        run: deno test --allow-net --allow-env --node-modules-dir=none tests/tx-message.deno.ts tests/privy-auth.deno.ts tests/game-action-abuse.deno.ts
       - run: npm run typecheck
       - name: Typecheck Edge Functions
         run: |
@@ -133,6 +133,7 @@ jobs:
           deno check --node-modules-dir=none supabase/functions/generate-questions/index.ts
           deno check --node-modules-dir=none supabase/functions/runtime-config/index.ts
           deno check --node-modules-dir=none supabase/functions/game-action/index.ts
+          deno check --node-modules-dir=none supabase/functions/_shared/gameActionPolicy.ts
       - name: Install Supabase CLI 3.8.0
         run: npm install --prefix "$RUNNER_TEMP/supabase-cli" supabase@3.8.0
       - name: Staging deploy simulated CLI checks
