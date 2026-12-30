@@ -117,7 +117,9 @@ serve(async (req) => {
         body.picc = body.picc ?? held.picc ?? undefined;
         body.cmac = body.cmac ?? held.cmac ?? undefined;
         body.dev = body.dev || Boolean(held.dev);
-        await supabaseEarly.from('tap_reservations').update({ used_at: new Date().toISOString() }).eq('id', body.reservation);
+        if (held.wallet && body.wallet && held.wallet !== body.wallet) {
+          return respond({ error: 'this tap belongs to another login' }, 409);
+        }
       }
     }
     const savedAt = Number(body.savedAt ?? 0);
@@ -215,6 +217,7 @@ serve(async (req) => {
         display_name: name,
         has_paid: true,
       });
+      if (body.reservation) await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation);
       return respond({ ok: true, action: 'create', roomCode: game.room_code, gameId: game.id });
     }
 
@@ -235,6 +238,7 @@ serve(async (req) => {
     if (!seated && open.status !== 'waiting') {
       return respond({ error: 'this table already started. ask the host to approve a join.' }, 409);
     }
+    if (body.reservation) await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation);
     return respond({
       ok: true,
       action: seated ? 'rejoin' : 'join',

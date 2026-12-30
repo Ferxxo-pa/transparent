@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useRef, useCallback, useEffect, ReactNode } from 'react';
 import { PublicKey } from '@solana/web3.js';
+import { usePrivyWallet } from './PrivyContext';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { GameState, Player, QuestionMode, GamePhase, SubmittedQuestion, PayoutMode, ClassicSubMode, calculateSplitPayouts } from '../types/game';
 import { questionText, type SpiceSetting } from '../lib/spice';
@@ -237,6 +238,8 @@ function derivePotAmount(
 const STORAGE_KEY = 'transparent_game_state';
 
 export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+  const { getAccessToken } = usePrivyWallet();
+  const accessToken = getAccessToken;
   const [gameState, setGameState] = useState<GameState | null>(() => {
     // Restore from localStorage on mount
     try {
@@ -912,7 +915,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       for (const p of gameState.players) {
         const { data, error } = await supabase.from('powerup_cards').select('*').eq('owner_wallet', p.id).eq('game_key', false);
         if (error) throw new Error('could not load card inventory');
-        const owned = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => row.chain_status === 'minted' && row.mint_address);
+        const owned = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => row.mint_address && (row.chain_status === 'minted' || row.chain_status === 'transferred'));
         hands[p.id] = owned.map((row) => ({
           id: String(row.id),
           serial: String(row.serial),
@@ -1795,11 +1798,23 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       penalty = buyIn * 0.15; // chip-away: lose 15% per skip
     }
 
+    let advanced = false;
     if ((gameState.buyInAmount ?? 0) <= 0) {
       if (gid) {
-        const { data, error } = await supabase.rpc('pass_question', { p_game_id: gid, p_wallet: hotSeatWallet, p_match_id: gameState.matchId, p_round: gameState.currentRound ?? 0 });
+        advanced = true;
+        const nextPlayer = nextHotSeatId(gameState.players, hotSeatWallet);
+        const total = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+        const { data, error } = await supabase.rpc('pass_and_advance', {
+          p_game_id: gid,
+          p_wallet: hotSeatWallet,
+          p_match_id: gameState.matchId,
+          p_round: gameState.currentRound ?? 0,
+          p_next_hot_seat: nextPlayer,
+          p_total_rounds: total,
+        });
         if (error) { setError(error.message); return; }
-        const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise } | null;
+        const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise; replay?: boolean; advanced?: boolean } | null;
+        if (row?.replay) return;
         if (row?.player_credits && row.pot_raise) {
           setGameState((prev) => prev ? { ...prev, playerCredits: row.player_credits!, potRaise: row.pot_raise! } : null);
         }
@@ -1823,6 +1838,22 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const newScores = gameState.scores ?? {};
     const scoredRounds = gameState.scoredRounds ?? [];
     void currentRound;
+
+    if (advanced) {
+      const nextRound = (gameState.currentRound ?? 0) + 1;
+      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+      if (nextRound >= totalRounds) {
+        await pollGameState();
+        return;
+      }
+      const nextPlayer = nextHotSeatId(gameState.players, hotSeatWallet);
+      const history = historyWith(gameState.hotSeatHistory, nextRound, nextPlayer);
+      const dealt = gameState.questionMode === 'free-for-all'
+        ? dealFromBag(gameState.ffaBag)
+        : { mode: activeRoundMode(gameState.questionMode, gameState.currentRoundMode), bag: gameState.ffaBag ?? [] };
+      await startRound(gid, { ...gameState, ffaBag: dealt.bag }, nextRound, nextPlayer, dealt.mode, history);
+      return;
+    }
 
     // Advance to next round
     const nextRound = (gameState.currentRound ?? 0) + 1;
@@ -2012,6 +2043,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         setRefreshError('Your saved game may be out of date. We could not refresh it.');
         return;
       }
+      const { data: joinRows } = await supabase.from('card_join_requests').select('wallet, name').eq('game_id', gameId);
+      if (joinRows) game.join_requests = joinRows as Array<{ wallet: string; name: string }>;
 
       // Fetch votes — current round during play, ALL rounds on game over
       const currentRound = game.current_round ?? 0;
@@ -2899,7 +2932,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (SUPABASE_FUNCTIONS_URL) {
       await fetch(`${SUPABASE_FUNCTIONS_URL}/card-room`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': (() => { try { const raw = localStorage.getItem('transparent_e2e_session'); return raw ? `e2e:${JSON.parse(raw).userId ?? ''}` : ''; } catch { return ''; } })() },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': (await accessToken()) ?? '' },
         body: JSON.stringify({ action: 'approve', wallet: host, guest: wallet, gameId: state.gameId }),
       });
     }

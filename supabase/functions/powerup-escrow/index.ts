@@ -109,7 +109,21 @@ serve(async (req) => {
     if (!keys.includes(CORE_PROGRAM) || !keys.includes(String(card.mint_address)) || !keys.includes(body.wallet) || (escrow && !keys.includes(escrow))) {
       return respond({ error: 'confirmed transfer does not match the card, owner, and escrow' }, 409);
     }
-    if (keys[0] !== body.wallet) return respond({ error: 'the owner must be the fee payer' }, 409);
+    const sponsor = Deno.env.get('SOLANA_SPONSOR_PUBKEY') ?? escrow;
+    if (keys[0] !== body.wallet && keys[0] !== sponsor) return respond({ error: 'fee payer must be the owner or the configured sponsor' }, 409);
+  }
+
+  if (body.txSig) {
+    await supabase.from('powerup_receipts').upsert({
+      id: body.receiptId,
+      game_id: body.gameId,
+      card_id: body.cardId,
+      player_wallet: body.wallet,
+      round: body.round ?? 0,
+      tx_sig: body.txSig,
+      pending_sig: body.txSig,
+      accepted: false,
+    });
   }
 
   const { data: accepted, error } = await supabase.rpc('accept_play', {

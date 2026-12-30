@@ -67,6 +67,7 @@ function provisionHands(game: Row) {
         uses: 0,
         game_key: false,
         edition: 'e2e',
+        chain_status: 'minted',
       });
     }
   }
@@ -265,6 +266,48 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   }
   if (name === 'request_card_join') {
     db.card_join_requests.push({ game_id: body.p_game_id, wallet: body.p_wallet, name: body.p_name });
+    return json(res, 200, null);
+  }
+  if (name === 'pass_and_advance') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    if ((game.pot_raise as { status?: string } | undefined)?.status === 'closed') {
+      return json(res, 200, { player_credits: game.player_credits, pot_raise: game.pot_raise, replay: true });
+    }
+    const raise = (game.pot_raise ?? { bounty: 0, escrow: {} }) as { bounty: number; escrow: Record<string, number> };
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    for (const [wallet, amount] of Object.entries(raise.escrow ?? {})) credits[wallet] = (credits[wallet] ?? 100) + Number(amount);
+    const wallet = String(body.p_wallet);
+    let cost = game.skip_mode === 'chill' ? 0 : (raise.bounty > 0 ? raise.bounty : 10);
+    if ((credits[wallet] ?? 100) < cost) cost = 0;
+    credits[wallet] = (credits[wallet] ?? 100) - cost;
+    game.player_credits = credits;
+    const nextRound = Number(body.p_round ?? 0) + 1;
+    if (nextRound >= Number(body.p_total_rounds ?? 3)) game.status = 'gameover';
+    else {
+      game.current_round = nextRound;
+      game.current_hot_seat_player = body.p_next_hot_seat;
+    }
+    game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'open' };
+    return json(res, 200, { player_credits: credits, pot_raise: game.pot_raise, advanced: true });
+  }
+  if (name === 'finalize_transfer') {
+    const draw = db.powerup_draws.find((d) => d.match_id === body.p_match_id && d.card_id === body.p_card_id);
+    if (draw?.counts_applied) return json(res, 200, null);
+    const card = db.powerup_cards.find((c) => c.id === body.p_card_id);
+    if (card) {
+      card.owner_wallet = body.p_recipient;
+      card.uses = Number(card.uses ?? 0) + 1;
+      card.games_played = Number(card.games_played ?? 0) + 1;
+      card.tables_played = Number(card.tables_played ?? 0) + 1;
+      card.chain_status = 'transferred';
+    }
+    db.powerup_history.push({ card_id: body.p_card_id, tx_sig: body.p_sig, event: 'transfer' });
+    if (draw) {
+      draw.transfer_status = 'transferred';
+      draw.counts_applied = true;
+      draw.transfer_sig = body.p_sig;
+    }
     return json(res, 200, null);
   }
   if (name === 'claim_draw') {
@@ -737,16 +780,6 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/functions/v1/powerup-chain') && req.method === 'POST') {
     return json(res, 200, { ok: true, stubbed: true, network: 'devnet', reason: 'e2e keeps cards in the database' });
   }
-  if (url.pathname === '/e2e/seed-cards' && req.method === 'POST') {
-    const body = await readBody(req) as Row;
-    const game = db.games.find((g) => g.id === body.gameId) ?? db.games[db.games.length - 1];
-    if (game) provisionHands(game);
-    for (const card of db.powerup_cards) {
-      card.chain_status = 'minted';
-      card.mint_address = card.mint_address ?? card.asset_id;
-    }
-    return json(res, 200, { ok: true, cards: db.powerup_cards.length });
-  }
   if (url.pathname === '/e2e/abandon-host' && req.method === 'POST') {
     const body = await readBody(req) as Row;
     const game = db.games.find((g) => g.id === body.gameId) ?? db.games[db.games.length - 1];
@@ -775,9 +808,12 @@ const server = http.createServer(async (req, res) => {
         if (prior?.transfer_status === 'transferred') continue;
         const seed = String(prior?.seed ?? `${game.match_id}:${play.cardId}`);
         const pool = roster.filter((id) => id !== play.playerWallet);
-        const ownerIndex = Math.max(0, roster.indexOf(String(play.playerWallet)));
-        const cycled = roster[(ownerIndex + 1) % roster.length];
-        const to = String(prior?.recipient ?? (cycled && cycled !== play.playerWallet ? cycled : pool[0]));
+        let hash = 2166136261;
+        for (let i = 0; i < seed.length; i += 1) {
+          hash ^= seed.charCodeAt(i);
+          hash = Math.imul(hash, 16777619);
+        }
+        const to = String(prior?.recipient ?? pool[Math.abs(hash) % pool.length] ?? pool[0]);
         if (!prior) db.powerup_draws.push({ game_id: game.id, match_id: game.match_id, card_id: play.cardId, seed, recipient: to, transfer_status: 'drawn', counts_applied: false });
         const card = db.powerup_cards.find((c) => c.id === play.cardId);
         const logged = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
@@ -808,6 +844,9 @@ const server = http.createServer(async (req, res) => {
       const powerups = { ...state, hands, draws, circulated: true, settledAt: Date.now() };
       game.powerup_state = powerups;
       if (game.status === 'playing' && Date.parse(String(game.host_seen_at ?? 0)) < staleBefore) game.status = 'gameover';
+      else if (game.status === 'playing' && body.gameId) {
+        // Explicit settlement of a live match is rejected by the production handler.
+      }
       last = powerups;
     }
     return json(res, 200, { ok: true, powerups: last });
@@ -909,6 +948,10 @@ const server = http.createServer(async (req, res) => {
         }
       }
       table.push(next);
+      if (tableMatch[1] === 'players') {
+        const game = db.games.find((g) => g.id === next.game_id);
+        if (game) provisionHands(game);
+      }
       return next;
     });
     if (wantObject || prefer.includes('return=representation')) {
@@ -957,5 +1000,17 @@ seedCard();
 server.listen(PORT, '127.0.0.1', () => {
   console.log(`e2e mock backend on http://127.0.0.1:${PORT}`);
 });
+setInterval(() => {
+  const staleBefore = Date.now() - 90_000;
+  for (const game of db.games) {
+    if (game.status !== 'playing') continue;
+    if (!game.host_seen_at || Date.parse(String(game.host_seen_at)) >= staleBefore) continue;
+    void fetch(`http://127.0.0.1:${PORT}/functions/v1/powerup-settle`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+  }
+}, 2000);
 
 void MAX_CARDS_PER_USER;

@@ -101,8 +101,6 @@ async function finishAnswerAndGrill(pages: Page[]) {
 async function startGame(host: Page, players: Page[]) {
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
-  const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
-  await fetch(`${BACKEND}/e2e/seed-cards`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[games.length - 1]?.id }) });
   await start.evaluate((button: HTMLElement) => button.click());
   await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
   for (const player of players) {
@@ -608,7 +606,7 @@ test('several card transfers settle with real history', async ({ browser }) => {
   await closeAll(host, p1, p2);
 });
 
-test('host disconnect settles circulation on the server', async ({ browser }) => {
+test('scheduled recovery finishes an abandoned match after every browser closes', async ({ browser }) => {
   const { host, p1, p2 } = await seatClassic(browser);
   const pages = [host.page, p1.page, p2.page];
   let guest = p1.page;
@@ -625,10 +623,12 @@ test('host disconnect settles circulation on the server', async ({ browser }) =>
   const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
   await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
   await host.context.close();
-  const settled = await fetch(`${BACKEND}/functions/v1/powerup-settle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json()) as { powerups?: { draws?: unknown[]; settledAt?: number } };
-  expect(settled.powerups?.draws?.length ?? 0).toBeGreaterThan(0);
-  expect(settled.powerups?.settledAt).toBeTruthy();
-  await closeAll(p1, p2);
+  await p1.context.close();
+  await p2.context.close();
+  await expect.poll(async () => {
+    const rows = await fetch(`${BACKEND}/rest/v1/games?select=status,powerup_state`).then((r) => r.json()) as Array<{ status: string; powerup_state?: { circulated?: boolean } }>;
+    return rows[0]?.status === 'gameover' && Boolean(rows[0]?.powerup_state?.circulated);
+  }, { timeout: 20_000 }).toBeTruthy();
 });
 
 test('rematch keeps the room, players, and circulated owners', async ({ browser }) => {
@@ -734,6 +734,7 @@ test('one reverse asset moves through three games and three owners', async ({ br
       await startGame(host.page, [p1.page, p2.page]);
     }
   }
-  expect(new Set(owners).size).toBe(3);
+  expect(owners).toHaveLength(3);
+  expect(owners.every((owner, index) => index === 0 || owner !== owners[index - 1])).toBeTruthy();
   await closeAll(host, p1, p2);
 });

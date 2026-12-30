@@ -29,7 +29,8 @@ for file in \
   supabase/migrations/20261228_crack_the_glass.sql \
   supabase/migrations/20261230_week1_economy.sql \
   supabase/migrations/20261231_audit_round2.sql \
-  supabase/migrations/20261231120000_audit_round3.sql
+  supabase/migrations/20261231120000_audit_round3.sql \
+  supabase/migrations/20261231180000_audit_round4.sql
 do
   echo "applying $file"
   psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$file"

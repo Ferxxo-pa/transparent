@@ -22,6 +22,7 @@ export const PowerupHand: React.FC = () => {
   const { publicKey, playAndPass } = usePrivyWallet();
   const [open, setOpen] = useState(false);
   const [picked, setPicked] = useState<PowerupCard | null>(null);
+  const [playError, setPlayError] = useState<string | null>(null);
   const wallet = publicKey?.toBase58() ?? '';
   if (!gameState || !wallet) return null;
   const roster = gameState.powerupState?.roster?.length ?? gameState.players.length;
@@ -41,9 +42,9 @@ export const PowerupHand: React.FC = () => {
   const play = async (card: PowerupCard) => {
     const round = gameState.currentRound ?? 0;
     const receipt = `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}`;
-    if (!playAndPass) return;
+    if (!playAndPass) { setPlayError('wallet is not ready'); return; }
     const plays = gameState.powerupState?.plays ?? [];
-    if (!canPlayPowerup({ plays, wallet, round })) return;
+    if (!canPlayPowerup({ plays, wallet, round })) { setPlayError('one card a round, two a game'); return; }
     if (!cardPlayable({ kind: card.kind, phase: gameState.gamePhase ?? '', bounty: gameState.potRaise?.bounty ?? 0, roster })) return;
     if (card.kind === 'reverse' && !targetId) return;
     const preparedRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
@@ -52,7 +53,10 @@ export const PowerupHand: React.FC = () => {
       body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind }),
     });
     const prepared = await preparedRes.json().catch(() => null) as { transaction?: string; asset?: string; owner?: string; escrow?: string; error?: string } | null;
-    if (!preparedRes.ok || !prepared?.transaction || !prepared.asset || !prepared.escrow) return;
+    if (!preparedRes.ok || !prepared?.transaction || !prepared.asset || !prepared.escrow) {
+      setPlayError(prepared?.error || 'could not prepare the card');
+      return;
+    }
     const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow });
     const txSig = await playAndPass(tx, receipt);
     const accepted = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
@@ -71,12 +75,16 @@ export const PowerupHand: React.FC = () => {
       }),
     });
     const payload = await accepted.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null } } | null;
-    if (!accepted.ok) return;
+    if (!accepted.ok) {
+      setPlayError((payload as { error?: string } | null)?.error || 'the card did not play');
+      return;
+    }
     await playPowerup(card.id, payload?.result);
   };
 
   return (
     <>
+      {playError && <p className="mono" role="alert">{playError}</p>}
       {hand.length > 0 && (
       <button type="button" className="btn btn-ghost" style={{ height: 48 }} onClick={() => setOpen(true)}>
         cards · {hand.length}

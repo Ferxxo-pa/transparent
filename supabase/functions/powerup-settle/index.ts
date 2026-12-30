@@ -66,12 +66,14 @@ serve(async (req) => {
       const seed = `${matchId}:${play.cardId}`;
       const proposed = draw(roster, play.playerWallet, seed);
       if (!proposed) continue;
+      const owner = crypto.randomUUID();
       const { data: claimed } = await supabase.rpc('claim_draw', {
         p_match_id: matchId,
         p_game_id: gameId,
         p_card_id: play.cardId,
         p_seed: seed,
         p_recipient: proposed,
+        p_owner: owner,
       });
       const logged = Array.isArray(claimed) ? claimed[0] : claimed;
       const recipient = logged?.recipient ?? proposed;
@@ -80,31 +82,32 @@ serve(async (req) => {
         if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
         continue;
       }
+      if (logged.lease_owner !== owner) {
+        pending = true;
+        continue;
+      }
+      let signature = logged.transfer_sig as string | null;
       const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
-      if (chainOn) {
+      if (chainOn && !signature) {
         const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
           body: JSON.stringify({ action: 'transfer', cardId: play.cardId, recipient }),
         });
-        const result = await chain.json().catch(() => ({})) as { stubbed?: boolean; ok?: boolean };
+        const result = await chain.json().catch(() => ({})) as { stubbed?: boolean; ok?: boolean; signature?: string };
         if (!chain.ok || result.stubbed || !result.ok) {
           pending = true;
           continue;
         }
+        signature = result.signature ?? `chain-${play.cardId}`;
+        await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId);
       }
+      if (!signature) signature = `local-${matchId}-${play.cardId}`;
+      await supabase.rpc('finalize_transfer', { p_match_id: matchId, p_card_id: play.cardId, p_recipient: recipient, p_sig: signature });
       const { data: row } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
-      const already = Boolean(logged?.counts_applied);
-      const gamesPlayed = Number(row?.games_played ?? 0) + (already ? 0 : 1);
-      const tablesPlayed = Number(row?.tables_played ?? 0) + (already ? 0 : 1);
-      const uses = Number(row?.uses ?? 0) + (already ? 0 : 1);
-      await supabase.from('powerup_cards').update({
-        owner_wallet: recipient,
-        games_played: gamesPlayed,
-        tables_played: tablesPlayed,
-        uses,
-      }).eq('id', play.cardId);
-      await supabase.from('powerup_draws').update({ transfer_status: 'transferred', counts_applied: true }).eq('match_id', matchId).eq('card_id', play.cardId);
+      const gamesPlayed = Number(row?.games_played ?? 0);
+      const tablesPlayed = Number(row?.tables_played ?? 0);
+      const uses = Number(row?.uses ?? 0);
       const moved = {
         id: play.cardId,
         serial: String(row?.serial ?? ''),
@@ -121,10 +124,11 @@ serve(async (req) => {
       archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []).filter((c) => c.id !== play.cardId), moved];
     }
     const powerups = { ...state, hands, archive, draws, circulated: !pending, settledAt: pending ? undefined : Date.now(), settlement: pending ? 'pending' : 'settled' };
+    const stale = game?.status === 'playing';
     await supabase.from('games').update({
       powerup_state: powerups,
-      status: game?.status,
-    }).eq('id', gameId);
+      status: stale && !pending ? 'gameover' : game?.status,
+    }).eq('id', gameId).eq('match_id', matchId);
     last = powerups;
   }
   return respond({ ok: true, powerups: last });

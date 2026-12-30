@@ -37,6 +37,7 @@ export interface PrivyWallet {
   address: string | null;
   sendTransaction: ((tx: Transaction) => Promise<string>) | null;
   playAndPass: ((tx: Transaction | import('@solana/web3.js').VersionedTransaction, receiptId: string) => Promise<string>) | null;
+  getAccessToken: () => Promise<string | null>;
   signMessage: ((message: Uint8Array) => Promise<Uint8Array>) | null;
   connected: boolean;
   walletReady: boolean;
@@ -51,7 +52,7 @@ export interface PrivyWallet {
 const PrivyWalletContext = createContext<PrivyWallet | undefined>(undefined);
 
 function WalletInner({ children }: { children: ReactNode }) {
-  const { user, authenticated, ready } = usePrivy();
+  const { user, authenticated, ready, getAccessToken } = usePrivy();
   const { login } = useLogin();
   const { logout } = useLogout();
 
@@ -259,6 +260,7 @@ function WalletInner({ children }: { children: ReactNode }) {
     address: activeWallet?.address ?? null,
     sendTransaction,
     playAndPass,
+    getAccessToken,
     signMessage,
     connected: authenticated,
     walletReady: !!publicKey && !!sendTransaction && walletStabilized,
@@ -311,6 +313,7 @@ const E2EWalletProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     address: publicKey?.toBase58() ?? null,
     sendTransaction,
     playAndPass: sendTransaction ? async () => 'e2e-play-receipt' : null,
+    getAccessToken: async () => (session ? `e2e:${session.userId}` : null),
     signMessage,
     connected: Boolean(session),
     walletReady: Boolean(session && publicKey),
