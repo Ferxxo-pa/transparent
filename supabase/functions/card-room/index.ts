@@ -26,18 +26,71 @@ serve(async (req) => {
 
   try {
     const body = await req.json() as {
+      action?: 'reserve' | 'open' | 'approve';
       picc?: string;
       cmac?: string;
       savedAt?: number;
       wallet?: string;
       name?: string;
       dev?: boolean;
+      reservation?: string;
+      gameId?: string;
+      guest?: string;
     };
+    const supabaseEarly = createClient(
+      Deno.env.get('SUPABASE_URL')!,
+      Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
+    );
+    if (body.action === 'reserve') {
+      const savedAt = Number(body.savedAt ?? 0);
+      if (!savedAt || Date.now() - savedAt > TAP_TTL_MS) {
+        return respond({ error: 'Tap your card again to get a fresh link' }, 409);
+      }
+      const reservation = crypto.randomUUID();
+      await supabaseEarly.from('tap_reservations').insert({
+        id: reservation,
+        picc: body.picc ?? null,
+        cmac: body.cmac ?? null,
+        dev: Boolean(body.dev),
+        expires_at: new Date(Date.now() + 10 * 60_000).toISOString(),
+      });
+      return respond({ ok: true, reservation });
+    }
+    if (body.action === 'approve') {
+      const host = (body.wallet ?? '').trim();
+      const guest = (body.guest ?? '').trim();
+      if (!host || !guest || !body.gameId) return respond({ error: 'host approval required' }, 400);
+      const { data: game } = await supabaseEarly.from('games').select('host_wallet, join_requests').eq('id', body.gameId).maybeSingle();
+      if (!game || game.host_wallet !== host) return respond({ error: 'only the host can approve' }, 403);
+      const requests = (game.join_requests ?? []) as Array<{ wallet: string; name: string }>;
+      const reqJoin = requests.find((r) => r.wallet === guest);
+      if (!reqJoin) return respond({ error: 'no join request' }, 404);
+      await supabaseEarly.from('players').insert({
+        game_id: body.gameId,
+        wallet_address: guest,
+        display_name: reqJoin.name || 'player',
+        has_paid: true,
+      });
+      await supabaseEarly.from('games').update({ join_requests: requests.filter((r) => r.wallet !== guest) }).eq('id', body.gameId);
+      return respond({ ok: true });
+    }
+
     const wallet = (body.wallet ?? '').trim();
     if (!wallet) return respond({ error: 'wallet required' }, 400);
 
+    let reserved = false;
+    if (body.reservation) {
+      const { data: held } = await supabaseEarly.from('tap_reservations').select('*').eq('id', body.reservation).maybeSingle();
+      if (held && Date.parse(String(held.expires_at)) > Date.now() && !held.used_at) {
+        reserved = true;
+        body.picc = body.picc ?? held.picc ?? undefined;
+        body.cmac = body.cmac ?? held.cmac ?? undefined;
+        body.dev = body.dev || Boolean(held.dev);
+        await supabaseEarly.from('tap_reservations').update({ used_at: new Date().toISOString() }).eq('id', body.reservation);
+      }
+    }
     const savedAt = Number(body.savedAt ?? 0);
-    if (!savedAt || Date.now() - savedAt > TAP_TTL_MS) {
+    if (!reserved && (!savedAt || Date.now() - savedAt > TAP_TTL_MS)) {
       return respond({ error: 'Tap your card again to get a fresh link' }, 409);
     }
 
@@ -76,20 +129,15 @@ serve(async (req) => {
     }
 
     const { data: mapped } = await supabase
-      .from('powerup_cards')
-      .select('id, owner_wallet, first_finder, mint_address, games_played, tables_played, uses')
-      .eq('nfc_serial', uid)
+      .from('game_keys')
+      .select('uid_hex, owner_wallet, first_finder')
+      .eq('uid_hex', uid)
       .maybeSingle();
     if (!mapped) {
-      await supabase.from('powerup_cards').insert({
-        id: `nfc-${uid}`,
-        serial: uid,
-        kind: 'reverse',
+      await supabase.from('game_keys').insert({
+        uid_hex: uid,
         owner_wallet: wallet,
         first_finder: wallet,
-        nfc_serial: uid,
-        game_key: true,
-        chain_status: 'pending',
       });
     }
 

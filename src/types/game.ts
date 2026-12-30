@@ -175,6 +175,8 @@ export interface GameState {
     }>>;
     plays: Array<{ cardId: string; playerWallet: string; round: number; kind: 'reverse' | 'double' | 'crack'; receipt?: string }>;
     circulated?: boolean;
+    settledAt?: number;
+    biggestPot?: number;
     roster?: string[];
     archive?: Record<string, Array<{
       id: string;

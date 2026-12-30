@@ -106,18 +106,60 @@ create policy powerup_cards_read on public.powerup_cards for select using (true)
 drop policy if exists powerup_plays_read on public.powerup_plays;
 create policy powerup_plays_read on public.powerup_plays for select using (true);
 
--- The play client uses the anon key, same as games and votes.
+-- Ownership and history are written only by server operations using the service role.
 drop policy if exists powerup_cards_write on public.powerup_cards;
-create policy powerup_cards_write on public.powerup_cards for insert with check (true);
 drop policy if exists powerup_cards_update on public.powerup_cards;
-create policy powerup_cards_update on public.powerup_cards for update using (true);
 drop policy if exists powerup_plays_write on public.powerup_plays;
-create policy powerup_plays_write on public.powerup_plays for insert with check (true);
 drop policy if exists powerup_plays_update on public.powerup_plays;
-create policy powerup_plays_update on public.powerup_plays for update using (true);
 drop policy if exists powerup_receipts_write on public.powerup_receipts;
-create policy powerup_receipts_write on public.powerup_receipts for insert with check (true);
 drop policy if exists powerup_history_write on public.powerup_history;
-create policy powerup_history_write on public.powerup_history for insert with check (true);
 drop policy if exists powerup_draws_write on public.powerup_draws;
-create policy powerup_draws_write on public.powerup_draws for insert with check (true);
+
+create table if not exists public.game_keys (
+  uid_hex text primary key,
+  owner_wallet text not null,
+  first_finder text not null,
+  mint_address text,
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.tap_reservations (
+  id uuid primary key,
+  picc text,
+  cmac text,
+  dev boolean not null default false,
+  expires_at timestamptz not null,
+  used_at timestamptz
+);
+
+alter table public.games add column if not exists host_seen_at timestamptz;
+
+create or replace function public.offer_pot(p_game_id uuid, p_wallet text, p_amount integer)
+returns jsonb
+language plpgsql
+security definer
+as $$
+declare
+  g public.games%rowtype;
+  raise jsonb;
+  credits jsonb;
+  bounty integer;
+  raises integer;
+begin
+  select * into g from public.games where id = p_game_id for update;
+  if not found then raise exception 'game missing'; end if;
+  if p_amount <> 20 then raise exception 'each offer is 20'; end if;
+  raise := coalesce(g.pot_raise, '{"bounty":0,"raises":0,"escrow":{},"status":"open"}'::jsonb);
+  credits := coalesce(g.player_credits, '{}'::jsonb);
+  bounty := coalesce((raise->>'bounty')::int, 0);
+  raises := coalesce((raise->>'raises')::int, 0);
+  if raises >= 3 or bounty + 20 > 60 then raise exception 'pot is closed'; end if;
+  if coalesce((credits->>p_wallet)::int, 100) < 20 then raise exception 'not enough tokens'; end if;
+  credits := jsonb_set(credits, array[p_wallet], to_jsonb(coalesce((credits->>p_wallet)::int, 100) - 20));
+  raise := jsonb_set(raise, '{bounty}', to_jsonb(bounty + 20));
+  raise := jsonb_set(raise, '{raises}', to_jsonb(raises + 1));
+  raise := jsonb_set(raise, array['escrow', p_wallet], to_jsonb(coalesce((raise->'escrow'->>p_wallet)::int, 0) + 20));
+  update public.games set player_credits = credits, pot_raise = raise where id = p_game_id;
+  return jsonb_build_object('player_credits', credits, 'pot_raise', raise);
+end;
+$$;

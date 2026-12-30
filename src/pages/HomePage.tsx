@@ -39,13 +39,16 @@ export const HomePage: React.FC = () => {
             </h1>
           </div>
         </div>
-        {dev && (
-          <div className="phase-dock">
+        <div className="phase-dock">
+          <button type="button" className="btn btn-ghost" style={{ width: '100%', height: 48, borderRadius: 100 }} onClick={() => navigate('/join')}>
+            Enter room code
+          </button>
+          {dev && (
             <button type="button" className="btn btn-ghost" style={{ width: '100%', height: 48, borderRadius: 100 }} onClick={() => { void testTap(); }}>
               test tap
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );

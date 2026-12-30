@@ -15,11 +15,14 @@ export function formatTokens(amount: number): string {
 export const SKIP_COST = 10;
 export const HIGHLIGHT_COST = 10;
 export const CRACK_COST = 10;
-export const RAISE_COST = 10;
+export const RAISE_COST = 20;
 export const COUNTER_COST = 20;
-export const DOUBLE_COST = 40;
+export const OFFER_STEP = 20;
+export const POT_CAP = 60;
+export const DOUBLE_COST = 20;
 export const BASE_SKIP_COST = SKIP_COST;
 export const MAX_RAISES = 3;
+export const DEFAULT_SKIP_MODE: SkipMode = 'degen';
 export const CIRCULATION_REVEAL_MS = 3000;
 export const HOST_ABANDON_MS = 90_000;
 export const TAP_TTL_MS = 30_000;
@@ -48,13 +51,16 @@ export interface PowerupPlay {
   kind: PowerupKind;
 }
 
+export type SkipMode = 'chill' | 'degen';
+
 export interface PotRaise {
   skipCost: number;
   bounty: number;
   raises: number;
   status: 'open' | 'closed';
-  /** Who funded the bounty. Never rendered. */
+  /** Who funded the bounty. Never rendered. Game-paid Double It is not stored here. */
   escrow: Record<string, number>;
+  gamePaid?: number;
 }
 
 export function pointsLabel(points: number): string {
@@ -134,7 +140,8 @@ export function offerCoins(opts: {
   if (opts.raise.status !== 'open') return { ok: false, error: 'this raise is closed' };
   if (opts.wallet === opts.hotSeat) return { ok: false, error: 'the hot seat cannot offer' };
   if (opts.raise.raises >= MAX_RAISES) return { ok: false, error: 'three raises is the cap' };
-  if (amount < 1) return { ok: false, error: 'offer at least 1 coin' };
+  if (amount !== OFFER_STEP) return { ok: false, error: 'each offer is 20' };
+  if (opts.raise.bounty + amount > POT_CAP) return { ok: false, error: 'the pot caps at 60' };
   if (coinsOf(opts.coins, opts.wallet) < amount) return { ok: false, error: 'not enough tokens' };
   const coins = addCoins(opts.coins, opts.wallet, -amount);
   const escrow = { ...opts.raise.escrow, [opts.wallet]: (opts.raise.escrow[opts.wallet] ?? 0) + amount };
@@ -181,8 +188,6 @@ export function declineBounty(opts: {
   };
 }
 
-export type SkipMode = 'chill' | 'degen';
-
 export function payToSkip(opts: {
   raise: PotRaise;
   coins: Record<string, number>;
@@ -204,18 +209,39 @@ export function doubleOffer(opts: {
   coins: Record<string, number>;
   wallet: string;
 }): { ok: true; raise: PotRaise; coins: Record<string, number> } | { ok: false; error: string } {
-  if (opts.raise.bounty <= 0) return { ok: false, error: 'nothing to double' };
-  if (coinsOf(opts.coins, opts.wallet) < DOUBLE_COST) return { ok: false, error: 'not enough tokens' };
+  if (opts.raise.bounty !== OFFER_STEP) return { ok: false, error: 'double it only when the pot is 20' };
+  if ((opts.raise.gamePaid ?? 0) > 0) return { ok: false, error: 'the pot is already doubled' };
+  const bounty = opts.raise.bounty + OFFER_STEP;
   return {
     ok: true,
-    coins: addCoins(opts.coins, opts.wallet, -DOUBLE_COST),
+    coins: { ...opts.coins },
     raise: {
       ...opts.raise,
-      bounty: DOUBLE_COST,
-      skipCost: DOUBLE_COST,
-      escrow: { ...opts.raise.escrow, [opts.wallet]: (opts.raise.escrow[opts.wallet] ?? 0) + DOUBLE_COST },
+      bounty,
+      skipCost: bounty,
+      gamePaid: OFFER_STEP,
     },
   };
+}
+
+export function reverseTarget(opts: {
+  hotSeat: string;
+  author?: string | null;
+  players: { id: string }[];
+}): string | null {
+  if (opts.author && opts.author !== opts.hotSeat) return opts.author;
+  return opts.players.find((p) => p.id !== opts.hotSeat)?.id ?? null;
+}
+
+export function cardPlayable(opts: {
+  kind: PowerupKind;
+  phase: string;
+  bounty: number;
+}): boolean {
+  if (opts.kind === 'double') return opts.phase === 'answering' && opts.bounty === OFFER_STEP;
+  if (opts.kind === 'crack') return ['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(opts.phase);
+  if (opts.kind === 'reverse') return opts.phase === 'answering';
+  return false;
 }
 
 export function playReceiptKey(gameId: string, cardId: string, wallet: string, round: number): string {

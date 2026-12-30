@@ -7,6 +7,7 @@ import { calculateSplitPayouts } from '../types/game';
 import { gameOverHeadline, honestyPercent, resolvedRoundCount } from '../lib/gameDesign';
 import { pointsLabel, tiedLeaders } from '../lib/week1';
 import { AfterpartyCard } from '../components/AfterpartyCard';
+import { CirculationReveal } from '../components/CirculationReveal';
 import { Blobs, SolMark, usdEstimate, WalletChip } from '../components';
 import { ConfettiBurst } from '../components/StageBits';
 import { isStakedRoom } from '../lib/ui';
@@ -38,11 +39,12 @@ export const GameOverPage: React.FC = () => {
 
   // Fetch final state on mount
   useEffect(() => { pollGameState(); }, [pollGameState]);
+  useEffect(() => { void circulatePowerups(); }, [circulatePowerups]);
   useEffect(() => {
-    void circulatePowerups();
+    if (!gameState?.powerupState?.settledAt) return;
     const t = window.setTimeout(() => setRevealDone(true), 3000);
     return () => window.clearTimeout(t);
-  }, [circulatePowerups]);
+  }, [gameState?.powerupState?.settledAt]);
 
   // Show payout popup when player receives funds
   useEffect(() => {
@@ -75,18 +77,13 @@ export const GameOverPage: React.FC = () => {
   if (!gameState) return null;
 
   const draws = gameState.powerupState?.draws ?? [];
-  if (!revealDone && (gameState.powerupState?.plays?.length ?? 0) > 0) {
-    const draw = draws[0];
-    const card = Object.values(gameState.powerupState?.archive ?? {}).flat().find((c) => c.id === draw?.cardId)
-      ?? Object.values(gameState.powerupState?.hands ?? {}).flat().find((c) => c.id === draw?.cardId);
-    const from = gameState.players.find((p) => p.id === draw?.from)?.name || 'a player';
-    const to = gameState.players.find((p) => p.id === draw?.to)?.name || 'a player';
-    const label = card ? `${card.kind === 'double' ? 'DOUBLE IT' : card.kind === 'crack' ? 'CRACK THE GLASS' : 'REVERSE'} #${card.serial}` : 'card';
+  if (!revealDone && draws.length > 0 && gameState.powerupState?.settledAt) {
+    return <CirculationReveal game={gameState} />;
+  }
+  if (!revealDone && (gameState.powerupState?.plays?.length ?? 0) > 0 && !gameState.powerupState?.settledAt) {
     return (
       <div className="page page--game" style={{ display: 'grid', placeItems: 'center', minHeight: '100dvh', padding: 24 }}>
-        <p className="display" style={{ fontSize: 28, textAlign: 'center' }}>
-          {draw ? `${label} · ${from} → ${to} · Its journey continues.` : 'passing the cards.'}
-        </p>
+        <p className="display" style={{ fontSize: 28, textAlign: 'center' }}>passing the cards.</p>
       </div>
     );
   }
@@ -220,7 +217,7 @@ export const GameOverPage: React.FC = () => {
             {staked && usdWinner && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 4 }}>≈ {usdWinner}</p>}
           </motion.div>
 
-          <AfterpartyCard />
+          <AfterpartyCard onRematch={() => { resetGame(); navigate('/'); }} />
 
           {/* ── leaderboard ── */}
           <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -323,21 +320,10 @@ export const GameOverPage: React.FC = () => {
             </motion.button>
           )}
 
-          {(!staked || confirmed || !isHost) && (
-            <>
-              <motion.button
-                className="btn btn-degen"
-                onClick={() => { resetGame(); navigate('/'); }}
-                initial={{ opacity: 0 }} animate={{ opacity: 1 }}
-                whileTap={{ scale: 0.96 }}
-                style={{ height: 56, borderRadius: 28 }}
-              >
-                play again
-              </motion.button>
-              <button className="btn btn-ghost" onClick={shareResult} style={{ width: '100%', height: 48, borderRadius: 100 }}>
-                share
-              </button>
-            </>
+          {staked && (!confirmed && !isHost) && (
+            <button className="btn btn-ghost" onClick={shareResult} style={{ width: '100%', height: 48, borderRadius: 100 }}>
+              share
+            </button>
           )}
         </div>
 

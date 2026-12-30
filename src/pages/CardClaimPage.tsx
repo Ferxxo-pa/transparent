@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { usePrivy } from '@privy-io/react-auth';
 import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
-import { openCardRoom } from '../lib/cardRoom';
+import { openCardRoom, reserveCardTap } from '../lib/cardRoom';
 import { supabase } from '../lib/supabase';
 import { cardHistoryLine, tapHeadline, type PowerupCard } from '../lib/week1';
 import { useGame } from '../contexts/GameContext';
@@ -90,6 +90,7 @@ const CardClaimInner: React.FC<{
   const [working, setWorking] = useState(false);
   const [asset, setAsset] = useState<PowerupCard | null>(null);
   const [holderName, setHolderName] = useState('');
+  const [nickname, setNickname] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
   const { joinGame } = useGame();
@@ -110,7 +111,16 @@ const CardClaimInner: React.FC<{
       sessionStorage.setItem(TAP_KEY, JSON.stringify(stored));
     }
     window.history.replaceState({}, '', '/c');
-  }, [queryPicc, queryCmac, queryRoom]);
+    if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      void reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
+        .then((held) => sessionStorage.setItem('transparent_tap_reservation', held.reservation))
+        .catch(() => undefined);
+    } else if (queryDev) {
+      void reserveCardTap({ savedAt: Date.now(), dev: true })
+        .then((held) => sessionStorage.setItem('transparent_tap_reservation', held.reservation))
+        .catch(() => undefined);
+    }
+  }, [queryPicc, queryCmac, queryRoom, queryDev]);
 
   const tap = useMemo(() => {
     if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
@@ -129,6 +139,11 @@ const CardClaimInner: React.FC<{
       login();
       return;
     }
+    const seatName = nickname.trim() || displayName;
+    if (!seatName) {
+      setError('add a nickname');
+      return;
+    }
     setWorking(true);
     setError(null);
     try {
@@ -139,13 +154,14 @@ const CardClaimInner: React.FC<{
         cmac: tap?.cmac ?? stored?.cmac,
         savedAt: stored?.savedAt ?? Date.now(),
         wallet,
-        name: displayName,
+        name: seatName,
         dev: queryDev || (!tap && !stored),
         accessToken: token,
+        reservation: sessionStorage.getItem('transparent_tap_reservation') ?? undefined,
       });
       if (!opened.roomCode) throw new Error('could not open the table');
       sessionStorage.removeItem(TAP_KEY);
-      const joined = await joinGame(opened.roomCode, displayName);
+      const joined = await joinGame(opened.roomCode, seatName);
       if (!joined) throw new Error('could not sit down');
       navigate('/waiting');
     } catch (err) {
@@ -226,7 +242,7 @@ const CardClaimInner: React.FC<{
               : result.result === 'owner_tap'
                 ? 'In your hand'
                 : role === 'host' ? 'host card' : 'player card')
-            : (tap || queryDev ? "You're the first finder" : 'claim card')}
+            : (tap || queryDev ? 'claim card' : 'claim card')}
         </h1>
         {asset && (
           <p className="mono" style={{ fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
@@ -248,28 +264,30 @@ const CardClaimInner: React.FC<{
             <p style={{ color: 'var(--ink-soft)', fontSize: 14, lineHeight: 1.5 }}>
               this card opens the table
             </p>
+            {authenticated && (tap || queryDev) && (
+              <input
+                value={nickname}
+                onChange={(e) => setNickname(e.target.value)}
+                placeholder="nickname"
+                aria-label="nickname"
+                style={{ width: '100%', marginTop: 14, height: 48, borderRadius: 16, border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(255,255,255,0.06)', color: '#fff', padding: '0 14px' }}
+              />
+            )}
             {error && (
               <p role="alert" style={{ color: 'var(--coral)', marginTop: 14 }}>{error}</p>
             )}
-            {(tap || queryDev) && (
-              <button
-                type="button"
-                className="btn btn-degen"
-                style={{ width: '100%', marginTop: 22 }}
-                disabled={working || !ready}
-                onClick={() => (authenticated ? play() : login())}
-              >
-                {working ? 'opening…' : authenticated ? 'play' : 'log in'}
-              </button>
-            )}
             <button
               type="button"
-              className={tap || queryDev ? 'btn btn-ghost' : 'btn btn-degen'}
-              style={{ width: '100%', marginTop: 10 }}
-              disabled={working || (!ready && !devPreview)}
-              onClick={() => (authenticated || devPreview ? claim() : login())}
+              className="btn btn-degen"
+              style={{ width: '100%', marginTop: 22 }}
+              disabled={working || !ready}
+              onClick={() => {
+                if (!authenticated && !devPreview) { login(); return; }
+                if (tap || queryDev) void play();
+                else void claim();
+              }}
             >
-              {working ? 'claiming…' : authenticated || devPreview ? 'claim card' : 'log in'}
+              {working ? 'opening…' : authenticated || devPreview ? ((tap || queryDev) ? 'play' : 'claim card') : 'log in'}
             </button>
             {activeRoom.length >= 6 && (
               <button

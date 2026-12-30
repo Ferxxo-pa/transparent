@@ -159,12 +159,12 @@ test('storyteller choice stays hidden unless the session owns the hot seat', () 
   }), true);
 });
 
-test('skipping a free question costs one point and never drops below zero', async () => {
+test('a pass does not change points or round counts', async () => {
   const { applySkipScore } = await import('../src/lib/gameDesign.ts');
   const skipped = applySkipScore({ alex: { transparent: 0, fake: 0, rounds: 0, points: 2 } }, 'alex');
-  assert.equal(skipped.alex?.points, 1);
-  const floored = applySkipScore({ alex: { transparent: 0, fake: 0, rounds: 0, points: 0 } }, 'alex');
-  assert.equal(floored.alex?.points, 0);
+  assert.equal(skipped.alex?.points, 2);
+  assert.equal(skipped.alex?.rounds, 0);
+  assert.equal(skipped.alex?.fake, 0);
 });
 
 test('host can lock votes once at least one vote is in', () => {

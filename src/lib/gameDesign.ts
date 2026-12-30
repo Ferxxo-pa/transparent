@@ -259,22 +259,12 @@ export function applyClassicHonestyScore(
   };
 }
 
+/** A pass is neutral. It never counts as a lie and does not change points or rounds. */
 export function applySkipScore(
   scores: Record<string, PlayerScore>,
   hotSeatWallet: string,
 ): Record<string, PlayerScore> {
-  const existing = scoreOf(scores, hotSeatWallet);
-  return {
-    ...scores,
-    [hotSeatWallet]: {
-      ...existing,
-      fake: existing.fake + 1,
-      rounds: existing.rounds + 1,
-      fakeRounds: (existing.fakeRounds ?? 0) + 1,
-      skipped: true,
-      points: Math.max(0, (existing.points ?? 0) - 1),
-    },
-  };
+  return { ...scores, [hotSeatWallet]: scoreOf(scores, hotSeatWallet) };
 }
 
 export function applyExposerWriterBonus(

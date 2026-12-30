@@ -4,7 +4,6 @@ import {
   CURRENCY,
   formatTokens,
   COUNTER_COST,
-  DOUBLE_COST,
   SKIP_COST,
   STARTING_COINS,
   cardPlayLine,
@@ -27,7 +26,7 @@ import {
   tapHeadline,
   tiedLeaders,
 } from '../src/lib/week1.ts';
-import { gameOverHeadline } from '../src/lib/gameDesign.ts';
+import { applySkipScore, gameOverHeadline } from '../src/lib/gameDesign.ts';
 import { afterpartyLine, buildAfterparty } from '../src/lib/afterparty.ts';
 
 test('points use pt for one and pts otherwise', () => {
@@ -106,14 +105,44 @@ test('pay to skip uses the skip constant and can be free', () => {
   assert.equal(chill.coins.hot, STARTING_COINS);
 });
 
-test('double it sets the offer to 40', () => {
+test('double it adds 20 from the game only when the pot is 20', () => {
   const coins = freshCoins(['maya']);
   const raise = { ...emptyRaise(), bounty: COUNTER_COST, escrow: { devon: COUNTER_COST } };
   const doubled = doubleOffer({ raise, coins, wallet: 'maya' });
   assert.equal(doubled.ok, true);
   if (!doubled.ok) return;
-  assert.equal(doubled.raise.bounty, DOUBLE_COST);
-  assert.equal(doubled.coins.maya, STARTING_COINS - DOUBLE_COST);
+  assert.equal(doubled.raise.bounty, 40);
+  assert.equal(doubled.raise.gamePaid, 20);
+  assert.equal(doubled.coins.maya, STARTING_COINS);
+  const tooBig = doubleOffer({ raise: { ...raise, bounty: 40 }, coins, wallet: 'maya' });
+  assert.equal(tooBig.ok, false);
+});
+
+test('offers are 20, cap at 60, and a decline refunds only contributions', () => {
+  let coins = freshCoins(['hot', 'a', 'b', 'c']);
+  let raise = emptyRaise();
+  for (const wallet of ['a', 'b', 'c']) {
+    const next = offerCoins({ raise, coins, wallet, amount: 20, hotSeat: 'hot' });
+    assert.equal(next.ok, true);
+    if (!next.ok) return;
+    raise = next.raise;
+    coins = next.coins;
+  }
+  assert.equal(raise.bounty, 60);
+  const over = offerCoins({ raise, coins, wallet: 'a', amount: 20, hotSeat: 'hot' });
+  assert.equal(over.ok, false);
+  const declined = declineBounty({ raise, coins });
+  assert.equal(declined.coins.a, 100);
+  assert.equal(declined.coins.hot, 100);
+});
+
+test('a rematch keeps a circulated card owner and history', () => {
+  const card = starterCards('maya', 47)[0]!;
+  const moved = circulateCard({ card, playedBy: 'maya', table: ['maya', 'devon', 'ari'] });
+  const rematchHand = [{ ...moved }];
+  assert.equal(rematchHand[0]?.ownerWallet, moved.ownerWallet);
+  assert.equal(rematchHand[0]?.uses, 1);
+  assert.equal(rematchHand[0]?.gamesPlayed, 1);
 });
 
 test('a played card goes to another player and keeps its history', () => {
@@ -132,16 +161,23 @@ test('a play receipt blocks a retry', () => {
   assert.equal(shouldRetryPlay('game:card:maya:0'), false);
 });
 
+test('a pass does not change points or rounds', () => {
+  const scores = applySkipScore({ hot: { transparent: 1, fake: 0, rounds: 1, points: 2 } }, 'hot');
+  assert.equal(scores.hot?.points, 2);
+  assert.equal(scores.hot?.rounds, 1);
+  assert.equal(scores.hot?.fake, 0);
+});
+
 test('afterparty hides names until a player opts in', () => {
   const game = {
     players: [{ id: 'a', name: 'Maya' }, { id: 'b', name: 'Devon' }],
-    scores: { a: { transparent: 2, fake: 0, rounds: 2 }, b: { transparent: 0, fake: 2, rounds: 2 } },
+    scores: { a: { transparent: 2, fake: 0, rounds: 2, points: 2 }, b: { transparent: 0, fake: 2, rounds: 2, points: 1 } },
     numQuestions: 2,
   } as unknown as import('../src/types/game.ts').GameState;
-  const hidden = afterpartyLine(buildAfterparty(game, false, new Date('2026-12-26T12:00:00Z')));
-  assert.match(hidden, /a player/);
+  const hidden = afterpartyLine(buildAfterparty(game, [], new Date('2026-12-26T12:00:00Z')));
+  assert.match(hidden, /a player|no winner/);
   assert.doesNotMatch(hidden, /Maya|Devon/);
-  const shown = afterpartyLine(buildAfterparty(game, true, new Date('2026-12-26T12:00:00Z')));
+  const shown = afterpartyLine(buildAfterparty(game, ['a', 'b'], new Date('2026-12-26T12:00:00Z')));
   assert.match(shown, /maya|devon/);
 });
 

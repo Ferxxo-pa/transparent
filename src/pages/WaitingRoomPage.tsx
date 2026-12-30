@@ -4,6 +4,8 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { Blobs, BackButton, Avatar, SolMark, Ticker, WalletChip, UsdTag } from '../components';
+import { RoomQr } from '../components/RoomQr';
+import { TransparentLogo } from '../components/TransparentLogo';
 import { errorMessage } from '../lib/errors';
 
 /* ─── helpers ─────────────────────────────────────────── */
@@ -270,6 +272,7 @@ export const WaitingRoomPage: React.FC = () => {
       <div className="top-bar" style={{ marginBottom: 20 }}>
         <BackButton onClick={() => setShowLeaveConfirm(true)} />
         <div className="top-bar-meta">
+          <TransparentLogo />
           <span className="chip chip-acid">{readyCount}/{gameState.players.length} ready</span>
           {gameState.buyInAmount > 0 && <WalletChip />}
         </div>
@@ -300,17 +303,17 @@ export const WaitingRoomPage: React.FC = () => {
         </motion.div>
 
         {gameState.cardUid && (
-          <div className="glass-flat" style={{ padding: 14, borderRadius: 16, textAlign: 'center' }}>
-            <p className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', marginBottom: 8 }}>qr fallback · host approves</p>
-            <p className="mono" style={{ fontSize: 13, color: '#fff', wordBreak: 'break-all' }}>
-              {`${window.location.origin}/join/${gameState.roomCode.replace(/[^0-9]/g, '')}`}
-            </p>
-            {(gameState.joinRequests ?? []).map((req) => (
+          <details className="glass-flat" style={{ padding: 14, borderRadius: 16, textAlign: 'center' }}>
+            <summary className="mono" style={{ fontSize: 11, color: 'var(--ink-faint)', cursor: 'pointer' }}>qr fallback · host approves</summary>
+            <div style={{ display: 'grid', placeItems: 'center', marginTop: 12, background: '#fff', padding: 12, borderRadius: 12 }}>
+              <RoomQr url={`${window.location.protocol === 'https:' ? window.location.origin : 'https://transparent-five.vercel.app'}/join/${gameState.roomCode.replace(/[^0-9]/g, '')}`} />
+            </div>
+            {isHost && (gameState.joinRequests ?? []).map((req) => (
               <button key={req.wallet} type="button" className="btn btn-ghost" style={{ width: '100%', marginTop: 8 }} onClick={() => { void approveCardJoin(req.wallet); }}>
                 approve {req.name}
               </button>
             ))}
-          </div>
+          </details>
         )}
 
         {/* ─── pot tracker (staked rooms only) ─── */}
@@ -419,7 +422,7 @@ export const WaitingRoomPage: React.FC = () => {
               {loading
                 ? 'starting...'
                 : allReady
-                  ? 'start game'
+                  ? `Let's go · ${gameState.players.length} players`
                   : `waiting on ${notReadyCount}...`}
             </motion.button>
           </>

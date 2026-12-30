@@ -421,8 +421,29 @@ async function handleClaim(req: http.IncomingMessage, res: http.ServerResponse) 
   return json(res, 400, { error: 'this card link is not valid' });
 }
 
+const tapReservations = new Map<string, { picc?: string; cmac?: string; dev?: boolean; expires: number }>();
+
 async function handleCardRoom(req: http.IncomingMessage, res: http.ServerResponse) {
   const body = await readBody(req) as Row;
+  if (body.action === 'reserve') {
+    const id = randomUUID();
+    tapReservations.set(id, { picc: String(body.picc ?? ''), cmac: String(body.cmac ?? ''), dev: Boolean(body.dev), expires: Date.now() + 600_000 });
+    return json(res, 200, { ok: true, reservation: id });
+  }
+  if (body.action === 'approve') {
+    const game = db.games.find((g) => g.id === body.gameId);
+    if (!game || game.host_wallet !== body.wallet) return json(res, 403, { error: 'only the host can approve' });
+    return json(res, 200, { ok: true });
+  }
+  if (body.reservation) {
+    const held = tapReservations.get(String(body.reservation));
+    if (held && held.expires > Date.now()) {
+      body.picc = body.picc ?? held.picc;
+      body.cmac = body.cmac ?? held.cmac;
+      body.dev = body.dev || held.dev;
+      body.savedAt = Date.now();
+    }
+  }
   const wallet = String(body.wallet ?? '');
   if (!wallet) return json(res, 400, { error: 'wallet required' });
   const savedAt = Number(body.savedAt ?? 0);
@@ -548,13 +569,38 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/functions/v1/powerup-chain') && req.method === 'POST') {
     return json(res, 200, { ok: true, stubbed: true, network: 'devnet', reason: 'e2e keeps cards in the database' });
   }
+  if (url.pathname.startsWith('/functions/v1/powerup-settle') && req.method === 'POST') {
+    const body = await readBody(req) as Row;
+    const game = db.games.find((g) => g.id === body.gameId);
+    if (!game) return json(res, 404, { error: 'missing game' });
+    const state = (game.powerup_state ?? { hands: {}, plays: [], roster: [], draws: [] }) as Row;
+    const roster = (state.roster as string[]) ?? [];
+    if (roster.length < 3) return json(res, 400, { error: 'circulation needs 3 players' });
+    const draws = [...((state.draws as Row[]) ?? [])];
+    for (const play of (state.plays as Row[]) ?? []) {
+      if (draws.some((d) => d.cardId === play.cardId)) continue;
+      const seed = `${game.id}:${play.cardId}`;
+      const pool = roster.filter((id) => id !== play.playerWallet);
+      const to = pool[Math.abs(seed.length) % pool.length] ?? pool[0];
+      draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
+      const card = db.powerup_cards.find((c) => c.id === play.cardId);
+      if (card && to) {
+        card.owner_wallet = to;
+        card.uses = Number(card.uses ?? 0) + 1;
+        card.games_played = Number(card.games_played ?? 0) + 1;
+        card.tables_played = Number(card.tables_played ?? 0) + 1;
+      }
+    }
+    const powerups = { ...state, draws, circulated: true, settledAt: Date.now() };
+    game.powerup_state = powerups;
+    return json(res, 200, { ok: true, powerups });
+  }
   if (url.pathname.startsWith('/functions/v1/powerup-escrow') && req.method === 'POST') {
     const body = await readBody(req) as Row;
     const id = String(body.receiptId ?? '');
     const prior = db.powerup_receipts.find((r) => r.id === id);
     if (prior) return json(res, 200, { ok: true, receipt: id, replay: true });
-    db.powerup_receipts.push({ id, game_id: body.gameId, card_id: body.cardId });
-    return json(res, 200, { ok: true, receipt: id, stubbed: true, network: 'devnet' });
+    return json(res, 200, { ok: true, receipt: id, authorization: `authorize:${id}`, stubbed: true, network: 'devnet' });
   }
   if (url.pathname.startsWith('/functions/v1/credits-balance') && req.method === 'POST') {
     const token = String(req.headers['x-privy-token'] ?? '');

@@ -311,7 +311,64 @@ body::before {
   padding-block: 20px;
 }
 .center-group { margin-block: auto; width: 100%; display: flex; flex-direction: column; gap: 16px; }
-.phase-dock { display: grid; gap: 12px; padding-top: 4px; width: 100%; }
+.phase-dock { display: grid; gap: 10px; padding-top: 4px; width: 100%; }
+.card-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  background: rgba(0,0,0,0.55);
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+}
+.card-sheet {
+  width: 100%;
+  border-radius: 28px 28px 0 0;
+  padding: 20px;
+  background: rgba(18,18,22,0.92);
+  border: 1px solid rgba(255,255,255,0.12);
+}
+.card-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.card-face {
+  min-height: 139px;
+  border: 0;
+  border-radius: 16px;
+  background: linear-gradient(160deg, rgba(255,255,255,0.16), rgba(255,255,255,0.04));
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 10px;
+  text-align: left;
+}
+.card-serial { font-size: 10px; letter-spacing: 0.08em; opacity: 0.7; }
+.card-title { font-size: 22px; line-height: 1; }
+.reveal-night {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  background: #050506;
+  color: #fff;
+  perspective: 900px;
+  text-align: center;
+  gap: 16px;
+}
+.reveal-card {
+  width: 220px;
+  height: 139px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 12px;
+  background: linear-gradient(145deg, rgba(255,255,255,0.22), rgba(255,255,255,0.05));
+  box-shadow: 0 0 40px rgba(198,255,60,0.25);
+  animation: cardFloat 400ms ease both;
+}
+.reveal-card.is-spin { animation: cardSpin 800ms ease both; }
+.reveal-cycle { opacity: 0.55; }
+.reveal-to { font-size: 48px; color: #c6ff3c; margin: 0; }
+@keyframes cardFloat { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes cardSpin { from { transform: rotateY(0deg); } to { transform: rotateY(360deg); } }
 .top-bar {
   width: 100%;
   display: grid;

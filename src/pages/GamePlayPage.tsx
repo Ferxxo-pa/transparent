@@ -7,7 +7,6 @@ import { QuestionSubmitPhase } from '../components/QuestionSubmitPhase';
 import { QuestionVotePhase } from '../components/QuestionVotePhase';
 import { HostQuestionPicker } from '../components/HostQuestionPicker';
 import { PlayerQuestionVote } from '../components/PlayerQuestionVote';
-import { RaisePot } from '../components/RaisePot';
 import { PowerupHand } from '../components/PowerupHand';
 import { CoinBalance } from '../components/CoinMark';
 import { QUESTIONS } from '../types/game';
@@ -26,7 +25,7 @@ import { tapFeedback } from '../utils/feedback';
 
 export const GamePlayPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, castVote, advanceHotTakePhase, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, castLiarVote, liarAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame, endGrilling, lockVotes, playDigDeeper, boostQuestion } = useGame();
+  const { gameState, castVote, advanceHotTakePhase, endGameNow, pollGameState, hostPickQuestion, sendQuestionsToVote, storytellerChoose, storytellerAdvance, castLiarVote, liarAdvance, skipQuestion, castStakeVote, testAutoVote, submitQuestion, voteForQuestion, resetGame, endGrilling, lockVotes, playDigDeeper, boostQuestion, offerAnswer, takeOffer } = useGame();
   const { publicKey } = usePrivyWallet();
 
   const isTestMode = gameState?.roomCode === '000-000';
@@ -395,9 +394,6 @@ export const GamePlayPage: React.FC = () => {
   );
 
   // ── Hot seat waiting view ──────────────────────────────────
-  const isClassicMode = gameState.questionMode === 'classic' || (gameState.questionMode === 'free-for-all' && gameState.currentRoundMode === 'classic');
-  const subMode = gameState.classicSubMode ?? 'all-or-nothing';
-
   const HotSeatWaiting = () => (
     <div className="glass glass-strong" style={{ textAlign: 'center', padding: '22px 18px', borderRadius: 28, width: '100%' }}>
       <p className="display" style={{ fontSize: 18, marginBottom: 8, color: 'var(--ink-soft)' }}>
@@ -730,22 +726,49 @@ export const GamePlayPage: React.FC = () => {
                 listening
               </p>
             )}
-            <RaisePot />
-            <PowerupHand />
           </div>
         </div>
-        {(isHotSeat || isHost) && (
-          <div className="phase-dock">
-            <ActionDock>
-              <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done</button>
-              {isHotSeat && isClassicMode && (
-                <SecondaryButton onClick={skipQuestion}>
-                  skip · {staked ? (subMode === 'all-or-nothing' ? 'lose buy-in' : 'lose 15%') : 'tokens'}
-                </SecondaryButton>
+        <div className="phase-dock" style={{ gap: 10 }}>
+          {isHotSeat ? (
+            <>
+              {(gameState.potRaise?.bounty ?? 0) > 0 && gameState.skipMode !== 'chill' && (
+                <p className="mono" style={{ fontSize: 13, textAlign: 'center' }}>coin {gameState.potRaise?.bounty} on the table</p>
               )}
-            </ActionDock>
-          </div>
-        )}
+              <button
+                type="button"
+                className="btn-degen"
+                style={{ width: '100%', height: 56 }}
+                onClick={() => {
+                  if ((gameState.potRaise?.bounty ?? 0) > 0 && gameState.skipMode !== 'chill') void takeOffer();
+                  else advance();
+                }}
+              >
+                {(gameState.potRaise?.bounty ?? 0) > 0 && gameState.skipMode !== 'chill'
+                  ? `I answered · collect ${gameState.potRaise?.bounty}`
+                  : 'Done answering'}
+              </button>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                <button type="button" className="btn btn-ghost" style={{ height: 48 }} onClick={() => { void skipQuestion(); }}>pass</button>
+                <PowerupHand />
+              </div>
+            </>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              {gameState.skipMode !== 'chill' && (
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  style={{ height: 48 }}
+                  disabled={credits < 20 || (gameState.potRaise?.raises ?? 0) >= 3 || (gameState.potRaise?.bounty ?? 0) >= 60}
+                  onClick={() => { void offerAnswer(20); }}
+                >
+                  offer 20
+                </button>
+              )}
+              <PowerupHand />
+            </div>
+          )}
+        </div>
         <ScoreSheet />
       </div>
     );

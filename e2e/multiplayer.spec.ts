@@ -77,7 +77,7 @@ async function clickIfVisible(page: Page, name: RegExp) {
 async function finishAnswerAndGrill(pages: Page[]) {
   await expect.poll(async () => {
     for (const page of pages) {
-      if (await page.getByRole('button', { name: /^done$/i }).first().isVisible().catch(() => false)) return true;
+      if (await page.getByRole('button', { name: /done answering|^done$/i }).first().isVisible().catch(() => false)) return true;
       if (await page.getByRole('button', { name: /vote now|end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
     }
     return false;
@@ -88,7 +88,7 @@ async function finishAnswerAndGrill(pages: Page[]) {
       if (await page.getByRole('button', { name: /vote now|end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
     }
     for (const page of pages) {
-      if (await clickIfVisible(page, /^done$/i)) break;
+      if (await clickIfVisible(page, /done answering|^done$/i)) break;
     }
     return false;
   }, { timeout: 15_000 }).toBeTruthy();
@@ -99,7 +99,7 @@ async function finishAnswerAndGrill(pages: Page[]) {
 }
 
 async function startGame(host: Page, players: Page[]) {
-  const start = host.getByRole('button', { name: /start game/i });
+  const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.evaluate((button: HTMLElement) => button.click());
   await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
@@ -149,8 +149,8 @@ test('classic multiplayer free-play reaches game over', async ({ browser }) => {
       const lock = host.page.getByRole('button', { name: /^next$|^lock$/i });
       const voted = await lock.isEnabled().catch(() => false);
       const text = await host.page.locator('body').innerText();
-      return voted || /wins\.|done|vote now/i.test(text);
-    }, { timeout: 20_000 }).toBeTruthy();
+      return voted || /wins\.|done answering|done|vote now/i.test(text);
+    }, { timeout: 30_000 }).toBeTruthy();
     const next = host.page.getByRole('button', { name: /^next$|^lock$/i });
     if (await next.isEnabled().catch(() => false)) await next.click({ timeout: 5000 }).catch(() => undefined);
     await host.page.waitForTimeout(800);
@@ -229,7 +229,7 @@ test('storyteller multiplayer hides choice until reveal', async ({ browser }) =>
   await expect(chooser.getByRole('button', { name: /ready now/i })).toHaveCount(0);
   await chooser.getByRole('button', { name: /^truth$/i }).click();
   for (const other of others) await expect(other.getByText(/you chose/i)).toHaveCount(0);
-  await chooser.getByRole('button', { name: /^done$/i }).click();
+  await chooser.getByRole('button', { name: /done answering|^done$/i }).click();
   await finishAnswerAndGrill(pages);
   for (const other of others) {
     const real = other.getByRole('button', { name: /^truth$/i });
@@ -287,7 +287,7 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
   expect(dockBottom).toBeGreaterThanOrEqual(800);
   expect(dockBottom).toBeLessThanOrEqual(844);
-  await create.page.getByRole('button', { name: /^done$/i }).click();
+  await create.page.getByRole('button', { name: /done answering|^done$/i }).click();
   const end = create.page.getByRole('button', { name: /vote now/i });
   await expect(end).toBeVisible({ timeout: 10_000 });
   const endBox = await end.boundingBox();
@@ -419,7 +419,7 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await joinAndReady(p1.page);
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
-  await host.page.getByRole('button', { name: /^done$/i }).click();
+  await host.page.getByRole('button', { name: /done answering|^done$/i }).click();
   await expect(host.page.getByRole('button', { name: /crack the glass/i })).toBeVisible({ timeout: 10_000 });
   await host.page.getByRole('button', { name: /crack the glass/i }).click();
   await expect(host.page.getByText(/go deeper\./i)).toBeVisible({ timeout: 5_000 });
@@ -484,11 +484,11 @@ test('NTAG424 tap claim strips the query and rejects replay', async ({ browser }
   const tap = await mintSun();
   const claimer = await openPlayer(browser, 'carder', `/c?picc=${tap.picc}&cmac=${tap.cmac}`);
   await expect(claimer.page).toHaveURL(/\/c$/);
-  await claimer.page.getByRole('button', { name: /claim card/i }).click();
+  await claimer.page.getByRole('button', { name: /play|claim card/i }).click();
   await expect(claimer.page.getByText(/100 credits|join room|player card/i).first()).toBeVisible({ timeout: 15_000 });
 
   const replay = await openPlayer(browser, 'thief', `/c?picc=${tap.picc}&cmac=${tap.cmac}`);
-  await replay.page.getByRole('button', { name: /claim card/i }).click();
+  await replay.page.getByRole('button', { name: /play|claim card/i }).click();
   await expect(replay.page.getByText(/fresh link|could not|already|verified/i).first()).toBeVisible({ timeout: 15_000 });
   expect(cleanErrors(claimer.errors)).toEqual([]);
   await closeAll(claimer, replay);

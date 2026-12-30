@@ -15,7 +15,7 @@ export const PHASE_SECONDS: Record<string, number> = E2E
       'voting-honesty': 5,
       'storyteller-voting': 5,
       'liar-discuss': 12,
-      'liar-vote': 5,
+      'liar-vote': 12,
       'liar-reveal': 10,
     }
   : {
