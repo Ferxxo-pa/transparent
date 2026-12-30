@@ -91,6 +91,8 @@ const CardClaimInner: React.FC<{
   const [asset, setAsset] = useState<PowerupCard | null>(null);
   const [holderName, setHolderName] = useState('');
   const [nickname, setNickname] = useState('');
+  const [questionMode, setQuestionMode] = useState('classic');
+  const [spice, setSpice] = useState('mild');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
   const { joinGame } = useGame();
@@ -158,6 +160,8 @@ const CardClaimInner: React.FC<{
         dev: queryDev || (!tap && !stored),
         accessToken: token,
         reservation: sessionStorage.getItem('transparent_tap_reservation') ?? undefined,
+        questionMode,
+        spice,
       });
       if (!opened.roomCode) throw new Error('could not open the table');
       sessionStorage.removeItem(TAP_KEY);
@@ -272,6 +276,21 @@ const CardClaimInner: React.FC<{
                 aria-label="nickname"
                 style={{ width: '100%', marginTop: 14, height: 48, borderRadius: 16, border: '1px solid rgba(255,255,255,0.12)', background: 'rgba(255,255,255,0.06)', color: '#fff', padding: '0 14px' }}
               />
+            )}
+            {authenticated && (tap || queryDev) && (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, marginTop: 10 }}>
+                <select aria-label="mode" value={questionMode} onChange={(e) => setQuestionMode(e.target.value)} style={{ height: 44, borderRadius: 14, background: '#141414', color: '#fff', border: '1px solid rgba(255,255,255,0.12)' }}>
+                  <option value="classic">Classic</option>
+                  <option value="exposer">Exposer</option>
+                  <option value="storyteller">Storyteller</option>
+                  <option value="liar">Liar</option>
+                  <option value="free-for-all">Free for all</option>
+                </select>
+                <select aria-label="spice" value={spice} onChange={(e) => setSpice(e.target.value)} style={{ height: 44, borderRadius: 14, background: '#141414', color: '#fff', border: '1px solid rgba(255,255,255,0.12)' }}>
+                  <option value="mild">Mild</option>
+                  <option value="spicy">Spicy</option>
+                </select>
+              </div>
             )}
             {error && (
               <p role="alert" style={{ color: 'var(--coral)', marginTop: 14 }}>{error}</p>

@@ -25,7 +25,7 @@ const FLAVOR = [
 
 export const GameOverPage: React.FC = () => {
   const navigate = useNavigate();
-  const { gameState, resetGame, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState, circulatePowerups } = useGame();
+  const { gameState, distributeWinnings, distributePredictions, predictions, predictionPot, pollGameState, circulatePowerups, rematchGame } = useGame();
   const [revealDone, setRevealDone] = useState(false);
   const { publicKey } = usePrivyWallet();
   const solPrice = useSolPrice();
@@ -39,12 +39,21 @@ export const GameOverPage: React.FC = () => {
 
   // Fetch final state on mount
   useEffect(() => { pollGameState(); }, [pollGameState]);
+  useEffect(() => {
+    if (!gameState || gameState.gameStatus !== 'gameover') return;
+    const interval = setInterval(() => { void pollGameState(); }, import.meta.env.VITE_E2E_AUTH === 'true' ? 800 : 3000);
+    return () => clearInterval(interval);
+  }, [gameState?.gameStatus, pollGameState]);
+  useEffect(() => {
+    if (gameState?.gameStatus === 'waiting') navigate('/waiting', { replace: true });
+  }, [gameState?.gameStatus, navigate]);
   useEffect(() => { void circulatePowerups(); }, [circulatePowerups]);
   useEffect(() => {
     if (!gameState?.powerupState?.settledAt) return;
-    const t = window.setTimeout(() => setRevealDone(true), 3000);
+    const draws = gameState?.powerupState?.draws?.length ?? 0;
+    const t = window.setTimeout(() => setRevealDone(true), draws > 1 ? draws * 3000 + 3000 : 3000);
     return () => window.clearTimeout(t);
-  }, [gameState?.powerupState?.settledAt]);
+  }, [gameState?.powerupState?.settledAt, gameState?.powerupState?.draws?.length]);
 
   // Show payout popup when player receives funds
   useEffect(() => {
@@ -217,7 +226,7 @@ export const GameOverPage: React.FC = () => {
             {staked && usdWinner && <p className="mono" style={{ fontSize: 13, color: 'rgba(255,255,255,0.55)', marginTop: 4 }}>≈ {usdWinner}</p>}
           </motion.div>
 
-          <AfterpartyCard onRematch={() => { resetGame(); navigate('/'); }} />
+          <AfterpartyCard onRematch={() => { void rematchGame(); }} />
 
           {/* ── leaderboard ── */}
           <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -248,7 +257,7 @@ export const GameOverPage: React.FC = () => {
                   <span className="mono" style={{ fontSize: 13, color: staked && netGain >= 0.001 ? 'var(--acid)' : 'rgba(255,255,255,0.55)', whiteSpace: 'nowrap' }}>
                     {staked
                       ? `${netGain >= 0 ? '+' : ''}${netGain.toFixed(3)} SOL`
-                      : pointsLabel(s.points ?? 0)}
+                      : pointsLabel(s?.points ?? 0)}
                   </span>
                 </motion.div>
               );

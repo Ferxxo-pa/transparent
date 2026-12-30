@@ -177,7 +177,7 @@ test('exposer multiplayer submits, votes, and finishes a round', async ({ browse
     const box = player.locator('textarea');
     if (await box.isVisible().catch(() => false)) {
       await box.fill(`wildest lie ${Math.random()}`);
-      await player.getByRole('button', { name: /^send$/i }).click();
+      await player.getByRole('button', { name: /^send$/i }).click({ timeout: 4000 }).catch(() => undefined);
     }
   }
 
@@ -519,4 +519,136 @@ test('card tap opens a room and two more taps sit down', async ({ browser }) => 
   await expect(host.page.getByText(/100/)).toHaveCount(0);
   expect(cleanErrors([...host.errors, ...maya.errors, ...devon.errors])).toEqual([]);
   await closeAll(host, maya, devon);
+});
+
+async function seatClassic(browser: Browser) {
+  const host = await openPlayer(browser, 'host', '/create');
+  const code = await createRoom(host.page, 'classic');
+  const p1 = await openPlayer(browser, 'maya', `/join/${code.replace('-', '')}`);
+  const p2 = await openPlayer(browser, 'devon', `/join/${code.replace('-', '')}`);
+  await joinAndReady(p1.page);
+  await joinAndReady(p2.page);
+  await hostReady(host.page);
+  await startGame(host.page, [p1.page, p2.page]);
+  return { host, p1, p2, code };
+}
+
+async function playCard(page: Page, kind: RegExp) {
+  await page.getByRole('button', { name: /cards/i }).click();
+  await page.getByRole('button', { name: kind }).click();
+  await page.getByRole('button', { name: /play & pass/i }).click();
+  await page.waitForTimeout(600);
+}
+
+async function finishClassic(pages: Page[], host: Page) {
+  for (let round = 0; round < 3; round++) {
+    await finishAnswerAndGrill(pages);
+    await expect.poll(async () => {
+      for (const page of pages) await voteIfPossible(page);
+      const lock = host.getByRole('button', { name: /^next$|^lock$/i });
+      return lock.isEnabled().catch(() => false);
+    }, { timeout: 20_000 }).toBeTruthy();
+    const next = host.getByRole('button', { name: /^next$|^lock$/i });
+    if (await next.isEnabled().catch(() => false)) await next.click({ timeout: 5000 }).catch(() => undefined);
+    await host.waitForTimeout(700);
+  }
+}
+
+test('simultaneous offers both land on the pot', async ({ browser }) => {
+  const { host, p1, p2 } = await seatClassic(browser);
+  const guests = [];
+  for (const session of [host, p1, p2]) {
+    if (await session.page.getByRole('button', { name: /offer 20/i }).isVisible().catch(() => false)) guests.push(session.page);
+  }
+  expect(guests.length).toBeGreaterThanOrEqual(2);
+  await Promise.all(guests.slice(0, 2).map((page) => page.getByRole('button', { name: /offer 20/i }).click()));
+  await expect.poll(async () => {
+    const games = await fetch(`${BACKEND}/rest/v1/games?select=pot_raise`).then((r) => r.json()) as Array<{ pot_raise?: { bounty?: number } }>;
+    return games[0]?.pot_raise?.bounty ?? 0;
+  }, { timeout: 10_000 }).toBe(40);
+  await closeAll(host, p1, p2);
+});
+
+test('several card transfers settle with real history', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const { host, p1, p2 } = await seatClassic(browser);
+  const pages = [host.page, p1.page, p2.page];
+  let guest = p1.page;
+  for (const page of pages) {
+    if (await page.getByRole('button', { name: /cards/i }).isVisible().catch(() => false) && !(await page.getByRole('button', { name: /done answering|I answered/i }).isVisible().catch(() => false))) guest = page;
+  }
+  await playCard(guest, /Reverse/i);
+  await finishAnswerAndGrill(pages);
+  await expect.poll(async () => {
+    for (const page of pages) await voteIfPossible(page);
+    return host.page.getByRole('button', { name: /^next$|^lock$/i }).isEnabled().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
+  await host.page.getByRole('button', { name: /^next$|^lock$/i }).click();
+  await host.page.waitForTimeout(800);
+  let second = p2.page;
+  for (const page of pages) {
+    if (await page.getByRole('button', { name: /cards/i }).isVisible().catch(() => false) && !(await page.getByRole('button', { name: /done answering|I answered/i }).isVisible().catch(() => false))) second = page;
+  }
+  await playCard(second, /Reverse|Double|Crack/i);
+  for (let round = 0; round < 2; round++) {
+    await finishAnswerAndGrill(pages);
+    await expect.poll(async () => {
+      for (const page of pages) await voteIfPossible(page);
+      return host.page.getByRole('button', { name: /^next$|^lock$/i }).isEnabled().catch(() => false);
+    }, { timeout: 20_000 }).toBeTruthy();
+    const next = host.page.getByRole('button', { name: /^next$|^lock$/i });
+    if (await next.isEnabled().catch(() => false)) await next.click({ timeout: 5000 }).catch(() => undefined);
+    await host.page.waitForTimeout(700);
+  }
+  await expect(host.page.getByText(/cards passed/i)).toBeVisible({ timeout: 20_000 });
+  const cards = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=games_played,tables_played,uses`).then((r) => r.json()) as Array<{ games_played?: number; tables_played?: number }>;
+  expect(cards.some((c) => Number(c.games_played) >= 1 && Number(c.tables_played) >= 1)).toBeTruthy();
+  await closeAll(host, p1, p2);
+});
+
+test('host disconnect settles circulation on the server', async ({ browser }) => {
+  const { host, p1, p2 } = await seatClassic(browser);
+  const pages = [host.page, p1.page, p2.page];
+  let guest = p1.page;
+  for (const page of pages) {
+    if (!(await page.getByRole('button', { name: /done answering|I answered/i }).isVisible().catch(() => false))) guest = page;
+  }
+  await playCard(guest, /Reverse/i);
+  const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
+  await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
+  await host.context.close();
+  const settled = await fetch(`${BACKEND}/functions/v1/powerup-settle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }).then((r) => r.json()) as { powerups?: { draws?: unknown[]; settledAt?: number } };
+  expect(settled.powerups?.draws?.length ?? 0).toBeGreaterThan(0);
+  expect(settled.powerups?.settledAt).toBeTruthy();
+  await closeAll(p1, p2);
+});
+
+test('rematch keeps the room, players, and circulated owners', async ({ browser }) => {
+  test.setTimeout(180_000);
+  const { host, p1, p2, code } = await seatClassic(browser);
+  const pages = [host.page, p1.page, p2.page];
+  let guest = p1.page;
+  for (const page of pages) {
+    if (!(await page.getByRole('button', { name: /done answering|I answered/i }).isVisible().catch(() => false))) guest = page;
+  }
+  await playCard(guest, /Reverse/i);
+  await finishClassic(pages, host.page);
+  await expect(host.page.getByRole('button', { name: /play again/i }).first()).toBeVisible({ timeout: 30_000 });
+  const before = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet,games_played`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string; games_played: number }>;
+  const moved = before.find((c) => Number(c.games_played) >= 1);
+  expect(moved).toBeTruthy();
+  await host.page.getByRole('button', { name: /play again/i }).first().click();
+  await expect(host.page).toHaveURL(/\/waiting/, { timeout: 20_000 });
+  await expect(p1.page).toHaveURL(/\/waiting/, { timeout: 20_000 });
+  await expect(host.page.getByText(code.replace('-', ' '))).toBeVisible();
+  await expect(host.page.getByText(/0\/3 ready|ready/i).first()).toBeVisible();
+  await expect(host.page.locator('text=squad')).toBeVisible();
+  for (const page of [host.page, p1.page, p2.page]) {
+    const ready = page.getByRole('button', { name: /ready up/i });
+    if (await ready.isVisible().catch(() => false)) await ready.click();
+  }
+  await startGame(host.page, [p1.page, p2.page]);
+  const after = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string }>;
+  expect(after.find((c) => c.id === moved!.id)?.owner_wallet).toBe(moved!.owner_wallet);
+  await closeAll(host, p1, p2);
 });

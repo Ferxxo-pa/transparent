@@ -64,6 +64,12 @@ function buzz(pattern: number | number[]): void {
   }
 }
 
+export function arrivalFeedback(): void {
+  unlockFeedback();
+  tone(520, 0.12, 'sine', 0.025);
+  tone(780, 0.16, 'sine', 0.018, 0.08);
+}
+
 export function tapFeedback(): void {
   unlockFeedback();
   tone(420, 0.06, 'triangle', 0.03);

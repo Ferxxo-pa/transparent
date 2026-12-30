@@ -64,3 +64,6 @@ export const APP_ORIGIN = import.meta.env.VITE_APP_ORIGIN || 'https://transparen
  *  Requires the escrow-hardening RLS migration applied AND the advance-phase /
  *  settle-game functions deployed — otherwise phase updates will fail. */
 export const USE_EDGE_GAME_AUTH = import.meta.env.VITE_USE_EDGE_GAME_AUTH === 'true';
+
+/** Devnet Core escrow for power-up plays. Off unless the chain flag is set. */
+export const POWERUP_CHAIN_ENABLED = import.meta.env.VITE_POWERUP_CHAIN_ENABLED === 'true';

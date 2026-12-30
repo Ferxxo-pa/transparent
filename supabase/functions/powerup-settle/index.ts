@@ -1,5 +1,5 @@
 // Authoritative circulation settlement. Devnet only.
-// Draws one recipient per played card, transfers the asset, then updates ownership.
+// Draws one recipient per played card, transfers the asset, then updates ownership and history.
 // A retry reuses the recorded recipient. Host absence for 90s also settles.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
@@ -42,12 +42,16 @@ serve(async (req) => {
       plays?: Array<{ cardId: string; playerWallet: string; kind: string }>;
       roster?: string[];
       draws?: Array<{ cardId: string; from: string; to: string; seed: string }>;
-      archive?: Record<string, unknown>;
+      archive?: Record<string, Array<Record<string, unknown>>>;
     };
     const roster = state.roster ?? [];
-    if (roster.length < 3) return respond({ error: 'circulation needs 3 players' }, 400);
+    if (roster.length < 3) {
+      if (body.gameId) return respond({ error: 'circulation needs 3 players' }, 400);
+      continue;
+    }
     const draws = [...(state.draws ?? [])];
     const hands = { ...(state.hands ?? {}) };
+    const archive = { ...(state.archive ?? {}) };
     for (const play of state.plays ?? []) {
       const { data: logged } = await supabase.from('powerup_draws').select('recipient, seed').eq('game_id', gameId).eq('card_id', play.cardId).maybeSingle();
       const seed = logged?.seed ?? `${gameId}:${play.cardId}:${crypto.randomUUID()}`;
@@ -68,12 +72,34 @@ serve(async (req) => {
           return respond({ error: 'transfer not confirmed', recipient, seed }, 409);
         }
       }
-      await supabase.from('powerup_cards').update({ owner_wallet: recipient }).eq('id', play.cardId);
+      const { data: row } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
+      const gamesPlayed = Number(row?.games_played ?? 0) + (logged ? 0 : 1);
+      const tablesPlayed = Number(row?.tables_played ?? 0) + (logged ? 0 : 1);
+      const uses = Number(row?.uses ?? 0) + (logged ? 0 : 1);
+      await supabase.from('powerup_cards').update({
+        owner_wallet: recipient,
+        games_played: gamesPlayed,
+        tables_played: tablesPlayed,
+        uses,
+      }).eq('id', play.cardId);
+      const moved = {
+        id: play.cardId,
+        serial: String(row?.serial ?? ''),
+        kind: String(row?.kind ?? play.kind),
+        ownerWallet: recipient,
+        edition: String(row?.edition ?? 'first'),
+        gamesPlayed,
+        tablesPlayed,
+        uses,
+        mintAddress: (row?.mint_address as string | null) ?? null,
+      };
       if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
       for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
-      hands[recipient] = [...(hands[recipient] ?? []), { id: play.cardId, ownerWallet: recipient }];
+      hands[recipient] = [...(hands[recipient] ?? []), moved];
+      for (const id of Object.keys(archive)) archive[id] = (archive[id] ?? []).filter((c) => c.id !== play.cardId);
+      archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []), moved];
     }
-    const powerups = { ...state, hands, draws, circulated: true, settledAt: Date.now() };
+    const powerups = { ...state, hands, archive, draws, circulated: true, settledAt: Date.now() };
     await supabase.from('games').update({ powerup_state: powerups, status: game?.status === 'playing' ? 'gameover' : game?.status }).eq('id', gameId);
     last = powerups;
   }

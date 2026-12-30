@@ -1,16 +1,21 @@
-// Devnet escrow for one power-up play. Flag: POWERUP_ESCROW_ENABLED=true.
-// A custom on-chain escrow program is not in this build. When the flag is on
-// and SOLANA_DEVNET_PAYER_SECRET is set, the server records a pending escrow
-// for that one asset and that one game. Settlement transfers to the drawn
-// recipient. Mainnet is refused. No burns.
-//
-// Gap: without a deployed Core escrow program, custody is a server-held
-// devnet wallet, not a program-limited authority. The Oracle plugin is not
-// wired yet.
+// Devnet escrow for one power-up play.
+// When POWERUP_CHAIN_ENABLED=true, prepare returns an unsigned Metaplex Core
+// transfer of that asset into the escrow wallet. The player signs it.
+// Mainnet is refused. A memo is not an authorization.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { createUmi } from 'npm:@metaplex-foundation/umi-bundle-defaults@0.9.2';
+import { createSignerFromKeypair, publicKey, signerIdentity, transactionBuilder } from 'npm:@metaplex-foundation/umi@0.9.2';
+import { fetchAsset, mplCore, transfer } from 'npm:@metaplex-foundation/mpl-core@1.2.0';
+import { base58 } from 'npm:@metaplex-foundation/umi/serializers';
 import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
+
+function payerBytes(secret: string): Uint8Array {
+  const trimmed = secret.trim();
+  if (trimmed.startsWith('[')) return Uint8Array.from(JSON.parse(trimmed) as number[]);
+  return base58.serialize(trimmed);
+}
 
 serve(async (req) => {
   const cors = corsHeadersForRequest(req);
@@ -22,7 +27,7 @@ serve(async (req) => {
   if (network !== 'devnet') return respond({ error: 'escrow is devnet only' }, 400);
 
   const body = await req.json() as {
-    action?: 'play' | 'settle';
+    action?: 'prepare' | 'confirm' | 'play' | 'settle';
     receiptId?: string;
     gameId?: string;
     cardId?: string;
@@ -39,6 +44,39 @@ serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!,
   );
 
+  const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
+  const payer = Deno.env.get('SOLANA_DEVNET_PAYER_SECRET') ?? '';
+  const collection = Deno.env.get('POWERUP_COLLECTION') ?? '';
+  const rpc = Deno.env.get('SOLANA_RPC') ?? 'https://api.devnet.solana.com';
+
+  if (body.action === 'prepare') {
+    if (!chainOn) return respond({ ok: true, chainRequired: false, network: 'devnet' });
+    if (!payer || !collection || !body.wallet) return respond({ error: 'chain escrow is not configured' }, 503);
+    const { data: card } = await supabase.from('powerup_cards').select('mint_address, owner_wallet, game_key').eq('id', body.cardId).maybeSingle();
+    if (!card?.mint_address || card.game_key) return respond({ error: 'card asset is not ready' }, 409);
+    if (card.owner_wallet !== body.wallet) return respond({ error: 'this card is not in your hand' }, 403);
+    const umi = createUmi(rpc).use(mplCore());
+    const keypair = umi.eddsa.createKeypairFromSecretKey(payerBytes(payer));
+    umi.use(signerIdentity(createSignerFromKeypair(umi, keypair)));
+    const asset = await fetchAsset(umi, card.mint_address);
+    const escrow = publicKey(keypair.publicKey);
+    const builder = transfer(umi, {
+      asset,
+      newOwner: escrow,
+      collection: { publicKey: publicKey(collection) },
+    });
+    const built = await transactionBuilder(builder.getInstructions()).setFeePayer(publicKey(body.wallet)).buildWithLatestBlockhash(umi);
+    const serialized = umi.transactions.serialize(built);
+    return respond({
+      ok: true,
+      chainRequired: true,
+      network: 'devnet',
+      asset: card.mint_address,
+      escrow: keypair.publicKey,
+      transaction: Buffer.from(serialized).toString('base64'),
+    });
+  }
+
   const { data: existing } = await supabase
     .from('powerup_receipts')
     .select('id, tx_sig')
@@ -46,7 +84,14 @@ serve(async (req) => {
     .maybeSingle();
   if (existing) return respond({ ok: true, receipt: existing.id, txSig: existing.tx_sig, replay: true });
 
-  const chainOn = Deno.env.get('POWERUP_ESCROW_ENABLED') === 'true';
+  if (chainOn) {
+    if (!body.txSig) return respond({ error: 'signed asset transfer required' }, 400);
+    const umi = createUmi(rpc).use(mplCore());
+    const status = await umi.rpc.getSignatureStatuses([body.txSig as never]);
+    const confirmed = status?.[0]?.confirmationStatus === 'confirmed' || status?.[0]?.confirmationStatus === 'finalized';
+    if (!confirmed) return respond({ error: 'transfer not confirmed' }, 409);
+  }
+
   const { error } = await supabase.from('powerup_receipts').insert({
     id: body.receiptId,
     game_id: body.gameId,
@@ -63,7 +108,7 @@ serve(async (req) => {
     card_id: body.cardId,
     game_id: body.gameId,
     from_wallet: body.wallet ?? null,
-    event: body.action === 'settle' ? 'settle' : 'escrow',
+    event: 'escrow',
     tx_sig: body.txSig ?? null,
   });
 
@@ -72,8 +117,5 @@ serve(async (req) => {
     receipt: body.receiptId,
     stubbed: !chainOn,
     network: 'devnet',
-    gap: chainOn
-      ? 'server-held devnet escrow wallet; custom Core escrow program not deployed'
-      : 'POWERUP_ESCROW_ENABLED is off; database receipt is the play authority',
   });
 });

@@ -1,12 +1,11 @@
 import React, { useState } from 'react';
-import { Buffer } from 'buffer';
-import { Transaction, TransactionInstruction, PublicKey } from '@solana/web3.js';
+import { Transaction } from '@solana/web3.js';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { cardPlayable, reverseTarget, type PowerupCard, type PowerupKind } from '../lib/week1';
 import { supabase } from '../lib/supabase';
-
-const MEMO = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
+import { POWERUP_CHAIN_ENABLED, SUPABASE_FUNCTIONS_URL } from '../lib/config';
+import { readAuthorization } from '../lib/powerupAuth';
 
 const AURA: Record<PowerupKind, string> = {
   reverse: 'rgba(255, 92, 140, 0.55)',
@@ -52,17 +51,25 @@ export const PowerupHand: React.FC = () => {
         return;
       }
     }
-    const prepared = await fetch(`${(await import('../lib/config')).SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+    const prepared = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round }),
-    }).then((res) => res.json()).catch(() => null) as { authorization?: string } | null;
-    const tx = new Transaction().add(new TransactionInstruction({
-      keys: [],
-      programId: MEMO,
-      data: Buffer.from(prepared?.authorization ?? `authorize:${receipt}`),
-    }));
-    await playAndPass(tx, receipt);
+    }).then((res) => res.json()).catch(() => null) as { chainRequired?: boolean; transaction?: string; asset?: string } | null;
+    let txSig: string | undefined;
+    if (POWERUP_CHAIN_ENABLED || prepared?.chainRequired) {
+      if (!prepared?.transaction || !prepared.asset) return;
+      const tx = readAuthorization(prepared.transaction, prepared.asset);
+      txSig = await playAndPass(tx, receipt);
+      const confirmed = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'confirm', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig }),
+      });
+      if (!confirmed.ok) return;
+    } else {
+      await playAndPass(new Transaction(), receipt);
+    }
     await playPowerup(card.kind);
   };
 

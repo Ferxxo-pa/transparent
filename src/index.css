@@ -344,13 +344,16 @@ body::before {
 .card-title { font-size: 22px; line-height: 1; }
 .reveal-night {
   min-height: 100dvh;
-  display: grid;
-  place-items: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   background: #050506;
   color: #fff;
   perspective: 900px;
   text-align: center;
-  gap: 16px;
+  gap: 12px;
+  padding: 24px;
 }
 .reveal-card {
   width: 220px;
@@ -369,6 +372,15 @@ body::before {
 .reveal-to { font-size: 48px; color: #c6ff3c; margin: 0; }
 @keyframes cardFloat { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes cardSpin { from { transform: rotateY(0deg); } to { transform: rotateY(360deg); } }
+.lobby-go { position: relative; overflow: hidden; }
+.lobby-go::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgba(255,255,255,0.45) 50%, transparent 70%);
+  animation: lobbySweep 1.6s ease-in-out infinite;
+}
+@keyframes lobbySweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 .top-bar {
   width: 100%;
   display: grid;

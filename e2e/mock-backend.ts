@@ -148,6 +148,28 @@ function applyNtagTap(uidHex: string, counter: number, userId: string | null) {
 }
 
 async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
+  if (name === 'offer_pot') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    const wallet = String(body.p_wallet ?? '');
+    const amount = Number(body.p_amount ?? 0);
+    if (amount !== 20) return json(res, 400, { message: 'each offer is 20' });
+    const raise = (game.pot_raise ?? { bounty: 0, raises: 0, escrow: {}, status: 'open' }) as { bounty: number; raises: number; escrow: Record<string, number>; status: string; skipCost?: number };
+    const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+    if ((raise.raises ?? 0) >= 3 || (raise.bounty ?? 0) + 20 > 60) return json(res, 400, { message: 'pot is closed' });
+    if ((credits[wallet] ?? 100) < 20) return json(res, 400, { message: 'not enough tokens' });
+    credits[wallet] = (credits[wallet] ?? 100) - 20;
+    const next = {
+      ...raise,
+      bounty: (raise.bounty ?? 0) + 20,
+      raises: (raise.raises ?? 0) + 1,
+      skipCost: (raise.bounty ?? 0) + 20,
+      escrow: { ...(raise.escrow ?? {}), [wallet]: (raise.escrow?.[wallet] ?? 0) + 20 },
+    };
+    game.player_credits = credits;
+    game.pot_raise = next;
+    return json(res, 200, { player_credits: credits, pot_raise: next });
+  }
   if (name === 'increment_card_claim_rate') {
     const key = `${body.p_bucket_key}:${body.p_minute_bucket}`;
     const next = (db.card_claim_rate.get(key) ?? 0) + 1;
@@ -479,11 +501,11 @@ async function handleCardRoom(req: http.IncomingMessage, res: http.ServerRespons
       room_name: 'table',
       host_wallet: wallet,
       buy_in_lamports: 0,
-      question_mode: 'classic',
+      question_mode: ['classic', 'exposer', 'storyteller', 'liar', 'free-for-all'].includes(String(body.questionMode)) ? body.questionMode : 'classic',
       status: 'waiting',
       host_plays: true,
       card_uid: uidHex,
-      spice: 'mild',
+      spice: body.spice === 'spicy' ? 'spicy' : 'mild',
       current_round: 0,
       join_requests: [],
       created_at: new Date().toISOString(),
@@ -569,38 +591,71 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/functions/v1/powerup-chain') && req.method === 'POST') {
     return json(res, 200, { ok: true, stubbed: true, network: 'devnet', reason: 'e2e keeps cards in the database' });
   }
+  if (url.pathname === '/e2e/abandon-host' && req.method === 'POST') {
+    const body = await readBody(req) as Row;
+    const game = db.games.find((g) => g.id === body.gameId) ?? db.games[db.games.length - 1];
+    if (!game) return json(res, 404, { error: 'missing game' });
+    game.host_seen_at = new Date(Date.now() - 120_000).toISOString();
+    return json(res, 200, { ok: true, gameId: game.id });
+  }
   if (url.pathname.startsWith('/functions/v1/powerup-settle') && req.method === 'POST') {
     const body = await readBody(req) as Row;
-    const game = db.games.find((g) => g.id === body.gameId);
-    if (!game) return json(res, 404, { error: 'missing game' });
-    const state = (game.powerup_state ?? { hands: {}, plays: [], roster: [], draws: [] }) as Row;
-    const roster = (state.roster as string[]) ?? [];
-    if (roster.length < 3) return json(res, 400, { error: 'circulation needs 3 players' });
-    const draws = [...((state.draws as Row[]) ?? [])];
-    for (const play of (state.plays as Row[]) ?? []) {
-      if (draws.some((d) => d.cardId === play.cardId)) continue;
-      const seed = `${game.id}:${play.cardId}`;
-      const pool = roster.filter((id) => id !== play.playerWallet);
-      const to = pool[Math.abs(seed.length) % pool.length] ?? pool[0];
-      draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
-      const card = db.powerup_cards.find((c) => c.id === play.cardId);
-      if (card && to) {
-        card.owner_wallet = to;
-        card.uses = Number(card.uses ?? 0) + 1;
-        card.games_played = Number(card.games_played ?? 0) + 1;
-        card.tables_played = Number(card.tables_played ?? 0) + 1;
+    const staleBefore = Date.now() - 90_000;
+    const targets = body.gameId
+      ? db.games.filter((g) => g.id === body.gameId)
+      : db.games.filter((g) => g.status === 'playing' && Date.parse(String(g.host_seen_at ?? 0)) < staleBefore);
+    let last: Row | null = null;
+    for (const game of targets) {
+      const state = (game.powerup_state ?? { hands: {}, plays: [], roster: [], draws: [] }) as Row;
+      const roster = (state.roster as string[]) ?? [];
+      if (roster.length < 3) {
+        if (body.gameId) return json(res, 400, { error: 'circulation needs 3 players' });
+        continue;
       }
+      const draws = [...((state.draws as Row[]) ?? [])];
+      const hands = { ...((state.hands as Record<string, Row[]>) ?? {}) };
+      for (const play of (state.plays as Row[]) ?? []) {
+        if (draws.some((d) => d.cardId === play.cardId)) continue;
+        const seed = `${game.id}:${play.cardId}`;
+        const pool = roster.filter((id) => id !== play.playerWallet);
+        const to = pool[Math.abs(seed.length) % pool.length] ?? pool[0];
+        const card = db.powerup_cards.find((c) => c.id === play.cardId);
+        if (card && to) {
+          card.owner_wallet = to;
+          card.uses = Number(card.uses ?? 0) + 1;
+          card.games_played = Number(card.games_played ?? 0) + 1;
+          card.tables_played = Number(card.tables_played ?? 0) + 1;
+        }
+        draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
+        if (to) {
+          for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
+          hands[String(to)] = [...(hands[String(to)] ?? []), {
+            id: play.cardId,
+            serial: card?.serial,
+            kind: card?.kind ?? play.kind,
+            ownerWallet: to,
+            gamesPlayed: card?.games_played ?? 1,
+            tablesPlayed: card?.tables_played ?? 1,
+            uses: card?.uses ?? 1,
+          }];
+        }
+      }
+      const powerups = { ...state, hands, draws, circulated: true, settledAt: Date.now() };
+      game.powerup_state = powerups;
+      if (game.status === 'playing') game.status = 'gameover';
+      last = powerups;
     }
-    const powerups = { ...state, draws, circulated: true, settledAt: Date.now() };
-    game.powerup_state = powerups;
-    return json(res, 200, { ok: true, powerups });
+    return json(res, 200, { ok: true, powerups: last });
   }
   if (url.pathname.startsWith('/functions/v1/powerup-escrow') && req.method === 'POST') {
     const body = await readBody(req) as Row;
     const id = String(body.receiptId ?? '');
     const prior = db.powerup_receipts.find((r) => r.id === id);
     if (prior) return json(res, 200, { ok: true, receipt: id, replay: true });
-    return json(res, 200, { ok: true, receipt: id, authorization: `authorize:${id}`, stubbed: true, network: 'devnet' });
+    if (body.action === 'prepare') {
+      return json(res, 200, { ok: true, chainRequired: false, receipt: id, network: 'devnet' });
+    }
+    return json(res, 200, { ok: true, receipt: id, network: 'devnet' });
   }
   if (url.pathname.startsWith('/functions/v1/credits-balance') && req.method === 'POST') {
     const token = String(req.headers['x-privy-token'] ?? '');

@@ -143,6 +143,8 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
   const reveal = game.game_phase === 'storyteller-reveal';
   return {
     gameStatus: game.status === 'cancelled' ? 'cancelled' : game.status,
+    questionMode: game.question_mode === 'hot-take' ? 'exposer' : game.question_mode === 'custom' ? 'free-for-all' : ((game.question_mode as GameState['questionMode']) || prev.questionMode),
+    spice: game.spice === 'spicy' ? 'spicy' : (game.spice === 'mild' ? 'mild' : prev.spice),
     currentQuestion: questionFromGameRow(game, prev),
     currentPlayerInHotSeat: game.current_hot_seat_player,
     gamePhase: (game.game_phase as GamePhase) || prev.gamePhase,
@@ -167,7 +169,7 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
     lastRoundDeltas: (game.last_round_deltas as Record<string, number> | null) ?? prev.lastRoundDeltas,
     playerCredits: (game.player_credits as Record<string, number> | null) ?? prev.playerCredits,
     potRaise: (game.pot_raise as GameState['potRaise']) ?? prev.potRaise,
-    powerupState: (game.powerup_state as GameState['powerupState']) ?? prev.powerupState,
+    powerupState: game.status === 'waiting' ? ((game.powerup_state as GameState['powerupState']) ?? null) : ((game.powerup_state as GameState['powerupState']) ?? prev.powerupState),
     joinRequests: game.join_requests ?? prev.joinRequests,
     cardUid: game.card_uid ?? prev.cardUid,
     skipMode: game.skip_mode === 'chill' ? 'chill' : (game.skip_mode ?? prev.skipMode ?? 'degen'),

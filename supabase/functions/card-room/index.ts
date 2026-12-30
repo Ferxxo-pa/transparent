@@ -36,6 +36,8 @@ serve(async (req) => {
       reservation?: string;
       gameId?: string;
       guest?: string;
+      questionMode?: string;
+      spice?: string;
     };
     const supabaseEarly = createClient(
       Deno.env.get('SUPABASE_URL')!,
@@ -169,11 +171,11 @@ serve(async (req) => {
         room_name: 'table',
         host_wallet: wallet,
         buy_in_lamports: 0,
-        question_mode: 'classic',
+        question_mode: ['classic', 'exposer', 'storyteller', 'liar', 'free-for-all'].includes(String(body.questionMode)) ? body.questionMode : 'classic',
         status: 'waiting',
         host_plays: true,
         card_uid: uid,
-        spice: 'mild',
+        spice: body.spice === 'spicy' ? 'spicy' : 'mild',
       }).select('id, room_code').single();
       if (error || !game) return respond({ error: 'could not open the table' }, 500);
       await supabase.from('players').insert({

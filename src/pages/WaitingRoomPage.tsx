@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useGame } from '../contexts/GameContext';
@@ -6,6 +6,16 @@ import { usePrivyWallet } from '../contexts/PrivyContext';
 import { Blobs, BackButton, Avatar, SolMark, Ticker, WalletChip, UsdTag } from '../components';
 import { RoomQr } from '../components/RoomQr';
 import { TransparentLogo } from '../components/TransparentLogo';
+import { arrivalFeedback } from '../utils/feedback';
+import type { QuestionMode } from '../types/game';
+
+const LOBBY_MODES: { id: QuestionMode; label: string }[] = [
+  { id: 'classic', label: 'Classic' },
+  { id: 'exposer', label: 'Exposer' },
+  { id: 'storyteller', label: 'Storyteller' },
+  { id: 'liar', label: 'Liar' },
+  { id: 'free-for-all', label: 'Free for all' },
+];
 import { errorMessage } from '../lib/errors';
 
 /* ─── helpers ─────────────────────────────────────────── */
@@ -37,7 +47,7 @@ export const WaitingRoomPage: React.FC = () => {
   const {
     gameState, startGame, loading, error,
     leaveGame, requestLeave, leaveRequests, approveLeave,
-    readyUp, refreshPlayers, approveCardJoin, setSkipMode,
+    readyUp, refreshPlayers, approveCardJoin, setSkipMode, setQuestionMode, setRoomSpice,
   } = useGame();
   const { publicKey } = usePrivyWallet();
 
@@ -50,6 +60,9 @@ export const WaitingRoomPage: React.FC = () => {
   const [readying, setReadying] = useState(false);
   const [readyError, setReadyError] = useState<string | null>(null);
   const [hostLeft, setHostLeft] = useState(false);
+  const [modeOpen, setModeOpen] = useState(false);
+  const [arrived, setArrived] = useState<string[]>([]);
+  const seenPlayers = useRef<string[] | null>(null);
 
   const myWallet = publicKey?.toBase58() ?? '';
   const isHost = myWallet === gameState?.hostWallet;
@@ -86,6 +99,22 @@ export const WaitingRoomPage: React.FC = () => {
     const interval = setInterval(() => { refreshPlayers(); }, import.meta.env.VITE_E2E_AUTH === 'true' ? 800 : 5000);
     return () => clearInterval(interval);
   }, [gameState?.gameStatus, refreshPlayers]);
+
+  useEffect(() => {
+    if (!gameState) return;
+    const ids = gameState.players.map((p) => p.id);
+    if (seenPlayers.current) {
+      const fresh = ids.filter((id) => !seenPlayers.current!.includes(id));
+      if (fresh.length) {
+        arrivalFeedback();
+        setArrived(fresh);
+        const t = window.setTimeout(() => setArrived([]), 1600);
+        seenPlayers.current = ids;
+        return () => window.clearTimeout(t);
+      }
+    }
+    seenPlayers.current = ids;
+  }, [gameState?.players]);
 
   if (!gameState) return null;
 
@@ -350,7 +379,7 @@ export const WaitingRoomPage: React.FC = () => {
                 <motion.div
                   key={p.id}
                   className="glass-flat"
-                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 16 }}
+                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 14px', borderRadius: 16, boxShadow: arrived.includes(p.id) ? `0 0 0 2px ${av.color.replace('0.25', '0.9')}` : undefined }}
                   initial={{ opacity: 0, x: -16 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ type: 'spring', stiffness: 340, damping: 28, delay: i * 0.06 }}
@@ -378,6 +407,38 @@ export const WaitingRoomPage: React.FC = () => {
       {error && (
         <div style={{ width: '100%', marginTop: 12, background: 'rgba(255,92,92,0.08)', border: '1px solid rgba(255,92,92,0.25)', borderRadius: 16, padding: '12px 14px', color: 'var(--coral)', fontSize: 13 }}>
           {error}
+        </div>
+      )}
+
+      {isHost && (
+        <button type="button" className="btn btn-ghost" style={{ marginTop: 12, height: 48 }} onClick={() => setModeOpen(true)}>
+          {LOBBY_MODES.find((m) => m.id === gameState.questionMode)?.label ?? 'Classic'} ›
+        </button>
+      )}
+      {!isHost && (
+        <p className="mono" style={{ fontSize: 12, color: 'var(--ink-faint)', marginTop: 12 }}>
+          {LOBBY_MODES.find((m) => m.id === gameState.questionMode)?.label ?? 'Classic'} · {gameState.spice === 'spicy' ? 'Spicy' : 'Mild'}
+        </p>
+      )}
+      {modeOpen && (
+        <div className="card-sheet-scrim" onClick={() => setModeOpen(false)}>
+          <div className="card-sheet" onClick={(e) => e.stopPropagation()}>
+            {LOBBY_MODES.map((mode) => (
+              <button
+                key={mode.id}
+                type="button"
+                className="btn btn-ghost"
+                style={{ width: '100%', height: 48, marginBottom: 8, opacity: gameState.questionMode === mode.id ? 1 : 0.7 }}
+                onClick={() => { void setQuestionMode(mode.id); setModeOpen(false); }}
+              >
+                {mode.label}
+              </button>
+            ))}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button type="button" className="btn btn-ghost" onClick={() => { void setRoomSpice('mild'); }}>Mild</button>
+              <button type="button" className="btn btn-ghost" onClick={() => { void setRoomSpice('spicy'); }}>Spicy</button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -413,7 +474,7 @@ export const WaitingRoomPage: React.FC = () => {
               </motion.button>
             )}
             <motion.button
-              className="btn btn-degen"
+              className={allReady ? 'btn btn-degen lobby-go' : 'btn btn-degen'}
               onClick={async () => { await startGame(); navigate('/game'); }}
               disabled={loading || !allReady}
               whileTap={!loading && allReady ? { scale: 0.96 } : {}}
