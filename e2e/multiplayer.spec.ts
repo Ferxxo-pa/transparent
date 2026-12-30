@@ -334,8 +334,9 @@ test('mobile layout keeps primary actions on screen and gates highlight', async 
   expect(shellBox?.height ?? 0).toBeGreaterThanOrEqual(840);
   const dockBox = await create.page.locator('.phase-dock').boundingBox();
   const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
-  expect(dockBottom).toBeGreaterThanOrEqual(800);
-  expect(dockBottom).toBeLessThanOrEqual(844);
+  const viewportHeight = await create.page.evaluate(() => window.innerHeight);
+  expect(dockBottom).toBeGreaterThanOrEqual(viewportHeight - 44);
+  expect(dockBottom).toBeLessThanOrEqual(viewportHeight);
   await expect(create.page.locator('.hot-seat-row')).not.toContainText(/unknown/i, { timeout: 20_000 });
   await expect.poll(async () => {
     for (const page of [create.page, p1.page, p2.page]) {
@@ -423,8 +424,9 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
   expect(shellBox?.height ?? 0).toBeGreaterThanOrEqual(840);
   const dockBox = await host.page.locator('.phase-dock').boundingBox();
   const dockBottom = dockBox ? dockBox.y + dockBox.height : 0;
-  expect(dockBottom).toBeGreaterThanOrEqual(800);
-  expect(dockBottom).toBeLessThanOrEqual(844);
+  const viewportHeight = await host.page.evaluate(() => window.innerHeight);
+  expect(dockBottom).toBeGreaterThanOrEqual(viewportHeight - 44);
+  expect(dockBottom).toBeLessThanOrEqual(viewportHeight);
 
   await host.page.getByRole('button', { name: /vote now/i }).click();
   await expect(p1.page.getByText(/who lied/i)).toBeVisible({ timeout: 10_000 });

@@ -299,6 +299,11 @@ body::before {
 }
 .page.page--game.phase-shell {
   display: grid;
+  position: fixed;
+  inset: 0;
+  height: auto;
+  max-height: none;
+  min-height: 0;
   padding: max(8px, env(safe-area-inset-top, 0px)) 24px max(24px, env(safe-area-inset-bottom, 0px));
   max-width: 440px;
 }
