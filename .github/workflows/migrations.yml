@@ -93,6 +93,10 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round14-regression.sql
+      - name: Round 16 RLS and SECURITY DEFINER allowlist
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round16-regression.sql
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:

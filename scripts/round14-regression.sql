@@ -34,8 +34,6 @@ do $$
 declare
   rec record;
   allowed text[] := array[
-    'advance_phase_server',
-    'begin_match',
     'cast_liar_vote',
     'cast_question_vote',
     'collect_offer',
@@ -46,10 +44,6 @@ declare
     'issue_player_session',
     'offer_pot',
     'pass_and_advance',
-    'pass_question',
-    'protect_game_columns',
-    'protect_player_columns',
-    'provision_founder_powerups',
     'put_storyteller_secret',
     'request_card_join',
     'reset_match',

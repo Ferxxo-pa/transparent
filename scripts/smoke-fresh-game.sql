@@ -85,6 +85,9 @@ begin
   end if;
 end $$;
 
+-- Phase advance is service-role only. The browser uses advance-phase.
+reset role;
+
 select public.advance_phase_server(
   'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1',
   (select match_id from public.games where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
