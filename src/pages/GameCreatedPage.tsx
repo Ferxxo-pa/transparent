@@ -224,7 +224,7 @@ export const GameCreatedPage: React.FC = () => {
         <div style={{ width: '100%', paddingTop: 20, paddingBottom: 8 }}>
           <motion.button
             className="btn btn-degen"
-            onClick={async () => { await startGame(); navigate('/game'); }}
+            onClick={async () => { if (await startGame()) navigate('/game'); }}
             disabled={loading}
             whileTap={{ scale: 0.96 }}
           >

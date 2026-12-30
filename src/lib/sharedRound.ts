@@ -138,10 +138,12 @@ export function applyScoreOnce(
 }
 
 export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<GameState> {
+  const matchPatch = game.match_id ? { matchId: game.match_id } : {};
   const roundChanged = (game.current_round ?? 0) !== (prev.currentRound ?? 0);
   const playerChanged = game.current_hot_seat_player !== prev.currentPlayerInHotSeat;
   const reveal = game.game_phase === 'storyteller-reveal';
   return {
+    ...matchPatch,
     gameStatus: game.status === 'cancelled' ? 'cancelled' : game.status,
     questionMode: game.question_mode === 'hot-take' ? 'exposer' : game.question_mode === 'custom' ? 'free-for-all' : ((game.question_mode as GameState['questionMode']) || prev.questionMode),
     spice: game.spice === 'spicy' ? 'spicy' : (game.spice === 'mild' ? 'mild' : prev.spice),

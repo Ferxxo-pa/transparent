@@ -698,19 +698,17 @@ export const GamePlayPage: React.FC = () => {
             )}
           </div>
         </div>
-        {(isHotSeat || isHost) && (
-          <div className="phase-dock">
+        <div className="phase-dock">
             <ActionDock>
-              <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done</button>
+              {(isHotSeat || isHost) && <button className="btn-degen" onClick={advance} style={{ width: '100%' }}>done</button>}
               {isHotSeat && (
                 <button type="button" className="btn btn-ghost" onClick={() => { void skipQuestion(); }}>
-                  {gameState.skipMode === 'chill' ? 'pass' : `pass · ${(gameState.potRaise?.bounty || 10)} tokens`}
+                  {gameState.skipMode === 'chill' || credits < (gameState.potRaise?.bounty || 10) ? 'Pass · free' : `pass · ${(gameState.potRaise?.bounty || 10)} tokens`}
                 </button>
               )}
               <PowerupHand />
             </ActionDock>
           </div>
-        )}
         <ScoreSheet />
       </div>
     );
@@ -756,7 +754,7 @@ export const GamePlayPage: React.FC = () => {
               </button>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
                 <button type="button" className="btn btn-ghost" style={{ height: 48 }} onClick={() => { void skipQuestion(); }}>
-                  {gameState.skipMode === 'chill' ? 'pass' : `pass · ${(gameState.potRaise?.bounty || 10)} tokens`}
+                  {gameState.skipMode === 'chill' || credits < (gameState.potRaise?.bounty || 10) ? 'Pass · free' : `pass · ${(gameState.potRaise?.bounty || 10)} tokens`}
                 </button>
                 <PowerupHand />
               </div>

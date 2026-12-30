@@ -82,21 +82,25 @@ serve(async (req) => {
       return respond({ ok: true, reservation });
     }
     if (body.action === 'approve') {
+      const token = req.headers.get('x-privy-token') ?? '';
+      const verified = token ? await verifyPrivyAccessToken(token, Deno.env.get('PRIVY_APP_ID') ?? '').catch(() => null) : null;
       const host = (body.wallet ?? '').trim();
       const guest = (body.guest ?? '').trim();
-      if (!host || !guest || !body.gameId) return respond({ error: 'host approval required' }, 400);
-      const { data: game } = await supabaseEarly.from('games').select('host_wallet, join_requests').eq('id', body.gameId).maybeSingle();
+      if (!verified || !host || !guest || !body.gameId) return respond({ error: 'host approval required' }, 401);
+      const { data: game } = await supabaseEarly.from('games').select('host_wallet').eq('id', body.gameId).maybeSingle();
       if (!game || game.host_wallet !== host) return respond({ error: 'only the host can approve' }, 403);
-      const requests = (game.join_requests ?? []) as Array<{ wallet: string; name: string }>;
-      const reqJoin = requests.find((r) => r.wallet === guest);
+      const { data: reqJoin } = await supabaseEarly.from('card_join_requests').select('wallet, name').eq('game_id', body.gameId).eq('wallet', guest).maybeSingle();
       if (!reqJoin) return respond({ error: 'no join request' }, 404);
-      await supabaseEarly.from('players').insert({
-        game_id: body.gameId,
-        wallet_address: guest,
-        display_name: reqJoin.name || 'player',
-        has_paid: true,
-      });
-      await supabaseEarly.from('games').update({ join_requests: requests.filter((r) => r.wallet !== guest) }).eq('id', body.gameId);
+      const { data: seated } = await supabaseEarly.from('players').select('wallet_address').eq('game_id', body.gameId).eq('wallet_address', guest).maybeSingle();
+      if (!seated) {
+        await supabaseEarly.from('players').insert({
+          game_id: body.gameId,
+          wallet_address: guest,
+          display_name: reqJoin.name || 'player',
+          has_paid: true,
+        });
+      }
+      await supabaseEarly.from('card_join_requests').delete().eq('game_id', body.gameId).eq('wallet', guest);
       return respond({ ok: true });
     }
 

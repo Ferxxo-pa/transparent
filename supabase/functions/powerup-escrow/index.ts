@@ -102,13 +102,14 @@ serve(async (req) => {
     if (status.commitment !== 'confirmed' && status.commitment !== 'finalized') {
       return respond({ error: 'transfer not confirmed' }, 409);
     }
-    const raw = Uint8Array.from(atob(body.transaction), (c) => c.charCodeAt(0));
     const escrow = payer ? String(createUmi(rpc).eddsa.createKeypairFromSecretKey(payerBytes(payer)).publicKey) : '';
-    if (!transactionMentions(raw, CORE_PROGRAM) || !transactionMentions(raw, String(card.mint_address)) || !transactionMentions(raw, body.wallet) || (escrow && !transactionMentions(raw, escrow))) {
-      return respond({ error: 'deposit does not match the card, owner, and escrow' }, 409);
-    }
     const fetched = await umi.rpc.getTransaction(signature);
     if (!fetched || fetched.meta?.err) return respond({ error: 'deposit transaction missing' }, 409);
+    const keys = (fetched.message?.accounts ?? fetched.transaction?.message?.accounts ?? []).map(String);
+    if (!keys.includes(CORE_PROGRAM) || !keys.includes(String(card.mint_address)) || !keys.includes(body.wallet) || (escrow && !keys.includes(escrow))) {
+      return respond({ error: 'confirmed transfer does not match the card, owner, and escrow' }, 409);
+    }
+    if (keys[0] !== body.wallet) return respond({ error: 'the owner must be the fee payer' }, 409);
   }
 
   const { data: accepted, error } = await supabase.rpc('accept_play', {

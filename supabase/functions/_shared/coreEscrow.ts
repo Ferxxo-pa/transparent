@@ -15,14 +15,15 @@ export async function buildCoreEscrowTransaction(opts: {
   collection?: string | null;
 }): Promise<Uint8Array> {
   const umi = createUmi(opts.rpc).use(mplCore());
-  umi.use(signerIdentity(generateSigner(umi)));
   const ownerSigner = createNoopSigner(publicKey(opts.owner));
+  umi.use(signerIdentity(ownerSigner));
   const builder = transfer(umi, {
     asset: { publicKey: publicKey(opts.asset), owner: publicKey(opts.owner) },
     newOwner: publicKey(opts.escrow),
     authority: ownerSigner,
+    payer: ownerSigner,
     ...(opts.collection ? { collection: { publicKey: publicKey(opts.collection) } } : {}),
-  }).setFeePayer(ownerSigner);
+  });
   const built = await builder.buildWithLatestBlockhash(umi);
   return umi.transactions.serialize(built);
 }

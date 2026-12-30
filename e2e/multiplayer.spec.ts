@@ -101,6 +101,8 @@ async function finishAnswerAndGrill(pages: Page[]) {
 async function startGame(host: Page, players: Page[]) {
   const start = host.getByRole('button', { name: /start game|let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
+  const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
+  await fetch(`${BACKEND}/e2e/seed-cards`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[games.length - 1]?.id }) });
   await start.evaluate((button: HTMLElement) => button.click());
   await expect(host).toHaveURL(/\/game/, { timeout: 20_000 });
   for (const player of players) {
@@ -688,6 +690,17 @@ test('one reverse asset moves through three games and three owners', async ({ br
       if (hasTracked) ownerPage = page;
       else await page.locator('.card-sheet-scrim').click({ force: true }).catch(() => undefined);
     }
+    if (!ownerPage) {
+      await host.page.waitForTimeout(1000);
+      for (const page of pages) {
+        const cards = page.getByRole('button', { name: /cards/i });
+        if (!(await cards.isVisible().catch(() => false))) continue;
+        await cards.click();
+        const tracked = page.getByRole('button', { name: new RegExp(`#${serial}`) });
+        if (await tracked.waitFor({ state: 'visible', timeout: 2000 }).then(() => true).catch(() => false)) ownerPage = page;
+        else await page.locator('.card-sheet-scrim').click({ force: true }).catch(() => undefined);
+      }
+    }
     if (!ownerPage) throw new Error(`reverse #${serial} is not in a playable hand`);
     void sessions;
     await ownerPage.getByRole('button', { name: new RegExp(`#${serial}`) }).click();
@@ -696,7 +709,7 @@ test('one reverse asset moves through three games and three owners', async ({ br
     if (game === 1) {
       const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
       await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
-      await fetch(`${BACKEND}/functions/v1/powerup-settle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
+      await fetch(`${BACKEND}/functions/v1/powerup-settle`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
     } else {
       await finishClassic(pages, host.page);
     }

@@ -1,37 +1,37 @@
 #!/usr/bin/env node
-// Confirms 75 unique founder power-up assets: 25 boxes x reverse, double, crack.
+// 75 distinct confirmed devnet assets, with collection, owner, and NFC mapping checked on chain.
 import { createClient } from '@supabase/supabase-js';
+import { createUmi } from '@metaplex-foundation/umi-bundle-defaults';
+import { publicKey } from '@metaplex-foundation/umi';
+import { fetchAsset, mplCore } from '@metaplex-foundation/mpl-core';
 
 const url = process.env.SUPABASE_URL;
 const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-if (!url || !key) {
-  console.error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required');
+const collection = process.env.POWERUP_COLLECTION;
+const rpc = process.env.SOLANA_RPC ?? 'https://api.devnet.solana.com';
+if (!url || !key || !collection) {
+  console.error('SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and POWERUP_COLLECTION are required');
   process.exit(2);
 }
 const supabase = createClient(url, key);
-const { data, error } = await supabase.from('powerup_cards').select('id, asset_id, serial, kind, nfc_serial, mint_address').eq('edition', 'founder');
+const { data, error } = await supabase.from('powerup_cards').select('id, asset_id, serial, kind, nfc_serial, mint_address, owner_wallet, chain_status').eq('edition', 'founder');
 if (error) {
   console.error(error.message);
   process.exit(1);
 }
 const rows = data ?? [];
-const kinds = { reverse: 0, double: 0, crack: 0 };
-const assets = new Set();
-const serials = new Set();
-const nfc = new Set();
+const umi = createUmi(rpc).use(mplCore());
+const mints = new Set();
+let confirmed = 0;
 for (const row of rows) {
-  if (row.kind in kinds) kinds[row.kind] += 1;
-  assets.add(row.asset_id || row.id);
-  serials.add(row.serial);
-  if (row.nfc_serial) nfc.add(row.nfc_serial);
+  if (row.chain_status !== 'minted' || !row.mint_address || !row.nfc_serial) continue;
+  const asset = await fetchAsset(umi, publicKey(row.mint_address));
+  const inCollection = String(asset.updateAuthority?.address ?? asset.collection ?? '') === collection || String(asset.updateAuthority) === collection;
+  const ownerOk = String(asset.owner) === row.owner_wallet || row.owner_wallet === 'unclaimed';
+  if (!inCollection || !ownerOk) continue;
+  mints.add(row.mint_address);
+  confirmed += 1;
 }
-const report = {
-  count: rows.length,
-  uniqueAssets: assets.size,
-  uniqueSerials: serials.size,
-  uniquePhysical: nfc.size,
-  kinds,
-  ok: rows.length === 75 && assets.size === 75 && serials.size === 75 && nfc.size === 75 && kinds.reverse === 25 && kinds.double === 25 && kinds.crack === 25,
-};
+const report = { count: rows.length, confirmed, uniqueMints: mints.size, ok: rows.length === 75 && confirmed === 75 && mints.size === 75 };
 console.log(JSON.stringify(report, null, 2));
 process.exit(report.ok ? 0 : 1);

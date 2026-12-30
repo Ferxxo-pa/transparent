@@ -475,7 +475,7 @@ export const WaitingRoomPage: React.FC = () => {
             )}
             <motion.button
               className={allReady ? 'btn btn-degen lobby-go' : 'btn btn-degen'}
-              onClick={async () => { await startGame(); navigate('/game'); }}
+              onClick={async () => { if (await startGame()) navigate('/game'); }}
               disabled={loading || !allReady}
               whileTap={!loading && allReady ? { scale: 0.96 } : {}}
               style={{ opacity: loading || !allReady ? 0.4 : 1, textTransform: 'lowercase' }}

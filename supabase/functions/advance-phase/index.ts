@@ -49,6 +49,8 @@ const UPDATABLE_COLUMNS = new Set([
   'num_questions',
   'pot_raise',
   'powerup_state',
+  'match_id',
+  'room_id',
 ]);
 
 const STORYTELLER_PHASES = new Set([
@@ -131,7 +133,7 @@ serve(async (req) => {
       const isHotSeatPhaseAdvance =
         isHotSeat &&
         [...touched].every((k) =>
-          k === 'game_phase' || k === 'current_question_text' || k === 'phase_deadline_at'
+          k === 'game_phase' || k === 'current_question_text' || k === 'phase_deadline_at' || k === 'dig_deeper'
         ) &&
         (updates.game_phase === 'voting-honesty' || updates.game_phase === 'voting-question' || updates.game_phase === 'answering' || updates.game_phase === 'cross-exam');
 

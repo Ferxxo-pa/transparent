@@ -246,8 +246,8 @@ export function cardPlayable(opts: {
   return false;
 }
 
-export function playReceiptKey(gameId: string, cardId: string, wallet: string, round: number): string {
-  return `${gameId}:${cardId}:${wallet}:${round}`;
+export function playReceiptKey(gameId: string, cardId: string, wallet: string, round: number, matchId = ''): string {
+  return `${gameId}:${matchId}:${cardId}:${wallet}:${round}`;
 }
 
 export function shouldRetryPlay(existingReceipt: string | null | undefined): boolean {

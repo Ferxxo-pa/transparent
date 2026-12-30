@@ -181,6 +181,8 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   if (name === 'offer_pot') {
     const game = db.games.find((g) => g.id === body.p_game_id);
     if (!game) return json(res, 404, { message: 'game missing' });
+    if (body.p_match_id && game.match_id !== body.p_match_id) return json(res, 400, { message: 'stale match' });
+    if (body.p_round != null && Number(game.current_round) !== Number(body.p_round)) return json(res, 400, { message: 'stale match' });
     if (game.game_phase !== 'answering' || game.skip_mode === 'chill') return json(res, 400, { message: 'offers are closed' });
     const wallet = String(body.p_wallet ?? '');
     if (wallet === game.current_hot_seat_player) return json(res, 400, { message: 'the hot seat cannot offer' });
@@ -205,6 +207,7 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   }
   if (name === 'collect_offer') {
     const game = db.games.find((g) => g.id === body.p_game_id);
+    if (body.p_match_id && game?.match_id !== body.p_match_id) return json(res, 400, { message: 'stale match' });
     if (!game || game.current_hot_seat_player !== body.p_wallet) return json(res, 400, { message: 'only the hot seat can collect' });
     const raise = (game.pot_raise ?? { bounty: 0, status: 'open' }) as { bounty: number; status: string };
     if ((raise.status ?? 'open') !== 'open') return json(res, 400, { message: 'pot is closed' });
@@ -218,7 +221,11 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   }
   if (name === 'pass_question') {
     const game = db.games.find((g) => g.id === body.p_game_id);
+    if (body.p_match_id && game?.match_id !== body.p_match_id) return json(res, 400, { message: 'stale match' });
     if (!game || game.current_hot_seat_player !== body.p_wallet) return json(res, 400, { message: 'only the hot seat can pass' });
+    if ((game.pot_raise as { status?: string } | undefined)?.status === 'closed') {
+      return json(res, 200, { player_credits: game.player_credits, pot_raise: game.pot_raise, cost: 0, replay: true });
+    }
     const raise = (game.pot_raise ?? { bounty: 0, escrow: {} }) as { bounty: number; escrow: Record<string, number> };
     const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
     for (const [wallet, amount] of Object.entries(raise.escrow ?? {})) credits[wallet] = (credits[wallet] ?? 100) + Number(amount);
@@ -229,6 +236,43 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     game.player_credits = credits;
     game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
     return json(res, 200, { player_credits: credits, pot_raise: game.pot_raise, cost });
+  }
+  if (name === 'start_table') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    game.match_id = randomUUID();
+    game.room_id = game.id;
+    game.status = 'playing';
+    game.current_round = 0;
+    game.current_hot_seat_player = game.current_hot_seat_player ?? body.p_hot_seat;
+    game.num_questions = body.p_rounds;
+    game.scored_rounds = [];
+    return json(res, 200, game.match_id);
+  }
+  if (name === 'reset_match') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    game.match_id = randomUUID();
+    game.status = 'waiting';
+    game.game_phase = null;
+    game.current_round = 0;
+    game.scores = {};
+    game.scored_rounds = [];
+    game.powerup_state = null;
+    game.current_hot_seat_player = null;
+    for (const player of db.players.filter((p) => p.game_id === game.id)) player.is_ready = false;
+    return json(res, 200, game.match_id);
+  }
+  if (name === 'request_card_join') {
+    db.card_join_requests.push({ game_id: body.p_game_id, wallet: body.p_wallet, name: body.p_name });
+    return json(res, 200, null);
+  }
+  if (name === 'claim_draw') {
+    const existing = db.powerup_draws.find((d) => d.match_id === body.p_match_id && d.card_id === body.p_card_id);
+    if (existing) return json(res, 200, existing);
+    const row = { game_id: body.p_game_id, match_id: body.p_match_id, card_id: body.p_card_id, seed: body.p_seed, recipient: body.p_recipient, transfer_status: 'drawn', counts_applied: false };
+    db.powerup_draws.push(row);
+    return json(res, 200, row);
   }
   if (name === 'accept_play') {
     const game = db.games.find((g) => g.id === body.p_game_id);
@@ -543,8 +587,16 @@ async function handleCardRoom(req: http.IncomingMessage, res: http.ServerRespons
     return json(res, 200, { ok: true, reservation: id });
   }
   if (body.action === 'approve') {
+    const token = String(req.headers['x-privy-token'] ?? '');
+    if (!token.startsWith('e2e:')) return json(res, 401, { error: 'host approval required' });
     const game = db.games.find((g) => g.id === body.gameId);
     if (!game || game.host_wallet !== body.wallet) return json(res, 403, { error: 'only the host can approve' });
+    const reqJoin = db.card_join_requests.find((r) => r.game_id === body.gameId && r.wallet === body.guest);
+    if (!reqJoin) return json(res, 404, { error: 'no join request' });
+    if (!db.players.some((p) => p.game_id === body.gameId && p.wallet_address === body.guest)) {
+      db.players.push({ game_id: body.gameId, wallet_address: body.guest, display_name: reqJoin.name || 'player', has_paid: true });
+    }
+    db.card_join_requests = db.card_join_requests.filter((r) => !(r.game_id === body.gameId && r.wallet === body.guest));
     return json(res, 200, { ok: true });
   }
   if (body.reservation) {
@@ -685,6 +737,16 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/functions/v1/powerup-chain') && req.method === 'POST') {
     return json(res, 200, { ok: true, stubbed: true, network: 'devnet', reason: 'e2e keeps cards in the database' });
   }
+  if (url.pathname === '/e2e/seed-cards' && req.method === 'POST') {
+    const body = await readBody(req) as Row;
+    const game = db.games.find((g) => g.id === body.gameId) ?? db.games[db.games.length - 1];
+    if (game) provisionHands(game);
+    for (const card of db.powerup_cards) {
+      card.chain_status = 'minted';
+      card.mint_address = card.mint_address ?? card.asset_id;
+    }
+    return json(res, 200, { ok: true, cards: db.powerup_cards.length });
+  }
   if (url.pathname === '/e2e/abandon-host' && req.method === 'POST') {
     const body = await readBody(req) as Row;
     const game = db.games.find((g) => g.id === body.gameId) ?? db.games[db.games.length - 1];
@@ -745,7 +807,7 @@ const server = http.createServer(async (req, res) => {
       }
       const powerups = { ...state, hands, draws, circulated: true, settledAt: Date.now() };
       game.powerup_state = powerups;
-      if (game.status === 'playing') game.status = 'gameover';
+      if (game.status === 'playing' && Date.parse(String(game.host_seen_at ?? 0)) < staleBefore) game.status = 'gameover';
       last = powerups;
     }
     return json(res, 200, { ok: true, powerups: last });
@@ -778,7 +840,12 @@ const server = http.createServer(async (req, res) => {
       state.hands[owner] = (state.hands[owner] ?? []).filter((row) => row.id !== body.cardId);
       state.plays = [...(state.plays ?? []), { cardId: body.cardId, playerWallet: owner, round: body.round, kind: body.kind ?? card?.kind }];
       game.powerup_state = state;
-      const result = { powerup_state: state, card_id: body.cardId };
+      if ((body.kind ?? card?.kind) === 'reverse') {
+        const roster = db.players.filter((p) => p.game_id === game.id).map((p) => String(p.wallet_address));
+        const next = roster.find((id) => id !== game.current_hot_seat_player);
+        if (next) game.current_hot_seat_player = next;
+      }
+      const result = { powerup_state: state, card_id: body.cardId, hot_seat: game.current_hot_seat_player };
       db.powerup_receipts.push({ id, result, accepted: true });
       return json(res, 200, { ok: true, result });
     }
@@ -810,13 +877,6 @@ const server = http.createServer(async (req, res) => {
   const wantObject = String(req.headers.accept ?? '').includes('vnd.pgrst.object');
 
   if (req.method === 'GET') {
-    if (tableMatch[1] === 'powerup_cards') {
-      const owner = filters.owner_wallet;
-      if (owner && !table.some((card) => card.owner_wallet === owner)) {
-        const game = db.games.find((g) => db.players.some((p) => p.game_id === g.id && p.wallet_address === owner));
-        if (game) provisionHands(game);
-      }
-    }
     const rows = applyOrder(table.filter((row) => matches(row, filters)), url);
     if (wantObject) {
       if (!rows[0]) return json(res, 406, { code: 'PGRST116', message: 'not found' });
@@ -835,7 +895,6 @@ const server = http.createServer(async (req, res) => {
         votes: row.votes ?? 0,
         current_round: row.current_round ?? 0,
         status: row.status ?? (tableMatch[1] === 'games' ? 'waiting' : undefined),
-        match_id: tableMatch[1] === 'games' ? (row.match_id ?? randomUUID()) : row.match_id,
         ...row,
       };
       if (tableMatch[1] === 'votes') {
@@ -864,7 +923,6 @@ const server = http.createServer(async (req, res) => {
     for (const row of table) {
       if (!matches(row, filters)) continue;
       Object.assign(row, body);
-      if (tableMatch[1] === 'games' && body.status === 'playing') provisionHands(row);
       updated.push(row);
     }
     if (wantObject) return json(res, 200, updated[0] ?? null);

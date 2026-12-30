@@ -23,7 +23,7 @@ export const AfterpartyCard: React.FC<{ onRematch: () => void }> = ({ onRematch 
     ctx.fillRect(0, 0, 1080, 1920);
     ctx.fillStyle = '#c6ff3c';
     ctx.font = '700 72px Geist, sans-serif';
-    ctx.fillText(`${recap.winner} wins.`, 80, 280);
+    ctx.fillText(afterpartyHeadline(recap), 80, 280);
     ctx.fillStyle = '#fff';
     ctx.font = '500 40px Geist, sans-serif';
     ctx.fillText(recap.night, 80, 380);
@@ -49,10 +49,11 @@ export const AfterpartyCard: React.FC<{ onRematch: () => void }> = ({ onRematch 
           type="checkbox"
           checked={consented.includes(wallet)}
           onChange={(e) => {
-            setConsented(e.target.checked ? [wallet] : []);
-            if (gameState.gameId && gameState.matchId) {
-              void supabase.from('name_consent').upsert({ game_id: gameState.gameId, match_id: gameState.matchId, wallet, show_name: e.target.checked });
-            }
+            const show = e.target.checked;
+            if (!gameState.gameId || !gameState.matchId) return;
+            void supabase.from('name_consent').upsert({ game_id: gameState.gameId, match_id: gameState.matchId, wallet, show_name: show }).then(({ error }) => {
+              if (!error) setConsented(show ? [wallet] : []);
+            });
           }}
         />
         show my name

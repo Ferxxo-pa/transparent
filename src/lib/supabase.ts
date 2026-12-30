@@ -76,6 +76,7 @@ export interface PlayerRow {
 }
 
 export interface VoteRow {
+  match_id?: string | null;
   id: string;
   game_id: string;
   round: number;
@@ -637,7 +638,7 @@ export function subscribeToGame(
       async (payload) => {
         // Re-fetch votes for the current round
         const vote = payload.new as VoteRow;
-        const votes = await getVotesForRound(gameId, vote.round);
+        const votes = await getVotesForRound(gameId, vote.round, vote.match_id);
         onVotesChange(votes);
       },
     )

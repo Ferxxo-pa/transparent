@@ -40,7 +40,7 @@ export const PowerupHand: React.FC = () => {
 
   const play = async (card: PowerupCard) => {
     const round = gameState.currentRound ?? 0;
-    const receipt = `${gameState.gameId ?? 'local'}:${card.id}:${wallet}:${round}`;
+    const receipt = `${gameState.gameId ?? 'local'}:${gameState.matchId ?? ''}:${card.id}:${wallet}:${round}`;
     if (!playAndPass) return;
     const plays = gameState.powerupState?.plays ?? [];
     if (!canPlayPowerup({ plays, wallet, round })) return;
@@ -70,8 +70,9 @@ export const PowerupHand: React.FC = () => {
         transaction: prepared.transaction,
       }),
     });
+    const payload = await accepted.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null } } | null;
     if (!accepted.ok) return;
-    await playPowerup(card.id);
+    await playPowerup(card.id, payload?.result);
   };
 
   return (

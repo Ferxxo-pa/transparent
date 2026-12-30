@@ -11,6 +11,8 @@ import { parseCardToken } from '../../supabase/functions/_shared/cards';
 import { isE2EAuth, readE2ESession } from '../lib/e2eAuth';
 import { ConfettiBurst } from '../components/StageBits';
 
+let pendingReservation: Promise<string> | null = null;
+
 const TAP_KEY = 'transparent_ntag_tap';
 const ROOM_KEY = 'transparent_active_room';
 const TAP_TTL_MS = 5 * 60 * 1000;
@@ -113,14 +115,23 @@ const CardClaimInner: React.FC<{
       sessionStorage.setItem(TAP_KEY, JSON.stringify(stored));
     }
     window.history.replaceState({}, '', '/c');
-    if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
-      void reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
-        .then((held) => sessionStorage.setItem('transparent_tap_reservation', held.reservation))
-        .catch(() => undefined);
+    const existing = sessionStorage.getItem('transparent_tap_reservation');
+    if (existing) {
+      pendingReservation = Promise.resolve(existing);
+    } else if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      pendingReservation = reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
+        .then((held) => {
+          sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          return held.reservation;
+        });
+      void pendingReservation.catch(() => undefined);
     } else if (queryDev) {
-      void reserveCardTap({ savedAt: Date.now(), dev: true })
-        .then((held) => sessionStorage.setItem('transparent_tap_reservation', held.reservation))
-        .catch(() => undefined);
+      pendingReservation = reserveCardTap({ savedAt: Date.now(), dev: true })
+        .then((held) => {
+          sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          return held.reservation;
+        });
+      void pendingReservation.catch(() => undefined);
     }
   }, [queryPicc, queryCmac, queryRoom, queryDev]);
 
@@ -151,6 +162,23 @@ const CardClaimInner: React.FC<{
     try {
       const stored = readStoredTap();
       const token = await getAccessToken();
+      if (!token) {
+        setError('log in to sit down');
+        setWorking(false);
+        return;
+      }
+      let reservation = sessionStorage.getItem('transparent_tap_reservation');
+      if (!reservation && pendingReservation) reservation = await pendingReservation;
+      if (!reservation && (tap || stored || queryDev)) {
+        const held = await reserveCardTap({
+          picc: tap?.picc ?? stored?.picc,
+          cmac: tap?.cmac ?? stored?.cmac,
+          savedAt: stored?.savedAt ?? Date.now(),
+          dev: queryDev || (!tap && !stored),
+        });
+        reservation = held.reservation;
+        sessionStorage.setItem('transparent_tap_reservation', reservation);
+      }
       const opened = await openCardRoom({
         picc: tap?.picc ?? stored?.picc,
         cmac: tap?.cmac ?? stored?.cmac,
@@ -159,7 +187,7 @@ const CardClaimInner: React.FC<{
         name: seatName,
         dev: queryDev || (!tap && !stored),
         accessToken: token,
-        reservation: sessionStorage.getItem('transparent_tap_reservation') ?? undefined,
+        reservation: reservation ?? undefined,
         questionMode,
         spice,
       });

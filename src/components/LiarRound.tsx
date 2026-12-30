@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { GameState } from '../types/game';
+import { PowerupHand } from './PowerupHand';
 import { PHASE_SECONDS, interruptionActive, remainingSeconds } from '../lib/sharedRound';
 import { Blobs } from './Blobs';
 import { StandingsCard } from './GameChrome';
@@ -148,11 +149,12 @@ export const LiarRound: React.FC<{
           </div>
         )}
         {phase === 'liar-discuss' && gameState.players.some((p) => p.id === myWallet) && !(gameState.digDeeper?.used ?? []).length && (
-          <button type="button" className="btn btn-ghost" onClick={onCrack}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 tokens' : 'crack the glass · free'}</button>
+          <button type="button" className="btn btn-ghost" onClick={() => onCrack()}>{(gameState.digDeeper?.lifetime ?? 0) > 0 ? 'crack the glass · 10 tokens' : 'crack the glass · free'}</button>
         )}
         {phase === 'liar-discuss' && isHost && (
           <button type="button" className="btn btn-degen" onClick={onAdvance}>vote now</button>
         )}
+        {phase === 'liar-discuss' && <PowerupHand />}
         {phase === 'liar-reveal' && beat >= 3 && (
           <>
             <p className="mono" style={{ textAlign: 'center', fontSize: 13, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums', margin: '0 0 12px' }}>

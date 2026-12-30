@@ -27,7 +27,20 @@ serve(async (req) => {
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) as { gameId?: string } : {};
   const abandonBefore = new Date(Date.now() - 90_000).toISOString();
   const { data: abandoned } = await supabase.from('games').select('id').eq('status', 'playing').lt('host_seen_at', abandonBefore);
-  const ids = body.gameId ? [body.gameId] : (abandoned ?? []).map((g) => g.id);
+  const { data: unfinished } = await supabase.from('games').select('id, status, host_seen_at, powerup_state').in('status', ['playing', 'gameover']);
+  const recoverable = (unfinished ?? []).filter((game) => {
+    const state = (game.powerup_state ?? {}) as { plays?: unknown[]; circulated?: boolean };
+    const stale = !game.host_seen_at || game.host_seen_at < abandonBefore;
+    if (game.status === 'playing' && stale) return true;
+    if (game.status === 'gameover' && (state.plays?.length ?? 0) > 0 && !state.circulated) return true;
+    return false;
+  }).map((game) => game.id);
+  if (body.gameId) {
+    const { data: requested } = await supabase.from('games').select('id, status, host_seen_at').eq('id', body.gameId).maybeSingle();
+    const stale = !requested?.host_seen_at || requested.host_seen_at < abandonBefore;
+    if (requested?.status === 'playing' && !stale) return respond({ error: 'match is still active' }, 409);
+  }
+  const ids = body.gameId ? [body.gameId] : recoverable;
 
   let last: unknown = null;
   for (const gameId of ids) {
@@ -50,21 +63,19 @@ serve(async (req) => {
     const archive = { ...(state.archive ?? {}) };
     let pending = false;
     for (const play of state.plays ?? []) {
-      const { data: logged } = await supabase.from('powerup_draws').select('*').eq('match_id', matchId).eq('card_id', play.cardId).maybeSingle();
-      const seed = logged?.seed ?? `${matchId}:${play.cardId}:${crypto.randomUUID()}`;
-      const recipient = logged?.recipient ?? draw(roster, play.playerWallet, seed);
-      if (!recipient) continue;
-      if (!logged) {
-        await supabase.from('powerup_draws').insert({
-          game_id: gameId,
-          match_id: matchId,
-          card_id: play.cardId,
-          seed,
-          recipient,
-          transfer_status: 'drawn',
-          counts_applied: false,
-        });
-      }
+      const seed = `${matchId}:${play.cardId}`;
+      const proposed = draw(roster, play.playerWallet, seed);
+      if (!proposed) continue;
+      const { data: claimed } = await supabase.rpc('claim_draw', {
+        p_match_id: matchId,
+        p_game_id: gameId,
+        p_card_id: play.cardId,
+        p_seed: seed,
+        p_recipient: proposed,
+      });
+      const logged = Array.isArray(claimed) ? claimed[0] : claimed;
+      const recipient = logged?.recipient ?? proposed;
+      if (!logged) continue;
       if (logged?.transfer_status === 'transferred' && logged?.counts_applied) {
         if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
         continue;
@@ -112,7 +123,7 @@ serve(async (req) => {
     const powerups = { ...state, hands, archive, draws, circulated: !pending, settledAt: pending ? undefined : Date.now(), settlement: pending ? 'pending' : 'settled' };
     await supabase.from('games').update({
       powerup_state: powerups,
-      status: !pending && game?.status === 'playing' ? 'gameover' : game?.status,
+      status: game?.status,
     }).eq('id', gameId);
     last = powerups;
   }

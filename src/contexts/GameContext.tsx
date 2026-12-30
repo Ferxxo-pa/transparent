@@ -135,7 +135,7 @@ interface GameContextType {
   bidOnQuestion: (questionId: string, amount: number) => Promise<void>;
   castStakeVote: (vote: 'transparent' | 'fake', stakeAmount: number) => Promise<void>;
   joinGame: (roomCode: string, playerName?: string) => Promise<boolean>;
-  startGame: () => Promise<void>;
+  startGame: () => Promise<boolean>;
   castVote: (vote: 'transparent' | 'fake') => Promise<void>;
   submitQuestion: (text: string) => Promise<void>;
   voteForQuestion: (questionId: string) => Promise<boolean>;
@@ -150,7 +150,7 @@ interface GameContextType {
   offerAnswer: (amount: number) => Promise<void>;
   takeOffer: () => Promise<void>;
   declineOffer: () => Promise<void>;
-  playPowerup: (cardId: string) => Promise<void>;
+  playPowerup: (cardId: string, accepted?: { powerup_state?: GameState['powerupState']; hot_seat?: string | null; pot_raise?: PotRaise }) => Promise<void>;
   circulatePowerups: () => Promise<void>;
   requestCardJoin: (roomCode: string, name?: string) => Promise<boolean>;
   approveCardJoin: (wallet: string) => Promise<void>;
@@ -884,17 +884,17 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   // ── Start Game (Host only) ─────────────────────────────
 
   const startGame = useCallback(async () => {
-    if (!gameState) return;
+    if (!gameState) return false;
 
     if (gameState.players.length < 2) {
       setError('Need at least 2 players to start');
-      return;
+      return false;
     }
 
     const gid = gameState.gameId;
     if (!gid) {
       setGameState((prev) => (prev ? { ...prev, gameStatus: 'playing', currentPlayerInHotSeat: prev.players[0]?.id ?? null } : null));
-      return;
+      return true;
     }
 
     setLoading(true);
@@ -912,7 +912,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       for (const p of gameState.players) {
         const { data, error } = await supabase.from('powerup_cards').select('*').eq('owner_wallet', p.id).eq('game_key', false);
         if (error) throw new Error('could not load card inventory');
-        const owned = (data ?? []) as Array<Record<string, unknown>>;
+        const owned = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => row.chain_status === 'minted' && row.mint_address);
         hands[p.id] = owned.map((row) => ({
           id: String(row.id),
           serial: String(row.serial),
@@ -1083,23 +1083,28 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         );
       }
       if (gid) {
+        const { data: matchId, error: matchError } = await supabase.rpc('start_table', {
+          p_game_id: gid,
+          p_hot_seat: firstPlayer,
+          p_rounds: totalRounds,
+        });
+        if (matchError || !matchId) throw new Error(matchError?.message || 'could not start the match');
         await updateGameStatus(gid, {
           player_credits: credits,
           powerup_state: powerupState as unknown as Record<string, unknown>,
           pot_raise: potRaise as unknown as Record<string, unknown>,
         });
-        const { data: room } = await supabase.from('games').select('match_id').eq('id', gid).maybeSingle();
-        const matchId = gameState.matchId ?? room?.match_id ?? crypto.randomUUID();
-        await supabase.from('games').update({ host_seen_at: new Date().toISOString(), match_id: matchId, room_id: gid }).eq('id', gid);
-        setGameState((prev) => prev ? { ...prev, matchId } : null);
+        setGameState((prev) => prev ? { ...prev, matchId: String(matchId) } : null);
       }
       setGameState((prev) => prev ? { ...prev, playerCredits: credits, powerupState, potRaise } : null);
     } catch (err) {
       console.error('Start game error:', err);
       setError(errorMessage(err, 'Failed to start game'));
+      return false;
     } finally {
       setLoading(false);
     }
+    return true;
   }, [gameState]);
 
   // ── Cast Vote ──────────────────────────────────────────
@@ -1128,9 +1133,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         // Use currentRound for accurate round tracking across all question modes
         const round = gameState.currentRound ?? 0;
 
+        const { data: live } = await supabase.from('games').select('match_id').eq('id', gid).maybeSingle();
         await insertVote({
           game_id: gid,
-          match_id: gameState.matchId ?? null,
+          match_id: live?.match_id ?? gameState.matchId ?? null,
           round,
           voter_wallet: myWalletId,
           vote,
@@ -1791,7 +1797,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     if ((gameState.buyInAmount ?? 0) <= 0) {
       if (gid) {
-        const { data, error } = await supabase.rpc('pass_question', { p_game_id: gid, p_wallet: hotSeatWallet });
+        const { data, error } = await supabase.rpc('pass_question', { p_game_id: gid, p_wallet: hotSeatWallet, p_match_id: gameState.matchId, p_round: gameState.currentRound ?? 0 });
         if (error) { setError(error.message); return; }
         const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise } | null;
         if (row?.player_credits && row.pot_raise) {
@@ -2012,7 +2018,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       let votesRes: VoteRow[];
       let allVotes: VoteRow[] | null = null;
       if (game.status === 'gameover') {
-        const { data } = await supabase.from('votes').select('*').eq('game_id', gameId).order('round', { ascending: true });
+        const { data } = await supabase.from('votes').select('*').eq('game_id', gameId).eq('match_id', (game as { match_id?: string }).match_id ?? '').order('round', { ascending: true });
         allVotes = (data ?? []) as VoteRow[];
         votesRes = allVotes.filter(v => v.round === currentRound);
       } else {
@@ -2603,6 +2609,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         p_game_id: state.gameId,
         p_wallet: wallet,
         p_amount: amount,
+        p_match_id: state.matchId,
+        p_round: state.currentRound ?? 0,
       });
       if (error) {
         setError(error.message || 'could not place the offer');
@@ -2629,7 +2637,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const state = gameStateRef.current;
     if (!state?.currentPlayerInHotSeat) return;
     if (state.gameId) {
-      const { data, error } = await supabase.rpc('collect_offer', { p_game_id: state.gameId, p_wallet: state.currentPlayerInHotSeat });
+      const { data, error } = await supabase.rpc('collect_offer', { p_game_id: state.gameId, p_wallet: state.currentPlayerInHotSeat, p_match_id: state.matchId, p_round: state.currentRound ?? 0 });
       if (error) { setError(error.message); return; }
       const row = data as { player_credits?: Record<string, number>; pot_raise?: PotRaise; game_phase?: string } | null;
       if (row) setGameState((prev) => prev ? { ...prev, playerCredits: row.player_credits ?? prev.playerCredits, potRaise: row.pot_raise ?? prev.potRaise, gamePhase: 'cross-exam' } : null);
@@ -2654,12 +2662,21 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     await persistCoins(next.coins, next.raise);
   }, []);
 
-  const playPowerup = useCallback(async (cardId: string) => {
+  const playPowerup = useCallback(async (cardId: string, accepted?: { powerup_state?: GameState['powerupState']; hot_seat?: string | null; pot_raise?: PotRaise }) => {
     const state = gameStateRef.current;
     const wallet = walletRef.current?.publicKey?.toBase58() ?? '';
     if (!state || !wallet) return;
     const round = state.currentRound ?? 0;
     const plays = (state.powerupState?.plays ?? []) as PowerupPlay[];
+    if (accepted?.powerup_state) {
+      setGameState((prev) => prev ? {
+        ...prev,
+        powerupState: accepted.powerup_state ?? prev.powerupState,
+        currentPlayerInHotSeat: accepted.hot_seat ?? prev.currentPlayerInHotSeat,
+        potRaise: accepted.pot_raise ?? prev.potRaise,
+      } : null);
+      return;
+    }
     if (plays.some((play) => play.cardId === cardId && play.playerWallet === wallet && play.round === round)) {
       return;
     }
@@ -2820,7 +2837,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (!game.card_uid) return joinGame(roomCode, name);
     const seated = (await getPlayersForGame(game.id)).some((p) => p.wallet_address === wallet);
     if (seated) return joinGame(roomCode, name);
-    await supabase.from('card_join_requests').upsert({ game_id: game.id, wallet, name: name?.trim() || 'player' });
+    const { error } = await supabase.rpc('request_card_join', { p_game_id: game.id, p_wallet: wallet, p_name: name?.trim() || 'player' });
+    if (error) { setError(error.message); return false; }
     return true;
   }, [joinGame]);
 
@@ -2852,20 +2870,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const rematchGame = useCallback(async () => {
     const state = gameStateRef.current;
     if (!state?.gameId) return;
-    await supabase.from('players').update({ is_ready: false }).eq('game_id', state.gameId);
-    const matchId = crypto.randomUUID();
-    await updateGameStatus(state.gameId, {
-      status: 'waiting',
-      current_round: 0,
-      game_phase: null,
-      scores: {},
-      powerup_state: null,
-      pot_raise: emptyRaise() as unknown as Record<string, unknown>,
-      player_credits: {},
-      current_hot_seat_player: null,
-      match_id: matchId,
-      room_id: state.gameId,
-    });
+    const { data: matchId, error } = await supabase.rpc('reset_match', { p_game_id: state.gameId });
+    if (error || !matchId) { setError(error?.message || 'could not reset the match'); return; }
     const players = await getPlayersForGame(state.gameId);
     setGameState((prev) => prev ? {
       ...prev,
@@ -2878,7 +2884,8 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       potRaise: emptyRaise(),
       playerCredits: {},
       currentPlayerInHotSeat: null,
-      matchId,
+      matchId: String(matchId),
+      scoredRounds: [],
       players: playerRowsToPlayers(players, prev.hostWallet ?? ''),
     } : null);
   }, []);
@@ -2892,7 +2899,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (SUPABASE_FUNCTIONS_URL) {
       await fetch(`${SUPABASE_FUNCTIONS_URL}/card-room`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY },
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': (() => { try { const raw = localStorage.getItem('transparent_e2e_session'); return raw ? `e2e:${JSON.parse(raw).userId ?? ''}` : ''; } catch { return ''; } })() },
         body: JSON.stringify({ action: 'approve', wallet: host, guest: wallet, gameId: state.gameId }),
       });
     }

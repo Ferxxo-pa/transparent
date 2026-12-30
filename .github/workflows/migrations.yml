@@ -23,4 +23,13 @@ jobs:
       - name: Apply migrations on a fresh database
         env:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+          TRANSPARENT_ALLOW_LOCAL_AUTH_STUB: "1"
         run: bash scripts/apply-migrations.sh
+      - name: Smoke the game path as the anon role
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/smoke-fresh-game.sql
+      - name: Concurrent settlers claim one recipient
+        env:
+          PGPASSWORD: postgres
+        run: bash scripts/settle-concurrency.sh
