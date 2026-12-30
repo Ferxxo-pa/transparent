@@ -37,8 +37,8 @@ insert into public.games (id, room_code, room_name, host_wallet, status, questio
 values
   ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', '501-501', 'story', 'host', 'playing', 'storyteller', 0, 'storyteller-voting', 'host', 1, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1'),
   ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', '502-502', 'liar', 'host', 'playing', 'liar', 0, 'liar-vote', 'host', 1, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2'),
-  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', '503-503', 'exposer', 'host', 'playing', 'exposer', 0, 'answering', 'host', 1, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3'),
-  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', '504-504', 'ffa', 'host', 'playing', 'free-for-all', 0, 'answering', 'host', 1, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4');
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', '503-503', 'exposer', 'host', 'playing', 'exposer', 0, 'voting-question', 'host', 2, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3'),
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', '504-504', 'ffa', 'host', 'playing', 'free-for-all', 0, 'answering', 'host', 2, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4');
 insert into public.players (game_id, wallet_address, display_name)
 select id, 'host', 'host' from public.games where room_code like '50%';
 insert into public.player_sessions (game_id, wallet, token) values
@@ -57,7 +57,13 @@ select public.reveal_and_score_liar('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2', 'lia
 reset role;
 insert into public.players (game_id, wallet_address, display_name) values
   ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'maya', 'maya'),
-  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'maya', 'maya');
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'maya', 'maya'),
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'rio', 'rio');
+do $$ begin
+  perform public.mark_game_server();
+  update public.games set player_credits = '{"host":100,"maya":100,"rio":100}', pot_raise = '{"bounty":0,"raises":0,"escrow":{},"status":"open"}', ffa_bag = array['liar'], current_round_mode = 'classic'
+  where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4';
+end $$;
 insert into public.question_submissions (game_id, match_id, round, submitter_wallet, question_text)
 values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3', 0, 'maya', 'what happened');
 select public.cast_question_vote(
@@ -66,8 +72,47 @@ select public.cast_question_vote(
   'host',
   (select id from public.question_submissions where game_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3' limit 1)
 );
-select public.pass_and_advance('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'host', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 0, 'maya', 1, 1, 'next', 'classic');
+select public.initialize_next_round('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3', 0, 'maya', false);
+do $$ begin
+  perform public.mark_game_server();
+  update public.games set game_phase = 'voting-question' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3';
+end $$;
+insert into public.question_submissions (game_id, match_id, round, submitter_wallet, question_text)
+values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3', 1, 'host', 'what happened next');
+select public.cast_question_vote(
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3',
+  1,
+  'maya',
+  (select id from public.question_submissions where game_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3' and round = 1 limit 1)
+);
+select public.pass_and_advance('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'host', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 0, 'maya', 2, 1, 'next', 'liar');
+do $$
+begin
+  if (select status from public.games where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3') <> 'playing' then
+    raise exception 'exposer game ended before the second round';
+  end if;
+  if (select current_round from public.games where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa3') <> 1 then
+    raise exception 'exposer did not reach round 1';
+  end if;
+  if (select game_phase from public.games where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4') <> 'liar-discuss' then
+    raise exception 'FFA pass did not start liar';
+  end if;
+  if (select phase_deadline_at from public.games where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4') is null then
+    raise exception 'FFA liar deadline missing';
+  end if;
+end $$;
+do $$ begin
+  perform public.mark_game_server();
+  update public.games set game_phase = 'answering', current_hot_seat_player = 'maya' where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4';
+end $$;
+select public.pass_and_advance('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4', 'maya', 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb4', 1, 'rio', 2, 2, 'done', 'classic');
 reset role;
 select set_config('request.jwt.claim.role', 'postgres', false);
 update public.games set status = 'gameover' where room_code in ('501-501', '502-502', '503-503');
+do $$
+begin
+  if (select status from public.games where id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa4') <> 'gameover' then
+    raise exception 'FFA game did not finish';
+  end if;
+end $$;
 

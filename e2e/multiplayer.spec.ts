@@ -635,8 +635,15 @@ test('scheduled recovery finishes an abandoned match after every browser closes'
     const rows = await fetch(`${BACKEND}/rest/v1/games?select=status,powerup_state`).then((r) => r.json()) as Array<{ status: string; powerup_state?: { circulated?: boolean } }>;
     return rows[0]?.status === 'gameover' && Boolean(rows[0]?.powerup_state?.circulated);
   }, { timeout: 20_000 }).toBeTruthy();
-  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=card_id`).then((r) => r.json()) as unknown[];
-  expect(history.length).toBeGreaterThan(0);
+  const settled = await fetch(`${BACKEND}/rest/v1/games?select=id,match_id,powerup_state`).then((r) => r.json()) as Array<{ id: string; match_id?: string; powerup_state?: { plays?: Array<{ cardId: string; playerWallet: string }>; draws?: Array<{ cardId: string; from: string; to: string }> } }>;
+  const match = settled[0];
+  const play = match?.powerup_state?.plays?.[0];
+  const draw = match?.powerup_state?.draws?.find((row) => row.cardId === play?.cardId);
+  const history = await fetch(`${BACKEND}/rest/v1/powerup_history?select=card_id,match_id,from_wallet,to_wallet,event`).then((r) => r.json()) as Array<{ card_id?: string; match_id?: string; from_wallet?: string; to_wallet?: string; event?: string }>;
+  const rows = history.filter((row) => row.card_id === play?.cardId && row.match_id === match?.match_id && row.event === 'transfer');
+  expect(rows).toHaveLength(1);
+  expect(rows[0]?.from_wallet).toBe(play?.playerWallet);
+  expect(rows[0]?.to_wallet).toBe(draw?.to);
 });
 
 test('rematch keeps the room, players, and circulated owners', async ({ browser }) => {

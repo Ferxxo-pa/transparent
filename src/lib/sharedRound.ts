@@ -181,7 +181,7 @@ export function sharedFieldsFromRow(game: GameRow, prev: GameState): Partial<Gam
     playerCredits: (game.player_credits as Record<string, number> | null) ?? prev.playerCredits,
     potRaise: (game.pot_raise as GameState['potRaise']) ?? prev.potRaise,
     powerupState: game.status === 'waiting' ? ((game.powerup_state as GameState['powerupState']) ?? null) : ((game.powerup_state as GameState['powerupState']) ?? prev.powerupState),
-    joinRequests: game.join_requests ?? prev.joinRequests,
+    joinRequests: prev.joinRequests,
     cardUid: game.card_uid ?? prev.cardUid,
     skipMode: game.skip_mode === 'chill' ? 'chill' : (game.skip_mode ?? prev.skipMode ?? 'degen'),
     scoredRounds: game.scored_rounds ?? prev.scoredRounds,

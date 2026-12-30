@@ -6,17 +6,8 @@ import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
 import { verifyPrivyAccessToken } from '../_shared/privyAuth.ts';
-
-function draw(roster: string[], playedBy: string, seed: string, owner?: string): string | null {
-  const pool = roster.filter((id) => id && id !== playedBy && id !== owner);
-  if (pool.length < 2) return null;
-  let hash = 2166136261;
-  for (let i = 0; i < seed.length; i += 1) {
-    hash ^= seed.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return pool[Math.abs(hash) % pool.length] ?? null;
-}
+import { drawRecipient } from '../_shared/circulation.ts';
+import { localFixtureEnabled } from '../_shared/walletIdentity.ts';
 
 serve(async (req) => {
   const cors = corsHeadersForRequest(req);
@@ -38,8 +29,8 @@ serve(async (req) => {
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) as { gameId?: string } : {};
   const abandonBefore = new Date(Date.now() - 90_000).toISOString();
-  const { data: abandoned } = await supabase.from('games').select('id').eq('status', 'playing').lt('host_seen_at', abandonBefore);
-  const { data: unfinished } = await supabase.from('games').select('id, status, host_seen_at, powerup_state').in('status', ['playing', 'gameover']);
+  const { data: unfinished, error: unfinishedError } = await supabase.from('games').select('id, status, host_seen_at, powerup_state').in('status', ['playing', 'gameover']);
+  if (unfinishedError) return respond({ error: unfinishedError.message }, 500);
   const recoverable = (unfinished ?? []).filter((game) => {
     const state = (game.powerup_state ?? {}) as { plays?: unknown[]; circulated?: boolean };
     const stale = !game.host_seen_at || game.host_seen_at < abandonBefore;
@@ -55,10 +46,15 @@ serve(async (req) => {
   const ids = body.gameId ? [body.gameId] : recoverable;
 
   let last: unknown = null;
+  const failures: Array<{ gameId: string; error: string }> = [];
   for (const gameId of ids) {
-    const { data: game } = await supabase.from('games').select('powerup_state, status, match_id').eq('id', gameId).maybeSingle();
-    const matchId = game?.match_id;
-    const state = (game?.powerup_state ?? {}) as {
+    const { data: game, error: gameError } = await supabase.from('games').select('powerup_state, status, match_id').eq('id', gameId).maybeSingle();
+    if (gameError || !game) {
+      failures.push({ gameId, error: gameError?.message ?? 'game missing' });
+      continue;
+    }
+    const matchId = game.match_id;
+    const state = (game.powerup_state ?? {}) as {
       hands?: Record<string, Array<Record<string, unknown>>>;
       plays?: Array<{ cardId: string; playerWallet: string; kind: string }>;
       roster?: string[];
@@ -68,16 +64,31 @@ serve(async (req) => {
     const roster = state.roster ?? [];
     if (roster.length < 3) {
       if (body.gameId) return respond({ error: 'circulation needs 3 players' }, 400);
+      failures.push({ gameId, error: 'circulation needs 3 players' });
       continue;
     }
-    const draws = [...(state.draws ?? [])];
+    const { data: storedDraws, error: drawReadError } = await supabase.from('powerup_draws').select('*').eq('match_id', matchId);
+    if (drawReadError) {
+      failures.push({ gameId, error: drawReadError.message });
+      continue;
+    }
+    const draws = (storedDraws ?? []).filter((row) => row.transfer_status === 'transferred').map((row) => ({
+      cardId: String(row.card_id),
+      from: String((state.plays ?? []).find((play) => play.cardId === row.card_id)?.playerWallet ?? ''),
+      to: String(row.recipient),
+      seed: String(row.seed),
+    }));
     const hands = { ...(state.hands ?? {}) };
     const archive = { ...(state.archive ?? {}) };
     let pending = false;
     for (const play of state.plays ?? []) {
       const seed = `${matchId}:${play.cardId}`;
-      const { data: owned } = await supabase.from('powerup_cards').select('owner_wallet').eq('id', play.cardId).maybeSingle();
-      const proposed = draw(roster, play.playerWallet, seed, owned?.owner_wallet ?? undefined);
+      const { data: owned, error: ownedError } = await supabase.from('powerup_cards').select('owner_wallet').eq('id', play.cardId).maybeSingle();
+      if (ownedError) {
+        pending = true;
+        continue;
+      }
+      const proposed = drawRecipient(roster, play.playerWallet, seed, owned?.owner_wallet ?? undefined);
       if (!proposed) continue;
       const owner = crypto.randomUUID();
       const { data: claimed, error: claimError } = await supabase.rpc('claim_draw', {
@@ -104,75 +115,54 @@ serve(async (req) => {
       }
       let signature = logged.transfer_sig as string | null;
       const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
-      if (logged.transfer_attempt_at && !signature) {
-        const { data: current } = await supabase.from('powerup_cards').select('owner_wallet').eq('id', play.cardId).maybeSingle();
-        if (current?.owner_wallet === recipient) {
-          pending = true;
-          continue;
-        }
-      }
       if (chainOn && !signature) {
-        const { error: attemptError } = await supabase.from('powerup_draws').update({ transfer_attempt_at: new Date().toISOString() }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
-        if (attemptError) {
-          pending = true;
-          continue;
-        }
         const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
-          body: JSON.stringify({ action: 'transfer', cardId: play.cardId, recipient }),
+          body: JSON.stringify({ action: 'transfer', cardId: play.cardId, recipient, matchId, leaseOwner: owner }),
         });
         const result = await chain.json().catch(() => ({})) as { stubbed?: boolean; ok?: boolean; signature?: string };
-        if (!chain.ok || result.stubbed || !result.ok) {
-          pending = true;
-          continue;
-        }
-        if (!result.signature) {
+        if (!chain.ok || result.stubbed || !result.ok || !result.signature) {
           pending = true;
           continue;
         }
         signature = result.signature;
+      }
+      if (!chainOn) {
+        if (!localFixtureEnabled()) {
+          pending = true;
+          continue;
+        }
+        if (!signature) signature = `fixture-${matchId}-${play.cardId}`;
         const { error: sigError } = await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
         if (sigError) {
           pending = true;
           continue;
         }
       }
-      const { data: minted } = await supabase.from('powerup_cards').select('mint_address').eq('id', play.cardId).maybeSingle();
-      if (!chainOn && minted?.mint_address && Deno.env.get('POWERUP_LOCAL_FIXTURE') !== 'true') {
-        pending = true;
-        continue;
-      }
-      if (!chainOn && !signature) signature = `fixture-${matchId}-${play.cardId}`;
       if (!signature) {
         pending = true;
         continue;
-      }
-      if (!chainOn) {
-        const { error: sigError } = await supabase.from('powerup_draws').update({ transfer_sig: signature }).eq('match_id', matchId).eq('card_id', play.cardId).eq('lease_owner', owner);
-        if (sigError) {
-          pending = true;
-          continue;
-        }
       }
       const { error: finalizeError } = await supabase.rpc('finalize_transfer', { p_match_id: matchId, p_card_id: play.cardId, p_recipient: recipient, p_sig: signature, p_lease_owner: owner });
       if (finalizeError) {
         pending = true;
         continue;
       }
-      const { data: row } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
-      const gamesPlayed = Number(row?.games_played ?? 0);
-      const tablesPlayed = Number(row?.tables_played ?? 0);
-      const uses = Number(row?.uses ?? 0);
+      const { data: row, error: rowError } = await supabase.from('powerup_cards').select('*').eq('id', play.cardId).maybeSingle();
+      if (rowError) {
+        pending = true;
+        continue;
+      }
       const moved = {
         id: play.cardId,
         serial: String(row?.serial ?? ''),
         kind: String(row?.kind ?? play.kind),
         ownerWallet: recipient,
         edition: String(row?.edition ?? 'first'),
-        gamesPlayed,
-        tablesPlayed,
-        uses,
+        gamesPlayed: Number(row?.games_played ?? 0),
+        tablesPlayed: Number(row?.tables_played ?? 0),
+        uses: Number(row?.uses ?? 0),
       };
       if (!draws.some((d) => d.cardId === play.cardId)) draws.push({ cardId: play.cardId, from: play.playerWallet, to: recipient, seed });
       for (const id of Object.keys(hands)) hands[id] = (hands[id] ?? []).filter((c) => c.id !== play.cardId);
@@ -180,20 +170,22 @@ serve(async (req) => {
       archive[play.playerWallet] = [...(archive[play.playerWallet] ?? []).filter((c) => c.id !== play.cardId), moved];
     }
     const powerups = { ...state, hands, archive, draws, circulated: !pending, settledAt: pending ? undefined : Date.now(), settlement: pending ? 'pending' : 'settled' };
-    const stale = game?.status === 'playing';
-    await supabase.from('games').update({
+    const stale = game.status === 'playing';
+    const { error: writeError } = await supabase.from('games').update({
       powerup_state: powerups,
-      status: stale && !pending ? 'gameover' : game?.status,
+      status: stale && !pending ? 'gameover' : game.status,
     }).eq('id', gameId).eq('match_id', matchId);
+    if (writeError || pending) failures.push({ gameId, error: writeError?.message ?? 'settlement pending' });
     last = powerups;
   }
-  const incomplete = Boolean(last && (last as { settlement?: string }).settlement === 'pending');
+  const incomplete = failures.length > 0;
   if (scheduled) {
-    await supabase.from('scheduler_runs').upsert({
+    const { error: schedError } = await supabase.from('scheduler_runs').upsert({
       job: 'powerup-settle',
       last_success_at: incomplete ? null : new Date().toISOString(),
-      last_error: incomplete ? 'settlement pending' : null,
+      last_error: incomplete ? JSON.stringify(failures) : null,
     });
+    if (schedError) return respond({ ok: false, scheduled, failures, error: schedError.message }, 500);
   }
-  return respond({ ok: !incomplete, scheduled, powerups: last }, incomplete ? 409 : 200);
+  return respond({ ok: !incomplete, scheduled, powerups: last, failures }, incomplete ? 409 : 200);
 });

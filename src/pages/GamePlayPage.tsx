@@ -801,7 +801,7 @@ export const GamePlayPage: React.FC = () => {
             <div style={{ height: 56, display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 16px', borderRadius: 999, border: '1px solid rgba(255,255,255,0.12)' }}>
               <span className="mono" style={{ fontSize: 13, color: '#fff' }}>{isHotSeat ? 'answer' : 'grill them'}</span>
               <span className="mono" style={{ fontSize: 13, color: 'var(--acid)', fontVariantNumeric: 'tabular-nums' }}>
-                {gameState.digDeeper?.callout ? `${gameState.digDeeper.callout.name} +10s · ` : ''}{seconds}s
+                {gameState.digDeeper?.callout ? `${gameState.digDeeper.callout.name} +20s · ` : ''}{seconds}s
               </span>
             </div>
             {gameState.players.some(p => p.id === myWallet) && !(gameState.digDeeper?.used ?? []).length && (

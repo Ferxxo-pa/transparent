@@ -12,4 +12,4 @@ Do not run this against production. It needs an isolated devnet project, three p
 8. The recipient plays the same NFT in the next match.
 9. All 75 founder IDs reconcile against the box manifest.
 
-`scripts/staging-lifecycle.sh` checks the database side of steps 7 and 9 when `DATABASE_URL` is set. It does not deploy.
+`scripts/staging-lifecycle.sh` gates steps 7 through 9. It requires `DATABASE_URL`, `MATCH_ID`, `CARD_ID`, `SENDER`, `RECIPIENT`, `NEXT_MATCH_ID`, `SOLANA_RPC`, and the founder verifier environment. It exits nonzero unless that card has exactly one transfer and one history row for the match, database ownership equals chain ownership, the recipient replays the card in the next match, and all 75 founder assets pass the verifier. It does not deploy.

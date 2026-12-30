@@ -15,6 +15,7 @@ import { decideNtagTap, MAX_CARDS_PER_USER, STARTER_CREDITS } from '../supabase/
 import { applyLiarScore, applyStorytellerScore, canCastLiarVote, canIssuePlayerSession, pickLiarWallet } from '../src/lib/gameDesign.ts';
 import { Keypair } from '@solana/web3.js';
 import { buildCoreEscrowTransaction } from '../tests/coreEscrowBuild.ts';
+import { drawRecipient } from '../supabase/functions/_shared/circulation.ts';
 
 const PORT = Number(process.env.E2E_BACKEND_PORT || 54321);
 const META_KEY = new Uint8Array(16);
@@ -51,25 +52,7 @@ function provisionHands(game: Row) {
   for (const player of players) {
     const wallet = String(player.wallet_address);
     if (db.powerup_cards.some((card) => card.owner_wallet === wallet && !card.game_key)) continue;
-    for (const kind of ['reverse', 'double', 'crack']) {
-      const asset = Keypair.generate().publicKey.toBase58();
-      const escrow = Keypair.generate().publicKey.toBase58();
-      db.powerup_cards.push({
-        id: `${wallet.slice(0, 8)}-${kind}-${String(game.match_id ?? game.id).slice(0, 6)}`,
-        asset_id: asset,
-        serial: String(1000 + db.powerup_cards.length).padStart(4, '0'),
-        kind,
-        owner_wallet: wallet,
-        mint_address: asset,
-        escrow_wallet: escrow,
-        games_played: 0,
-        tables_played: 0,
-        uses: 0,
-        game_key: false,
-        edition: 'e2e',
-        chain_status: 'minted',
-      });
-    }
+    claimCustody(wallet);
   }
 }
 
@@ -131,25 +114,67 @@ async function readBody(req: http.IncomingMessage): Promise<unknown> {
 }
 
 function seedCustody() {
-  if (db.powerup_cards.some((card) => card.edition === 'e2e-custody')) return;
-  for (const kind of ['reverse', 'double', 'crack']) {
-    const asset = Keypair.generate().publicKey.toBase58();
-    db.powerup_cards.push({
-      id: `custody-${kind}`,
-      serial: `c-${kind}`,
-      kind,
-      owner_wallet: 'unclaimed',
-      mint_address: asset,
-      asset_id: asset,
-      escrow_wallet: Keypair.generate().publicKey.toBase58(),
-      games_played: 0,
-      tables_played: 0,
-      uses: 0,
-      game_key: false,
-      edition: 'e2e-custody',
-      chain_status: 'minted',
-      nfc_serial: `04${kind === 'reverse' ? 'AA' : kind === 'double' ? 'BB' : 'CC'}00000001`,
-    });
+  if (db.powerup_cards.some((card) => card.edition === 'e2e-custody' || card.edition === 'e2e')) return;
+  for (let copy = 1; copy <= 3; copy += 1) {
+    for (const kind of ['reverse', 'double', 'crack']) {
+      const asset = Keypair.generate().publicKey.toBase58();
+      db.powerup_cards.push({
+        id: `custody-${kind}-${copy}`,
+        serial: `c-${kind}-${copy}`,
+        kind,
+        owner_wallet: 'unclaimed',
+        mint_address: asset,
+        asset_id: asset,
+        escrow_wallet: Keypair.generate().publicKey.toBase58(),
+        games_played: 0,
+        tables_played: 0,
+        uses: 0,
+        game_key: false,
+        edition: 'e2e-custody',
+        chain_status: 'minted',
+        nfc_serial: `04${kind === 'reverse' ? 'AA' : kind === 'double' ? 'BB' : 'CC'}0000000${copy}`,
+      });
+    }
+  }
+}
+
+function initializeNextRound(game: Row, nextRound: number, nextPlayer: string) {
+  let bag = Array.isArray(game.ffa_bag) ? [...(game.ffa_bag as string[])] : [];
+  let mode = String(game.question_mode ?? 'classic');
+  if (mode === 'free-for-all') {
+    if (!bag.length) bag = ['classic', 'exposer', 'storyteller', 'liar'].sort(() => Math.random() - 0.5);
+    mode = bag.shift() ?? 'classic';
+  }
+  game.current_round = nextRound;
+  game.current_hot_seat_player = nextPlayer;
+  game.current_round_mode = mode;
+  game.ffa_bag = bag;
+  game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'open' };
+  game.hot_seat_history = { ...((game.hot_seat_history as Record<string, string>) ?? {}), [String(nextRound)]: nextPlayer };
+  if (mode === 'liar') {
+    const seated = db.players.filter((p) => p.game_id === game.id).map((p) => String(p.wallet_address));
+    const prev = db.liar_secrets.find((s) => s.game_id === game.id && s.round === nextRound - 1);
+    const liar = pickLiarWallet(seated, (prev?.liar_wallet as string | undefined) ?? null);
+    const existing = db.liar_secrets.find((s) => s.game_id === game.id && s.round === nextRound);
+    if (existing) existing.liar_wallet = liar;
+    else db.liar_secrets.push({ game_id: game.id, round: nextRound, liar_wallet: liar });
+    game.game_phase = 'liar-discuss';
+    game.current_question_text = 'What is a small habit you hope nobody notices?';
+    game.phase_deadline_at = new Date(Date.now() + 12_000).toISOString();
+    game.liar_wallet = null;
+  } else if (mode === 'storyteller') {
+    game.game_phase = 'storyteller-prep';
+    game.current_question_text = 'Tell us about the most embarrassing thing that happened to you in public.';
+    game.storyteller_prompt = game.current_question_text;
+    game.phase_deadline_at = new Date(Date.now() + 4_000).toISOString();
+  } else if (mode === 'exposer') {
+    game.game_phase = 'submitting-questions';
+    game.current_question_text = '';
+    game.phase_deadline_at = new Date(Date.now() + 6_000).toISOString();
+  } else {
+    game.game_phase = 'answering';
+    game.current_round_mode = 'classic';
+    game.phase_deadline_at = null;
   }
 }
 
@@ -159,8 +184,8 @@ function claimCustody(wallet: string) {
   for (const kind of ['reverse', 'double', 'crack']) {
     const card = db.powerup_cards.find((row) => row.edition === 'e2e-custody' && row.kind === kind && row.owner_wallet === 'unclaimed');
     if (!card) continue;
-    const asset = Keypair.generate().publicKey.toBase58();
-    db.powerup_cards.push({ ...card, id: `${wallet.slice(0, 8)}-${kind}`, serial: String(1000 + db.powerup_cards.length).padStart(4, '0'), owner_wallet: wallet, mint_address: asset, asset_id: asset, edition: 'e2e' });
+    card.owner_wallet = wallet;
+    card.edition = 'e2e';
   }
 }
 
@@ -323,15 +348,38 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
       game.status = 'gameover';
       game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'closed' };
     } else {
-      game.current_round = nextRound;
-      game.current_hot_seat_player = body.p_next_hot_seat;
-      game.current_question_index = body.p_question_index;
-      game.current_question_text = body.p_question_text;
-      game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'open' };
+      initializeNextRound(game, nextRound, String(body.p_next_hot_seat ?? game.current_hot_seat_player ?? ''));
     }
-    const saved = { player_credits: credits, pot_raise: game.pot_raise, advanced: true, status: game.status };
+    const saved = {
+      player_credits: credits,
+      pot_raise: game.pot_raise,
+      advanced: true,
+      status: game.status,
+      current_round: game.current_round,
+      game_phase: game.game_phase,
+      current_round_mode: game.current_round_mode,
+      phase_deadline_at: game.phase_deadline_at,
+      ffa_bag: game.ffa_bag,
+    };
     game.pass_results = { ...priorPass, [replayKey]: saved };
     return json(res, 200, saved);
+  }
+  if (name === 'initialize_next_round') {
+    const game = db.games.find((g) => g.id === body.p_game_id);
+    if (!game) return json(res, 404, { message: 'game missing' });
+    const nextRound = body.p_start ? 0 : Number(body.p_from_round ?? 0) + 1;
+    initializeNextRound(game, nextRound, String(body.p_next_hot_seat ?? ''));
+    if (body.p_start) game.status = 'playing';
+    return json(res, 200, {
+      current_round: game.current_round,
+      game_phase: game.game_phase,
+      current_round_mode: game.current_round_mode,
+      phase_deadline_at: game.phase_deadline_at,
+      ffa_bag: game.ffa_bag,
+      pot_raise: game.pot_raise,
+      player_credits: game.player_credits,
+      status: game.status,
+    });
   }
   if (name === 'finalize_transfer') {
     const draw = db.powerup_draws.find((d) => d.match_id === body.p_match_id && d.card_id === body.p_card_id);
@@ -386,11 +434,15 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
   }
   if (name === 'cast_question_vote') {
     const game = db.games.find((g) => g.id === body.p_game_id);
-    const exists = db.question_votes.find((v) => v.match_id === game?.match_id && v.round === body.p_round && v.voter_wallet === body.p_voter);
+    if (!game || game.current_round !== body.p_round || game.game_phase !== 'voting-question') {
+      return json(res, 409, { message: 'vote is for another round' });
+    }
+    const exists = db.question_votes.find((v) => v.match_id === game.match_id && v.round === body.p_round && v.voter_wallet === body.p_voter);
     if (exists) return json(res, 409, { message: 'already voted on a question this round' });
     db.question_votes.push({
       id: randomUUID(),
       game_id: body.p_game_id,
+      match_id: game.match_id,
       round: body.p_round,
       voter_wallet: body.p_voter,
       question_id: body.p_question_id,
@@ -852,15 +904,9 @@ const server = http.createServer(async (req, res) => {
         if (prior?.transfer_status === 'transferred') continue;
         const seed = String(prior?.seed ?? `${game.match_id}:${play.cardId}`);
         const cardOwner = db.powerup_cards.find((c) => c.id === play.cardId)?.owner_wallet;
-        const seen = new Set(db.powerup_history.filter((row) => row.card_id === play.cardId).map((row) => String(row.to_wallet)));
-        const pool = roster.filter((id) => id !== play.playerWallet && id !== cardOwner && !seen.has(id));
-        if (!pool.length) pool.push(...roster.filter((id) => id !== play.playerWallet && id !== cardOwner));
-        let hash = 2166136261;
-        for (let i = 0; i < seed.length; i += 1) {
-          hash ^= seed.charCodeAt(i);
-          hash = Math.imul(hash, 16777619);
-        }
-        const to = String(prior?.recipient ?? pool[Math.abs(hash) % pool.length] ?? pool[0]);
+        const drawn = drawRecipient(roster, String(play.playerWallet), seed, cardOwner ? String(cardOwner) : undefined);
+        const to = String(prior?.recipient ?? drawn ?? '');
+        if (!to) continue;
         if (!prior) db.powerup_draws.push({ game_id: game.id, match_id: game.match_id, card_id: play.cardId, seed, recipient: to, transfer_status: 'drawn', counts_applied: false });
         const card = db.powerup_cards.find((c) => c.id === play.cardId);
         const logged = db.powerup_draws.find((d) => d.match_id === game.match_id && d.card_id === play.cardId);
@@ -874,7 +920,7 @@ const server = http.createServer(async (req, res) => {
             logged.counts_applied = true;
             logged.transfer_sig = `fixture-${game.match_id}-${play.cardId}`;
           }
-          db.powerup_history.push({ card_id: play.cardId, from_wallet: cardOwner, to_wallet: to, tx_sig: `fixture-${game.match_id}-${play.cardId}`, event: 'transfer' });
+          db.powerup_history.push({ card_id: play.cardId, match_id: game.match_id, from_wallet: cardOwner, to_wallet: to, tx_sig: `fixture-${game.match_id}-${play.cardId}`, event: 'transfer' });
         }
         draws.push({ cardId: play.cardId, from: play.playerWallet, to, seed });
         if (to) {
@@ -912,57 +958,99 @@ const server = http.createServer(async (req, res) => {
       return json(res, 401, { error: 'authorization required' });
     }
     const body = await readBody(req) as Row;
+    const game = db.games.find((g) => g.id === body.gameId);
+    if (body.action === 'pending') {
+      const receipt = [...db.powerup_receipts].reverse().find((r) => r.game_id === body.gameId && r.player_wallet === body.wallet && r.match_id === game?.match_id && !r.accepted && !r.reconciled) ?? null;
+      return json(res, 200, { ok: true, receipt });
+    }
     const id = String(body.receiptId ?? '');
     const prior = db.powerup_receipts.find((r) => r.id === id);
-    if (body.action === 'accept' && prior?.result) return json(res, 200, { ok: true, replay: true, result: prior.result });
-    const card = db.powerup_cards.find((c) => c.id === body.cardId);
+    if ((body.action === 'accept' || body.action === 'confirm') && prior?.result) return json(res, 200, { ok: true, replay: true, result: prior.result });
+    const cardId = String(prior?.card_id ?? body.cardId ?? '');
+    const card = db.powerup_cards.find((c) => c.id === cardId);
     const owner = String(body.wallet ?? '');
     const asset = String(card?.mint_address ?? '');
     const escrow = String(card?.escrow_wallet ?? '');
     if (body.action === 'prepare') {
       if (!card || !asset || !escrow) return json(res, 409, { error: 'card asset is not ready' });
+      if (!prior) {
+        db.powerup_receipts.push({
+          id,
+          game_id: body.gameId,
+          match_id: game?.match_id ?? null,
+          card_id: card.id,
+          player_wallet: owner,
+          round: body.round ?? game?.current_round ?? 0,
+          intent_kind: card.kind,
+          intent_mint: card.mint_address,
+          intent_locked: true,
+          accepted: false,
+        });
+      }
       const bytes = await buildCoreEscrowTransaction({ rpc: 'https://api.devnet.solana.com', asset, owner, escrow });
+      const transaction = Buffer.from(bytes).toString('base64');
+      const intent = db.powerup_receipts.find((r) => r.id === id);
+      if (intent) intent.transaction = transaction;
       return json(res, 200, {
         ok: true,
         chainRequired: true,
         asset,
         owner,
         escrow,
-        transaction: Buffer.from(bytes).toString('base64'),
+        transaction,
       });
     }
+    if (body.action === 'record') {
+      if (!prior?.intent_locked || !body.txSig) return json(res, 409, { error: 'play intent required' });
+      prior.pending_sig = body.txSig;
+      prior.transaction = body.transaction ?? prior.transaction;
+      return json(res, 200, { ok: true, receipt: prior });
+    }
     if (body.action === 'accept' || body.action === 'confirm') {
-      if (!body.txSig) return json(res, 400, { error: 'signed asset transfer required' });
-      if (body.transaction) {
-        try {
-          const { decodeCoreTransfer } = await import('../src/lib/coreEscrow.ts');
-          const decoded = decodeCoreTransfer(String(body.transaction));
-          if (decoded.asset !== asset || decoded.authority !== owner || decoded.newOwner !== escrow) {
-            return json(res, 409, { error: 'confirmed transfer does not match the card, owner, and escrow' });
-          }
-        } catch {
-          return json(res, 409, { error: 'confirmed transaction is not a Core TransferV1' });
+      if (!prior?.intent_locked) return json(res, 409, { error: 'play intent required' });
+      const txSig = String(body.txSig || prior.pending_sig || '');
+      if (!txSig) return json(res, 400, { error: 'signed asset transfer required' });
+      const transaction = String(body.transaction || prior.transaction || '');
+      if (!transaction) return json(res, 400, { error: 'confirmed transaction is not a Core TransferV1' });
+      try {
+        const { decodeCoreTransfer } = await import('../src/lib/coreEscrow.ts');
+        const decoded = decodeCoreTransfer(transaction);
+        if (decoded.asset !== asset || decoded.authority !== owner || decoded.newOwner !== escrow) {
+          return json(res, 409, { error: 'confirmed transfer does not match the card, owner, and escrow' });
         }
+      } catch {
+        return json(res, 409, { error: 'confirmed transaction is not a Core TransferV1' });
       }
-      const receipt = db.powerup_receipts.find((r) => r.id === id);
-      if (!receipt) db.powerup_receipts.push({ id, pending_sig: body.txSig, match_id: db.games.find((g) => g.id === body.gameId)?.match_id ?? null, accepted: false });
-      if (body.txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });
-      const game = db.games.find((g) => g.id === body.gameId);
+      prior.pending_sig = txSig;
+      if (txSig === 'unconfirmed') return json(res, 409, { error: 'transfer not confirmed' });
       if (!game) return json(res, 404, { error: 'missing game' });
+      if (game.status === 'gameover' || game.current_round !== prior.round) {
+        prior.reconciled = true;
+        return json(res, 200, { ok: true, reconciled: true, receipt: prior.id });
+      }
+      const kind = String(prior.intent_kind ?? card?.kind);
       const state = (game.powerup_state ?? { hands: {}, plays: [] }) as { hands: Record<string, Row[]>; plays: Row[] };
-      state.hands[owner] = (state.hands[owner] ?? []).filter((row) => row.id !== body.cardId);
-      state.plays = [...(state.plays ?? []), { cardId: body.cardId, playerWallet: owner, round: body.round, kind: body.kind ?? card?.kind }];
+      state.hands[owner] = (state.hands[owner] ?? []).filter((row) => row.id !== prior.card_id);
+      state.plays = [...(state.plays ?? []), { cardId: prior.card_id, playerWallet: owner, round: prior.round, kind }];
       game.powerup_state = state;
-      if ((body.kind ?? card?.kind) === 'reverse') {
+      if (kind === 'reverse') {
         const roster = db.players.filter((p) => p.game_id === game.id).map((p) => String(p.wallet_address));
-        const next = roster.find((id) => id !== game.current_hot_seat_player);
+        const next = roster.find((seat) => seat !== game.current_hot_seat_player);
         if (next) game.current_hot_seat_player = next;
       }
-      const result = { powerup_state: state, card_id: body.cardId, hot_seat: game.current_hot_seat_player };
-      db.powerup_receipts.push({ id, result, accepted: true });
+      if (kind === 'double') {
+        const raise = (game.pot_raise ?? { bounty: 20 }) as { bounty?: number };
+        game.pot_raise = { ...raise, bounty: 40 };
+      }
+      if (kind === 'crack') {
+        game.phase_deadline_at = new Date(Date.parse(String(game.phase_deadline_at ?? Date.now())) + 20_000).toISOString();
+      }
+      const result = { powerup_state: state, card_id: prior.card_id, hot_seat: game.current_hot_seat_player, pot_raise: game.pot_raise, phase_deadline_at: game.phase_deadline_at };
+      prior.result = result;
+      prior.accepted = true;
       return json(res, 200, { ok: true, result });
     }
-    return json(res, 200, { ok: true, receipt: id });
+    return json(res, 400, { error: 'unknown action' });
   }
   if (url.pathname.startsWith('/functions/v1/credits-balance') && req.method === 'POST') {
     const token = String(req.headers['x-privy-token'] ?? '');

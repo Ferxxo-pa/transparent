@@ -722,6 +722,20 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     history: Record<string, string>,
   ) => {
     const cleared = emptyRaise();
+    if (gid) {
+      const { error } = await supabase.rpc('initialize_next_round', {
+        p_game_id: gid,
+        p_match_id: state.matchId,
+        p_from_round: Math.max(nextRound - 1, 0),
+        p_next_hot_seat: nextPlayer,
+        p_start: nextRound === 0,
+      });
+      if (error) {
+        setError(error.message);
+        return;
+      }
+      return;
+    }
     if (gid) await updateGameStatus(gid, { pot_raise: cleared as unknown as Record<string, unknown> });
     setGameState((prev) => prev ? { ...prev, potRaise: cleared } : null);
     if (nextMode === 'liar') {
@@ -2938,11 +2952,16 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     if (host !== state.hostWallet) return;
     const { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } = await import('../lib/config');
     if (SUPABASE_FUNCTIONS_URL) {
-      await fetch(`${SUPABASE_FUNCTIONS_URL}/card-room`, {
+      const approved = await fetch(`${SUPABASE_FUNCTIONS_URL}/card-room`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': (await accessToken()) ?? '' },
         body: JSON.stringify({ action: 'approve', wallet: host, guest: wallet, gameId: state.gameId }),
       });
+      if (!approved.ok) {
+        const payload = await approved.json().catch(() => null) as { error?: string } | null;
+        setError(payload?.error || 'could not approve that join');
+        return;
+      }
     }
     await refreshPlayers();
   }, [refreshPlayers]);

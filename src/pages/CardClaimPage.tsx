@@ -98,7 +98,7 @@ const CardClaimInner: React.FC<{
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
   const { joinGame } = useGame();
-  const { publicKey, displayName } = usePrivyWallet();
+  const { publicKey, displayName, signMessage } = usePrivyWallet();
 
   const queryPicc = searchParams.get('picc') ?? '';
   const queryDev = searchParams.get('dev') === '1';
@@ -115,20 +115,26 @@ const CardClaimInner: React.FC<{
       sessionStorage.setItem(TAP_KEY, JSON.stringify(stored));
     }
     window.history.replaceState({}, '', '/c');
+    const tapKey = `${queryPicc}:${queryCmac}:${queryDev ? 'dev' : ''}`;
     const existing = sessionStorage.getItem('transparent_tap_reservation');
-    if (existing) {
+    const existingTap = sessionStorage.getItem('transparent_tap_reservation_key');
+    if (existing && existingTap === tapKey) {
       pendingReservation = Promise.resolve(existing);
     } else if (/^[0-9A-Fa-f]{32}$/.test(queryPicc) && /^[0-9A-Fa-f]{16}$/.test(queryCmac)) {
+      sessionStorage.removeItem('transparent_tap_reservation');
       pendingReservation = reserveCardTap({ picc: queryPicc, cmac: queryCmac, savedAt: Date.now() })
         .then((held) => {
           sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
           return held.reservation;
         });
       void pendingReservation.catch(() => undefined);
     } else if (queryDev) {
+      sessionStorage.removeItem('transparent_tap_reservation');
       pendingReservation = reserveCardTap({ savedAt: Date.now(), dev: true })
         .then((held) => {
           sessionStorage.setItem('transparent_tap_reservation', held.reservation);
+          sessionStorage.setItem('transparent_tap_reservation_key', tapKey);
           return held.reservation;
         });
       void pendingReservation.catch(() => undefined);
@@ -179,6 +185,8 @@ const CardClaimInner: React.FC<{
         reservation = held.reservation;
         sessionStorage.setItem('transparent_tap_reservation', reservation);
       }
+      const walletMessage = `transparent-wallet:${wallet}`;
+      const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
       const opened = await openCardRoom({
         picc: tap?.picc ?? stored?.picc,
         cmac: tap?.cmac ?? stored?.cmac,
@@ -190,6 +198,8 @@ const CardClaimInner: React.FC<{
         reservation: reservation ?? undefined,
         questionMode,
         spice,
+        walletMessage,
+        walletSignature: signed ? btoa(String.fromCharCode(...signed)) : '',
       });
       if (opened.action === 'claim-powerup') {
         sessionStorage.removeItem(TAP_KEY);
@@ -353,6 +363,20 @@ const CardClaimInner: React.FC<{
                 join room
               </button>
             )}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ width: '100%', marginTop: 10, height: 48 }}
+              onClick={() => {
+                sessionStorage.removeItem('transparent_tap_reservation');
+                sessionStorage.removeItem('transparent_tap_reservation_key');
+                sessionStorage.removeItem(TAP_KEY);
+                pendingReservation = null;
+                navigate('/');
+              }}
+            >
+              cancel
+            </button>
             {authenticated && (
               <button type="button" onClick={() => logout()} className="mono" style={{ marginTop: 12, minHeight: 44, background: 'none', border: 'none', color: 'rgba(255,255,255,0.78)', cursor: 'pointer', textDecoration: 'underline' }}>
                 use another email

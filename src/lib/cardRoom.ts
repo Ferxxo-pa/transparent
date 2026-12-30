@@ -41,6 +41,8 @@ export async function openCardRoom(args: {
   reservation?: string;
   questionMode?: string;
   spice?: string;
+  walletMessage?: string;
+  walletSignature?: string;
 }): Promise<CardRoomResult> {
   if (!SUPABASE_FUNCTIONS_URL) throw new Error('Card room is not configured on this build');
   const headers: Record<string, string> = {

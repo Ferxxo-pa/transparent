@@ -25,10 +25,11 @@ if psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccc
   exit 1
 fi
 psql "$DB_URL" -At -c "select count(*) from public.powerup_history where card_id = 'reverse-1';" | grep -qx '0'
-# The mocked chain handler returns the confirmed signature. The script does not invent one.
+# SQL concurrency test only. This mocksig is written straight into Postgres.
+# It is not a chain confirmation and does not exercise the settlement worker.
 sig=$(node --input-type=module -e "console.log('mocksig' + Date.now())")
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "update public.powerup_draws set transfer_sig = '$sig' where card_id = 'reverse-1' and lease_owner = '$winner' and transfer_sig is null;"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', '$sig', '$winner');"
 psql "$DB_URL" -v ON_ERROR_STOP=1 -c "select public.finalize_transfer('cccccccc-cccc-cccc-cccc-cccccccccccc', 'reverse-1', 'maya', '$sig', '$winner');"
 psql "$DB_URL" -At -c "select uses || '|' || (select count(*) from public.powerup_history where card_id = 'reverse-1') || '|' || (select transfer_sig from public.powerup_draws where card_id = 'reverse-1') || '|' || owner_wallet from public.powerup_cards where id = 'reverse-1';" | grep -qx "1|1|$sig|maya"
-echo "one confirmed transfer, one history row, failed confirmation wrote nothing"
+echo "SQL concurrency test only: one lease, one history row, failed confirmation wrote nothing"

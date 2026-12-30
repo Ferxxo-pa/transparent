@@ -50,35 +50,48 @@ export const PowerupHand: React.FC = () => {
     const token = await getAccessToken();
     const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${SUPABASE_ANON_KEY}`, apikey: SUPABASE_ANON_KEY, 'x-privy-token': token ?? '' };
     const walletMessage = `transparent-wallet:${wallet}`;
-    const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
-    const walletSignature = signed ? btoa(String.fromCharCode(...signed)) : '';
-    const proof = { walletMessage, walletSignature };
-    const pendingRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ action: 'pending', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind, ...proof }),
-    });
-    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; card_id?: string } } | null;
-    const pendingSig = pendingBody?.receipt?.pending_sig;
-    if (pendingSig) {
-      const resumed = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ action: 'confirm', receiptId: pendingBody?.receipt?.id ?? receipt, gameId: gameState.gameId, cardId: pendingBody?.receipt?.card_id ?? card.id, wallet, round, kind: card.kind, txSig: pendingSig, ...proof }),
+    let proof: { walletMessage?: string; walletSignature?: string } = {};
+    const prove = async () => {
+      if (proof.walletSignature) return proof;
+      const signed = signMessage ? await signMessage(new TextEncoder().encode(walletMessage)) : null;
+      proof = { walletMessage, walletSignature: signed ? btoa(String.fromCharCode(...signed)) : '' };
+      return proof;
+    };
+    const callEscrow = async (payload: Record<string, unknown>) => {
+      let res = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, { method: 'POST', headers, body: JSON.stringify({ ...payload, ...proof }) });
+      if (res.status === 401) {
+        await prove();
+        res = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, { method: 'POST', headers, body: JSON.stringify({ ...payload, ...proof }) });
+      }
+      return res;
+    };
+    const pendingRes = await callEscrow({ action: 'pending', gameId: gameState.gameId, wallet });
+    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; card_id?: string; round?: number; intent_kind?: string } } | null;
+    const pendingReceipt = pendingBody?.receipt;
+    if (pendingReceipt?.id) {
+      const resumed = await callEscrow({
+        action: 'confirm',
+        receiptId: pendingReceipt.id,
+        gameId: gameState.gameId,
+        cardId: pendingReceipt.card_id,
+        wallet,
+        round: pendingReceipt.round,
+        kind: pendingReceipt.intent_kind,
+        txSig: pendingReceipt.pending_sig,
       });
-      const resumedBody = await resumed.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; pot_raise?: import('../types/game').GameState['potRaise']; dig_deeper?: import('../types/game').GameState['digDeeper'] }; error?: string } | null;
+      const resumedBody = await resumed.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; pot_raise?: import('../types/game').GameState['potRaise']; dig_deeper?: import('../types/game').GameState['digDeeper']; phase_deadline_at?: string | null }; reconciled?: boolean; error?: string } | null;
       if (!resumed.ok) {
         setPlayError(resumedBody?.error || 'the deposit is still confirming');
         return;
       }
-      await playPowerup(card.id, resumedBody?.result ?? undefined);
+      if (resumedBody?.reconciled) {
+        setPlayError('the round ended before this deposit could play');
+        return;
+      }
+      await playPowerup(pendingReceipt.card_id ?? card.id, resumedBody?.result ?? undefined);
       return;
     }
-    const preparedRes = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, kind: card.kind, ...proof }),
-    });
+    const preparedRes = await callEscrow({ action: 'prepare', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round });
     const prepared = await preparedRes.json().catch(() => null) as { transaction?: string; asset?: string; owner?: string; escrow?: string; error?: string } | null;
     if (!preparedRes.ok || !prepared?.transaction || !prepared.asset || !prepared.escrow) {
       setPlayError(prepared?.error || 'could not prepare the card');
@@ -86,25 +99,29 @@ export const PowerupHand: React.FC = () => {
     }
     const tx = assertEscrowTransfer(prepared.transaction, { asset: prepared.asset, owner: wallet, escrow: prepared.escrow });
     const txSig = await playAndPass(tx, receipt);
-    const accepted = await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-escrow`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        action: 'accept',
-        receiptId: receipt,
-        gameId: gameState.gameId,
-        cardId: card.id,
-        wallet,
-        round,
-        kind: card.kind,
-        txSig,
-        transaction: prepared.transaction,
-        ...proof,
-      }),
+    const recorded = await callEscrow({ action: 'record', receiptId: receipt, gameId: gameState.gameId, cardId: card.id, wallet, round, txSig, transaction: prepared.transaction });
+    if (!recorded.ok) {
+      const recordedBody = await recorded.json().catch(() => null) as { error?: string } | null;
+      setPlayError(recordedBody?.error || 'the deposit is still confirming');
+      return;
+    }
+    const accepted = await callEscrow({
+      action: 'accept',
+      receiptId: receipt,
+      gameId: gameState.gameId,
+      cardId: card.id,
+      wallet,
+      round,
+      txSig,
+      transaction: prepared.transaction,
     });
-    const payload = await accepted.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null } } | null;
+    const payload = await accepted.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; phase_deadline_at?: string | null }; reconciled?: boolean; error?: string } | null;
     if (!accepted.ok) {
-      setPlayError((payload as { error?: string } | null)?.error || 'the card did not play');
+      setPlayError(payload?.error || 'the card did not play');
+      return;
+    }
+    if (payload?.reconciled) {
+      setPlayError('the round ended before this deposit could play');
       return;
     }
     await playPowerup(card.id, payload?.result);

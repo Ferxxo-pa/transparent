@@ -1,18 +1,17 @@
 // Devnet escrow for one power-up play.
-// prepare builds a Core transfer with the player as authority and fee payer.
-// accept verifies the confirmed deposit, then records the play once.
+// prepare registers an immutable intent, then builds a Core transfer.
+// accept verifies the confirmed deposit against that intent, then records the play once.
 
 import { serve } from 'https://deno.land/std@0.177.0/http/server.ts';
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import { createUmi } from 'npm:@metaplex-foundation/umi-bundle-defaults@0.9.2';
-import { createSignerFromKeypair, signerIdentity } from 'npm:@metaplex-foundation/umi@0.9.2';
+import { createSignerFromKeypair, publicKey, signerIdentity } from 'npm:@metaplex-foundation/umi@0.9.2';
+import { fetchAsset, mplCore, transfer } from 'npm:@metaplex-foundation/mpl-core@1.2.0';
 import { base58 } from 'npm:@metaplex-foundation/umi/serializers';
 import { jsonResponse, corsHeadersForRequest } from '../_shared/gameAuth.ts';
-import { verifyPrivyAccessToken } from '../_shared/privyAuth.ts';
+import { resolveSolanaWallet } from '../_shared/walletIdentity.ts';
 import { buildCoreEscrowTransaction } from '../_shared/coreEscrow.ts';
 import { decodeCoreTransfer } from '../_shared/coreTransfer.ts';
-import nacl from 'npm:tweetnacl@1.0.3';
-import bs58 from 'npm:bs58@5.0.0';
 
 function payerBytes(secret: string): Uint8Array {
   const trimmed = secret.trim();
@@ -28,7 +27,7 @@ serve(async (req) => {
   if ((Deno.env.get('SOLANA_NETWORK') ?? 'devnet') !== 'devnet') return respond({ error: 'escrow is devnet only' }, 400);
 
   const body = await req.json() as {
-    action?: 'prepare' | 'accept' | 'confirm';
+    action?: 'prepare' | 'accept' | 'confirm' | 'pending' | 'record';
     receiptId?: string;
     gameId?: string;
     cardId?: string;
@@ -40,46 +39,62 @@ serve(async (req) => {
     walletMessage?: string;
     walletSignature?: string;
   };
-  if (!body.receiptId || !body.gameId || !body.cardId || !body.wallet) return respond({ error: 'receipt required' }, 400);
+  if (!body.gameId || !body.wallet) return respond({ error: 'receipt required' }, 400);
+  if (body.action !== 'pending' && (!body.receiptId || !body.cardId)) return respond({ error: 'receipt required' }, 400);
   if (!(req.headers.get('authorization') ?? '').startsWith('Bearer ')) return respond({ error: 'authorization required' }, 401);
   const privy = req.headers.get('x-privy-token') ?? '';
   if (!privy) return respond({ error: 'player login required' }, 401);
 
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   try {
-    const verified = await verifyPrivyAccessToken(privy, Deno.env.get('PRIVY_APP_ID') ?? '');
-    const secret = Deno.env.get('PRIVY_APP_SECRET') ?? '';
-    let linked = '';
-    if (secret) {
-      const userRes = await fetch(`https://auth.privy.io/api/v1/users/${verified.userId}`, {
-        headers: { Authorization: `Basic ${btoa(`${Deno.env.get('PRIVY_APP_ID')}:${secret}`)}`, 'privy-app-id': Deno.env.get('PRIVY_APP_ID') ?? '' },
-      });
-      const user = await userRes.json().catch(() => null) as { linked_accounts?: Array<{ type?: string; address?: string; chain_type?: string }> } | null;
-      linked = user?.linked_accounts?.find((account) => account.chain_type === 'solana' || account.type === 'wallet')?.address ?? '';
-    }
-    if (!linked) {
-      const message = body.walletMessage ?? '';
-      const signature = body.walletSignature ?? '';
-      if (message !== `transparent-wallet:${body.wallet}` || !signature) return respond({ error: 'wallet ownership proof required' }, 401);
-      const sigBytes = Uint8Array.from(atob(signature), (c) => c.charCodeAt(0));
-      const ok = nacl.sign.detached.verify(new TextEncoder().encode(message), sigBytes, bs58.decode(body.wallet));
-      if (!ok) return respond({ error: 'wallet ownership proof required' }, 401);
-      linked = body.wallet;
-    }
-    if (linked !== body.wallet) return respond({ error: 'this login does not own that wallet' }, 403);
-    await supabase.from('privy_wallets').upsert({ user_id: verified.userId, wallet: linked });
-  } catch {
-    return respond({ error: 'player login required' }, 401);
+    const resolved = await resolveSolanaWallet({
+      token: privy,
+      wallet: body.wallet,
+      walletMessage: body.walletMessage,
+      walletSignature: body.walletSignature,
+      requireProof: !(body.action === 'pending' && !body.walletSignature),
+    });
+    const { error: bindError } = await supabase.from('privy_wallets').upsert({ user_id: resolved.userId, wallet: resolved.wallet });
+    if (bindError) return respond({ error: 'could not bind this wallet' }, 500);
+  } catch (err) {
+    const message = (err as Error).message;
+    const status = message.includes('does not own') ? 403 : 401;
+    return respond({ error: message }, status);
   }
+
   const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
   const payer = Deno.env.get('SOLANA_DEVNET_PAYER_SECRET') ?? '';
   const collection = Deno.env.get('POWERUP_COLLECTION') ?? '';
   const rpc = Deno.env.get('SOLANA_RPC') ?? 'https://api.devnet.solana.com';
+  const { data: gameRow } = await supabase.from('games').select('match_id, current_round, status').eq('id', body.gameId).maybeSingle();
+
+  if (body.action === 'pending') {
+    const { data: pending, error } = await supabase.from('powerup_receipts').select('*')
+      .eq('game_id', body.gameId)
+      .eq('player_wallet', body.wallet)
+      .eq('match_id', gameRow?.match_id ?? '')
+      .eq('accepted', false)
+      .eq('reconciled', false)
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (error) return respond({ error: error.message }, 500);
+    return respond({ ok: true, receipt: pending });
+  }
 
   const { data: card } = await supabase.from('powerup_cards').select('*').eq('id', body.cardId).maybeSingle();
   if (!card || card.game_key) return respond({ error: 'card asset is not ready' }, 409);
 
   if (body.action === 'prepare') {
+    const { data: intent, error: intentError } = await supabase.rpc('register_play_intent', {
+      p_receipt: body.receiptId,
+      p_game_id: body.gameId,
+      p_card_id: body.cardId,
+      p_wallet: body.wallet,
+      p_round: body.round ?? 0,
+    });
+    if (intentError || !intent) return respond({ error: intentError?.message ?? 'could not register this play' }, 409);
+    const locked = Array.isArray(intent) ? intent[0] : intent;
     if (!chainOn) {
       if (!payer) return respond({ error: 'escrow wallet is not configured' }, 503);
       const keypairBytes = payerBytes(payer);
@@ -94,6 +109,7 @@ serve(async (req) => {
         asset: card.mint_address || asset,
         owner: body.wallet,
         escrow: String(escrow),
+        intent: locked,
         transaction: btoa(String.fromCharCode(...bytes)),
       });
     }
@@ -114,40 +130,40 @@ serve(async (req) => {
       asset: card.mint_address,
       owner: body.wallet,
       escrow: String(keypair.publicKey),
+      intent: locked,
       transaction: btoa(String.fromCharCode(...bytes)),
     });
   }
 
-  if (body.action === 'pending') {
-    const { data: pending } = await supabase.from('powerup_receipts').select('*').eq('game_id', body.gameId).eq('player_wallet', body.wallet).eq('accepted', false).not('pending_sig', 'is', null).order('round', { ascending: false }).limit(1).maybeSingle();
-    return respond({ ok: true, receipt: pending });
+  if (body.action === 'record') {
+    if (!body.txSig) return respond({ error: 'signed asset transfer required' }, 400);
+    const { data: prior } = await supabase.from('powerup_receipts').select('*').eq('id', body.receiptId).maybeSingle();
+    if (!prior?.intent_locked) return respond({ error: 'play intent required' }, 409);
+    const { error } = await supabase.from('powerup_receipts').update({ pending_sig: body.txSig, tx_sig: body.txSig }).eq('id', body.receiptId).eq('intent_locked', true);
+    if (error) return respond({ error: error.message }, 500);
+    return respond({ ok: true, receipt: { ...prior, pending_sig: body.txSig } });
   }
 
   if (body.action !== 'accept' && body.action !== 'confirm') return respond({ error: 'unknown action' }, 400);
 
-  const { data: gameRow } = await supabase.from('games').select('match_id').eq('id', body.gameId).maybeSingle();
   const { data: prior } = await supabase.from('powerup_receipts').select('*').eq('id', body.receiptId).maybeSingle();
-  if (prior?.accepted) {
+  if (!prior?.intent_locked) return respond({ error: 'play intent required' }, 409);
+  if (prior.accepted) {
     return respond({ ok: true, replay: true, receipt: prior.id, result: prior.result });
   }
+  if (prior.card_id !== body.cardId || prior.player_wallet !== body.wallet || prior.round !== (body.round ?? prior.round)) {
+    return respond({ error: 'play intent does not match this deposit' }, 409);
+  }
   const txSig = body.txSig || prior?.pending_sig || prior?.tx_sig;
-  if (txSig) {
-    await supabase.from('powerup_receipts').upsert({
-      id: body.receiptId,
-      game_id: body.gameId,
-      match_id: gameRow?.match_id ?? null,
-      card_id: body.cardId,
-      player_wallet: body.wallet,
-      round: body.round ?? 0,
-      tx_sig: txSig,
-      pending_sig: txSig,
-      accepted: false,
-    });
+  if (txSig && txSig !== prior.pending_sig) {
+    const { error: recordError } = await supabase.from('powerup_receipts').update({ pending_sig: txSig, tx_sig: txSig }).eq('id', body.receiptId);
+    if (recordError) return respond({ error: recordError.message }, 500);
   }
 
+  const stale = gameRow?.status === 'gameover' || gameRow?.current_round !== prior.round;
   if (chainOn) {
     if (!txSig) return respond({ error: 'signed asset transfer required' }, 400);
-    const umi = createUmi(rpc);
+    const umi = createUmi(rpc).use(mplCore());
     if (payer) umi.use(signerIdentity(createSignerFromKeypair(umi, umi.eddsa.createKeypairFromSecretKey(payerBytes(payer)))));
     const signature = base58.serialize(txSig);
     const statuses = await umi.rpc.getSignatureStatuses([signature]);
@@ -159,7 +175,8 @@ serve(async (req) => {
     const escrow = payer ? String(createUmi(rpc).eddsa.createKeypairFromSecretKey(payerBytes(payer)).publicKey) : '';
     const fetched = await umi.rpc.getTransaction(signature);
     if (!fetched || fetched.meta?.err) return respond({ error: 'deposit transaction missing' }, 409);
-    const message = fetched.message ?? fetched.transaction?.message;
+    const fetchedTx = fetched as { message?: unknown; transaction?: { message?: unknown } };
+    const message = fetchedTx.message ?? fetchedTx.transaction?.message;
     if (!message) return respond({ error: 'deposit transaction missing' }, 409);
     let decoded;
     try {
@@ -168,21 +185,39 @@ serve(async (req) => {
       return respond({ error: 'confirmed transaction is not a Core TransferV1' }, 409);
     }
     const sponsor = Deno.env.get('SOLANA_SPONSOR_PUBKEY') ?? escrow;
-    if (decoded.asset !== String(card.mint_address) || decoded.authority !== body.wallet || decoded.newOwner !== escrow) {
+    if (decoded.asset !== String(prior.intent_mint ?? card.mint_address) || decoded.authority !== body.wallet || decoded.newOwner !== escrow) {
       return respond({ error: 'confirmed transfer does not match the card, owner, and escrow' }, 409);
     }
     if (decoded.feePayer !== body.wallet && decoded.feePayer !== sponsor) return respond({ error: 'fee payer must be the owner or the configured sponsor' }, 409);
+    if (stale) {
+      const asset = await fetchAsset(umi, String(prior.intent_mint ?? card.mint_address));
+      if (String(asset.owner) === escrow) {
+        const returned = await transfer(umi, {
+          asset,
+          newOwner: publicKey(body.wallet),
+          collection: collection ? { publicKey: publicKey(collection) } : undefined,
+        }).sendAndConfirm(umi);
+        if (returned.result?.value?.err) return respond({ error: 'could not return the deposited card' }, 409);
+      }
+      const { error: reconError } = await supabase.from('powerup_receipts').update({ reconciled: true, accepted: false }).eq('id', prior.id);
+      if (reconError) return respond({ error: reconError.message }, 500);
+      return respond({ ok: true, reconciled: true, receipt: prior.id });
+    }
+  } else if (stale) {
+    const { error: reconError } = await supabase.from('powerup_receipts').update({ reconciled: true }).eq('id', prior.id);
+    if (reconError) return respond({ error: reconError.message }, 500);
+    return respond({ ok: true, reconciled: true, receipt: prior.id });
   }
 
   const { data: accepted, error } = await supabase.rpc('accept_play', {
-    p_receipt: body.receiptId,
-    p_game_id: body.gameId,
-    p_card_id: body.cardId,
-    p_wallet: body.wallet,
-    p_round: body.round ?? 0,
-    p_kind: body.kind ?? card.kind,
+    p_receipt: prior.id,
+    p_game_id: prior.game_id,
+    p_card_id: prior.card_id,
+    p_wallet: prior.player_wallet,
+    p_round: prior.round,
+    p_kind: prior.intent_kind ?? card.kind,
     p_tx_sig: txSig ?? null,
   });
   if (error) return respond({ error: error.message }, 409);
-  return respond({ ok: true, receipt: body.receiptId, result: accepted });
+  return respond({ ok: true, receipt: prior.id, result: accepted });
 });

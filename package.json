@@ -9,7 +9,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.app.json",
-    "test": "node --experimental-strip-types --test tests/room-refresh.test.ts tests/cards.test.ts tests/cors-spice.test.ts tests/questions-validate.test.ts tests/ntag424.test.ts tests/game-design.test.ts tests/week1.test.ts tests/powerup-auth.test.ts tests/core-escrow.test.ts tests/round5.test.ts",
+    "test": "node --experimental-strip-types --test tests/room-refresh.test.ts tests/cards.test.ts tests/cors-spice.test.ts tests/questions-validate.test.ts tests/ntag424.test.ts tests/game-design.test.ts tests/week1.test.ts tests/powerup-auth.test.ts tests/core-escrow.test.ts tests/round5.test.ts tests/round7.test.ts",
     "test:e2e": "playwright test -c e2e/playwright.config.ts"
   },
   "dependencies": {
