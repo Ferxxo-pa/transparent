@@ -180,14 +180,26 @@ serve(async (req) => {
     }
     const { data: powerup } = await supabase.from('powerup_cards').select('id, serial, kind, owner_wallet, mint_address, chain_status, nfc_serial, first_finder, games_played, tables_played, uses').eq('nfc_serial', uid).maybeSingle();
     if (powerup) {
-      const { data: claim, error: claimError } = await supabase.rpc('begin_powerup_claim', { p_uid: uid, p_wallet: wallet });
+      const chainEnabled = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
+      if (!chainEnabled && powerup.owner_wallet === 'unclaimed') return respond({ error: 'power-up chain is disabled' }, 409);
+      const { data: claim, error: claimError } = await supabase.rpc('begin_powerup_claim', { p_uid: uid, p_wallet: wallet, p_chain_enabled: chainEnabled });
       if (claimError || !claim) return respond({ error: claimError?.message ?? 'could not start the claim' }, 409);
       const started = Array.isArray(claim) ? claim[0] : claim;
       if (started.status === 'claimed') {
         const { data: owned } = await supabase.from('powerup_cards').select('*').eq('id', started.card_id).maybeSingle();
         const { data: history } = await supabase.from('powerup_history').select('from_wallet, to_wallet, event, created_at, tx_sig').eq('card_id', started.card_id).order('created_at', { ascending: true });
+        const wallets = [...new Set((history ?? []).flatMap((row) => [row.from_wallet, row.to_wallet]).filter(Boolean).map(String))];
+        const { data: named } = wallets.length
+          ? await supabase.from('players').select('wallet_address, display_name').in('wallet_address', wallets)
+          : { data: [] as Array<{ wallet_address: string; display_name: string }> };
+        const names = new Map((named ?? []).map((row) => [String(row.wallet_address), String(row.display_name || '')]));
         const currentHolder = String(owned?.owner_wallet ?? '');
         const firstFinder = owned?.first_finder ?? null;
+        const historyNamed = (history ?? []).map((row) => ({
+          ...row,
+          from_name: names.get(String(row.from_wallet ?? '')) || (row.from_wallet ? 'player' : 'custody'),
+          to_name: names.get(String(row.to_wallet ?? '')) || (row.to_wallet ? 'player' : 'unknown'),
+        }));
         const tapState = currentHolder === wallet ? 'current_owner' : 'former_owner';
         if (body.reservation) {
           const { error: usedError } = await supabase.from('tap_reservations').update({ used_at: new Date().toISOString(), wallet }).eq('id', body.reservation).is('used_at', null);
@@ -199,7 +211,7 @@ serve(async (req) => {
           tapState,
           journey: true,
           card: owned,
-          history: history ?? [],
+          history: historyNamed,
           firstFinder,
           currentHolder,
         });

@@ -79,6 +79,8 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
           PGPASSWORD: postgres
         run: node scripts/round12-lifecycle.mjs
+      - name: Round 13 ownership and refresh guards
+        run: node --experimental-strip-types --test tests/round13.test.ts
       - name: Round 12 missing hand, roster, and return attempt
         env:
           PGPASSWORD: postgres

@@ -442,6 +442,8 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
     }
     return host.page.locator('.reveal-stage').isVisible().catch(() => false);
   }, { timeout: 20_000 }).toBeTruthy();
+  const votes = await fetch(`${BACKEND}/rest/v1/liar_votes?select=voter_wallet,target_wallet`).then((r) => r.json()) as Array<{ voter_wallet?: string }>;
+  expect(votes).toHaveLength(3);
   await expect(host.page.locator('.reveal-stage')).toBeVisible({ timeout: 10_000 });
   await host.page.waitForTimeout(200);
   const revealBox = await host.page.locator('.reveal-stage').boundingBox();

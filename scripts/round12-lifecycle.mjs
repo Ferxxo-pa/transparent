@@ -14,11 +14,11 @@ import bs58 from 'bs58';
 import { decodeCoreTransfer } from '../src/lib/coreEscrow.ts';
 
 const DB_URL = process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:5432/transparent';
-const REST_PORT = Number(process.env.ROUND12_REST_PORT ?? 54349);
-const RPC_PORT = Number(process.env.ROUND12_RPC_PORT ?? 54350);
-const CHAIN_PORT = 8021;
-const ESCROW_PORT = 8022;
-const SETTLE_PORT = 8020;
+let REST_PORT = Number(process.env.ROUND12_REST_PORT ?? 0);
+let RPC_PORT = Number(process.env.ROUND12_RPC_PORT ?? 0);
+let CHAIN_PORT = 0;
+let ESCROW_PORT = 0;
+let SETTLE_PORT = 0;
 const SERVICE = 'round12-service-role';
 const pool = new pg.Pool({ connectionString: DB_URL });
 
@@ -337,8 +337,10 @@ const restServer = http.createServer(async (req, res) => {
 const rpcServer = http.createServer((req, res) => {
   handleRpc(req, res).catch((err) => json(res, 500, { error: err instanceof Error ? err.message : 'rpc failed' }));
 });
-const wsServer = new WebSocketServer({ port: RPC_PORT + 1, host: '127.0.0.1' });
-wsServer.on('connection', (socket) => {
+let wsServer;
+function attachWs(port) {
+  wsServer = new WebSocketServer({ port, host: '127.0.0.1' });
+  wsServer.on('connection', (socket) => {
   socket.on('message', (raw) => {
     const msg = JSON.parse(String(raw));
     if (msg.method === 'signatureSubscribe') {
@@ -352,7 +354,8 @@ wsServer.on('connection', (socket) => {
     }
     socket.send(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: 1 }));
   });
-});
+  });
+}
 
 function startFn(file, port) {
   return spawn('deno', ['run', '--allow-net', '--allow-env', '--allow-read', '--node-modules-dir=none', file], {
@@ -377,18 +380,19 @@ function startFn(file, port) {
 }
 
 async function listen(server, port) {
-  for (let attempt = 0; attempt < 20; attempt++) {
-    try {
-      await new Promise((resolve, reject) => {
-        server.once('error', reject);
-        server.listen(port, '127.0.0.1', resolve);
-      });
-      return;
-    } catch (err) {
-      if (err?.code !== 'EADDRINUSE' || attempt === 19) throw err;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-  }
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  return typeof address === 'object' && address ? address.port : port;
+}
+
+async function freePort() {
+  const server = http.createServer();
+  const port = await listen(server, 0);
+  await new Promise((resolve) => server.close(resolve));
+  return port;
 }
 
 async function waitPort(port) {
@@ -452,6 +456,7 @@ const matchIds = [
   'e1311111-1111-1111-1111-111111111112',
   'e1411111-1111-1111-1111-111111111112',
   'e1511111-1111-1111-1111-111111111112',
+  'e1611111-1111-1111-1111-111111111112',
 ];
 const alice = Keypair.generate();
 const bob = Keypair.generate();
@@ -534,8 +539,12 @@ async function playCard(owner, receipt, interrupt = false) {
 
 const children = [];
 try {
-  await listen(restServer, REST_PORT);
-  await listen(rpcServer, RPC_PORT);
+  REST_PORT = await listen(restServer, REST_PORT);
+  RPC_PORT = await listen(rpcServer, RPC_PORT);
+  attachWs(RPC_PORT + 1);
+  CHAIN_PORT = await freePort();
+  ESCROW_PORT = await freePort();
+  SETTLE_PORT = await freePort();
   children.push(startFn('supabase/functions/powerup-chain/index.ts', CHAIN_PORT));
   children.push(startFn('supabase/functions/powerup-escrow/index.ts', ESCROW_PORT));
   children.push(startFn('supabase/functions/powerup-settle/index.ts', SETTLE_PORT));
@@ -629,6 +638,56 @@ try {
   assert(!bound?.pending_sig, `historical recovery accepted an unrelated transfer: ${bound?.pending_sig}`);
   assert(swept.status === 200, `pending sweep failed: ${JSON.stringify(swept.body)}`);
 
+  await pool.query(`update public.powerup_receipts set reconciled = true, deposit_state = 'expired' where id = 'r12-bind'`);
+  const otherGame = 'd1311111-1111-1111-1111-111111111113';
+  const scoped = await escrow(aliceWallet, { action: 'pending', gameId: otherGame, wallet: aliceWallet });
+  assert(!scoped.body.receipt, `pending returned a receipt from another game: ${JSON.stringify(scoped.body)}`);
+
+  await pool.query(`update public.powerup_cards set owner_wallet = $1 where id = 'r12-life'`, [aliceWallet]);
+  assets.set(mint, aliceWallet);
+  await openMatch(matchIds[3], aliceWallet);
+  const prepared4 = await escrow(aliceWallet, { action: 'prepare', receiptId: 'r13-order', gameId, cardId: 'r12-life', round: 0 });
+  const signed4 = signPrepared(prepared4.body.transaction, alice);
+  await escrow(aliceWallet, { action: 'record', receiptId: 'r13-order', gameId, cardId: 'r12-life', round: 0, txSig: 'player-4', transaction: signed4 });
+  const broadcast4 = await escrow(aliceWallet, { action: 'broadcast', receiptId: 'r13-order', gameId, cardId: 'r12-life', round: 0, signedTransaction: signed4 });
+  assert(broadcast4.status === 200, `order broadcast failed: ${JSON.stringify(broadcast4.body)}`);
+  await withServer((client) => client.query(`update public.games set host_seen_at = now() - interval '3 minutes' where id = $1`, [gameId]));
+  const recoveredFirst = await fetch(`http://127.0.0.1:${ESCROW_PORT}/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${SERVICE}` },
+    body: JSON.stringify({ action: 'recover' }),
+  });
+  assert(recoveredFirst.status === 200, `recover-first ordering failed: ${recoveredFirst.status}`);
+  const settleFirst = await settle(gameId);
+  const afterSettleFirst = (await pool.query(`select owner_wallet from public.powerup_cards where id = 'r12-life'`)).rows[0];
+  const drawsFirst = (await pool.query(`select count(*)::int as n from public.powerup_draws where card_id = 'r12-life' and match_id = $1 and transfer_status = 'transferred'`, [matchIds[3]])).rows[0].n;
+  const openFirst = (await pool.query(`select count(*)::int as n from public.powerup_receipts where card_id = 'r12-life' and reconciled = false and deposit_state in ('broadcast','confirmed','return_pending')`)).rows[0].n;
+  assert(settleFirst.status === 200, `settle-first ordering failed: ${JSON.stringify(settleFirst.body)}`);
+  assert(drawsFirst === 1, 'settle-first ordering did not confirm one draw');
+  assert(openFirst === 0, 'settle-first ordering left an open receipt');
+  assert(afterSettleFirst.owner_wallet !== payer.publicKey.toBase58(), 'settle-first ordering left the card in escrow');
+  const historyFirst = (await pool.query(`select count(*)::int as n from public.powerup_history where card_id = 'r12-life' and match_id = $1 and event = 'transfer'`, [matchIds[3]])).rows[0].n;
+  assert(historyFirst === 1, 'settle-first ordering did not write one history row');
+
+  const nextOwner = String(afterSettleFirst.owner_wallet);
+  await pool.query(`update public.powerup_cards set owner_wallet = $1 where id = 'r12-life'`, [nextOwner]);
+  assets.set(mint, nextOwner);
+  await openMatch(matchIds[4], nextOwner);
+  const prepared5 = await escrow(nextOwner, { action: 'prepare', receiptId: 'r13-settle-first', gameId, cardId: 'r12-life', round: 0 });
+  const signed5 = signPrepared(prepared5.body.transaction, wallets[nextOwner]);
+  await escrow(nextOwner, { action: 'record', receiptId: 'r13-settle-first', gameId, cardId: 'r12-life', round: 0, txSig: 'player-5', transaction: signed5 });
+  const broadcast5 = await escrow(nextOwner, { action: 'broadcast', receiptId: 'r13-settle-first', gameId, cardId: 'r12-life', round: 0, signedTransaction: signed5 });
+  assert(broadcast5.status === 200, `settle-first broadcast failed: ${JSON.stringify(broadcast5.body)}`);
+  await withServer((client) => client.query(`update public.games set host_seen_at = now() - interval '3 minutes' where id = $1`, [gameId]));
+  const settledOnly = await settle(gameId);
+  const drawsSecond = (await pool.query(`select count(*)::int as n from public.powerup_draws where card_id = 'r12-life' and match_id = $1 and transfer_status = 'transferred'`, [matchIds[4]])).rows[0].n;
+  const openSecond = (await pool.query(`select count(*)::int as n from public.powerup_receipts where id = 'r13-settle-first' and deposit_state in ('broadcast','confirmed','return_pending')`)).rows[0].n;
+  const historySecond = (await pool.query(`select count(*)::int as n from public.powerup_history where card_id = 'r12-life' and match_id = $1 and event = 'transfer'`, [matchIds[4]])).rows[0].n;
+  const ownerSecond = (await pool.query(`select owner_wallet from public.powerup_cards where id = 'r12-life'`)).rows[0].owner_wallet;
+  assert(settledOnly.status === 200, `settle-only ordering failed: ${JSON.stringify(settledOnly.body)}`);
+  assert(drawsSecond === 1 && historySecond === 1 && openSecond === 0, 'settle-only ordering left an open obligation');
+  assert(ownerSecond !== payer.publicKey.toBase58() && assets.get(mint) === ownerSecond, 'settle-only ordering left the card in escrow');
+
   console.log('round12 lifecycle passed');
 } catch (err) {
   console.error(err instanceof Error ? err.stack ?? err.message : err);
@@ -639,6 +698,6 @@ try {
   }
   restServer.close();
   rpcServer.close();
-  wsServer.close();
+  wsServer?.close();
   await pool.end();
 }

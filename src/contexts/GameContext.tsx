@@ -925,6 +925,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       return true;
     }
 
+    roomGenRef.current += 1;
     setLoading(true);
     try {
       const seatedRows = gid ? await getPlayersForGame(gid) : [];
@@ -2018,6 +2019,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const hostWallet = prev.hostWallet ?? '';
         const mapped = playerRowsToPlayers(players, hostWallet);
         const gameData = game.data;
+        if (prev.gameStatus === 'playing' && gameData?.status === 'waiting') return prev;
         return {
           ...prev,
           players: mapped,
@@ -2944,6 +2946,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const rematchGame = useCallback(async () => {
     const state = gameStateRef.current;
     if (!state?.gameId) return;
+    roomGenRef.current += 1;
     const { data: matchId, error } = await supabase.rpc('reset_match', { p_game_id: state.gameId });
     if (error || !matchId) { setError(error?.message || 'could not reset the match'); return; }
     const players = await getPlayersForGame(state.gameId);

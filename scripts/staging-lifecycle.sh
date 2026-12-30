@@ -58,20 +58,21 @@ elif [[ "$STAGE" == "after-replay" ]]; then
   [[ "$deposit" == "1" ]] || fail "second deposit was not confirmed for $CARD_ID"
   owner=$(psql "$DATABASE_URL" -At -c "select owner_wallet from public.powerup_cards where id = '$CARD_ID';")
   chain_owner=$(chain_owner_of "$mint")
-  open_deposit=$(psql "$DATABASE_URL" -At -c "select count(*) from public.powerup_receipts where card_id = '$CARD_ID' and reconciled = false and deposit_state in ('broadcast','confirmed','return_pending');")
-  DB_OWNER="$owner" CHAIN_OWNER="$chain_owner" FOUNDER_CUSTODY="${FOUNDER_CUSTODY:-}" ESCROW="${ESCROW:-}" OPEN_DEPOSIT="$open_deposit" NEXT_RECIPIENT="${NEXT_RECIPIENT:-}" \
+  depositor=$(psql "$DATABASE_URL" -At -c "select player_wallet from public.powerup_receipts where match_id = '$NEXT_MATCH_ID' and card_id = '$CARD_ID' and accepted = true and deposit_state = 'applied' order by created_at desc limit 1;")
+  draw_recipient=$(psql "$DATABASE_URL" -At -c "select recipient from public.powerup_draws where match_id = '$NEXT_MATCH_ID' and card_id = '$CARD_ID' and transfer_status = 'transferred' and transfer_sig is not null and transfer_confirmed_at is not null limit 1;")
+  DB_OWNER="$owner" CHAIN_OWNER="$chain_owner" FOUNDER_CUSTODY="${FOUNDER_CUSTODY:-}" ESCROW="${ESCROW:-}" DEPOSITOR="$depositor" DRAW_RECIPIENT="$draw_recipient" \
     node --input-type=module -e "
       import { ownerAgrees } from './scripts/ownership.mjs';
-      const openDeposit = process.env.OPEN_DEPOSIT !== '0';
+      const settled = process.env.DRAW_RECIPIENT || '';
       const ok = ownerAgrees({
         dbOwner: process.env.DB_OWNER,
         chainOwner: process.env.CHAIN_OWNER,
         custody: process.env.FOUNDER_CUSTODY || '',
         escrow: process.env.ESCROW || '',
         openDeposit: false,
-        appliedDeposit: openDeposit,
-        depositor: process.env.DB_OWNER,
-        settledRecipient: openDeposit ? '' : (process.env.NEXT_RECIPIENT || process.env.DB_OWNER),
+        appliedDeposit: !settled,
+        depositor: process.env.DEPOSITOR || '',
+        settledRecipient: settled,
       });
       if (!ok) process.exit(1);
     " || fail "after replay, shared ownership verifier rejected db=$owner chain=$chain_owner"

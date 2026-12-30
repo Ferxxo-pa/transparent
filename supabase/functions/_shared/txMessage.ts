@@ -59,7 +59,18 @@ export function fetchedMessageMatches(prepared: string, fetched: unknown): boole
   const expectedKeys = expected.message.accounts.map((account) => String(account));
   if (keys.length !== expectedKeys.length || keys.some((key, index) => key !== expectedKeys[index])) return false;
   const blockhash = String(message.recentBlockhash ?? message.blockhash ?? '');
-  if (blockhash && blockhash !== String(expected.message.blockhash ?? '')) return false;
+  if (!blockhash || blockhash !== String(expected.message.blockhash ?? '')) return false;
+  const header = (message as { header?: { numRequiredSignatures?: number; numReadonlySignedAccounts?: number; numReadonlyUnsignedAccounts?: number } }).header;
+  const expectedHeader = expected.message.header;
+  if (header && expectedHeader) {
+    if (Number(header.numRequiredSignatures) !== Number(expectedHeader.numRequiredSignatures)) return false;
+    if (Number(header.numReadonlySignedAccounts) !== Number(expectedHeader.numReadonlySignedAccounts)) return false;
+    if (Number(header.numReadonlyUnsignedAccounts) !== Number(expectedHeader.numReadonlyUnsignedAccounts)) return false;
+  }
+  const lookups = (message as { addressTableLookups?: unknown[] }).addressTableLookups ?? [];
+  const expectedLookups = (expected.message as { addressTableLookups?: unknown[] }).addressTableLookups ?? [];
+  if (lookups.length !== expectedLookups.length) return false;
+  if (lookups.length && JSON.stringify(lookups) !== JSON.stringify(expectedLookups)) return false;
   const instructions = (message.instructions ?? message.compiledInstructions ?? []) as Array<Record<string, unknown>>;
   const expectedIxs = expected.message.instructions;
   if (instructions.length !== expectedIxs.length) return false;

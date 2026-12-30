@@ -1031,7 +1031,7 @@ const server = http.createServer(async (req, res) => {
       }
       for (const receipt of db.powerup_receipts) {
         if (receipt.reconciled || receipt.accepted) continue;
-        if (receipt.deposit_state === 'return_pending' && Number(receipt.return_after ?? 0) <= Date.now()) {
+        if (receipt.deposit_state === 'return_pending' && receipt.return_sig && Number(receipt.return_after ?? 0) <= Date.now()) {
           receipt.deposit_state = 'returned';
           receipt.reconciled = true;
         }
@@ -1039,7 +1039,7 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (body.action === 'pending') {
-      const receipt = [...db.powerup_receipts].reverse().find((r) => r.player_wallet === body.wallet && !r.accepted && !r.reconciled && r.deposit_state !== 'returned' && r.deposit_state !== 'failed' && r.deposit_state !== 'expired') ?? null;
+      const receipt = [...db.powerup_receipts].reverse().find((r) => r.player_wallet === body.wallet && r.game_id === body.gameId && (!body.cardId || r.card_id === body.cardId) && (body.round == null || r.round === body.round) && !r.accepted && !r.reconciled && r.deposit_state !== 'returned' && r.deposit_state !== 'failed' && r.deposit_state !== 'expired') ?? null;
       if (receipt?.deposit_state === 'return_pending' && Number(receipt.return_after ?? 0) <= Date.now()) {
         receipt.deposit_state = 'returned';
         receipt.reconciled = true;
@@ -1125,7 +1125,7 @@ const server = http.createServer(async (req, res) => {
       prior.signed_tx = submitted;
       prior.pending_sig = prior.pending_sig ?? `sponsor-${prior.id}-${randomUUID()}`;
       prior.deposit_state = 'broadcast';
-      prior.confirm_after = Date.now() + 250;
+      prior.confirm_after = Date.now() + 800;
       return json(res, 200, { ok: true, signature: prior.pending_sig });
     }
     if (body.action === 'accept' || body.action === 'confirm') {

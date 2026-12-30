@@ -72,9 +72,14 @@ export const PowerupHand: React.FC = () => {
       }
       return res;
     };
-    const pendingRes = await callEscrow({ action: 'pending', gameId: gameState.gameId, wallet });
-    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; pending_sig?: string; signed_tx?: string; player_sig?: string; card_id?: string; round?: number; intent_kind?: string; deposit_state?: string } } | null;
+    const pendingRes = await callEscrow({ action: 'pending', gameId: gameState.gameId, wallet, cardId: card.id, round });
+    const pendingBody = await pendingRes.json().catch(() => null) as { receipt?: { id?: string; game_id?: string; match_id?: string; pending_sig?: string; signed_tx?: string; player_sig?: string; card_id?: string; round?: number; intent_kind?: string; deposit_state?: string } } | null;
     const pendingReceipt = pendingBody?.receipt;
+    if (pendingReceipt?.id && (pendingReceipt.card_id !== card.id || pendingReceipt.round !== round || (pendingReceipt.game_id && pendingReceipt.game_id !== gameState.gameId) || (pendingReceipt.match_id && gameState.matchId && pendingReceipt.match_id !== gameState.matchId))) {
+      rotateAttempt(card.id, round);
+      setPlayError('that deposit belongs to another game');
+      return;
+    }
     if (pendingReceipt?.id && !pendingReceipt.pending_sig && !pendingReceipt.signed_tx) {
       const cancelled = await callEscrow({ action: 'cancel', receiptId: pendingReceipt.id, gameId: gameState.gameId, wallet });
       if (!cancelled.ok) {
@@ -118,6 +123,7 @@ export const PowerupHand: React.FC = () => {
       });
       const resumedBody = await resumed.json().catch(() => null) as { result?: { powerup_state?: import('../types/game').GameState['powerupState']; hot_seat?: string | null; pot_raise?: import('../types/game').GameState['potRaise']; dig_deeper?: import('../types/game').GameState['digDeeper']; phase_deadline_at?: string | null }; reconciled?: boolean; error?: string } | null;
       if (!resumed.ok) {
+        if (/already closed|another match|does not match/i.test(resumedBody?.error ?? '')) rotateAttempt(card.id, round);
         setPlayError(resumedBody?.error || 'the deposit is still confirming');
         return;
       }

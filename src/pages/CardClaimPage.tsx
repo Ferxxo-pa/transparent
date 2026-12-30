@@ -348,13 +348,6 @@ const CardClaimInner: React.FC<{
           <div className="mono" style={{ fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.6, marginBottom: 12 }}>
             <p>Current holder: {result.currentHolder || 'unknown'}</p>
             <p>Original finder: {result.firstFinder || 'unknown'}</p>
-            {(result.history ?? []).length > 0 && (
-              <ul style={{ paddingLeft: 18, margin: '8px 0 0' }}>
-                {(result.history ?? []).map((row, index) => (
-                  <li key={`${row.event ?? 'move'}-${index}`}>{row.event ?? 'move'}: {row.from_wallet || 'custody'} → {row.to_wallet || 'unknown'}</li>
-                ))}
-              </ul>
-            )}
           </div>
         )}
 
@@ -467,7 +460,7 @@ const CardClaimInner: React.FC<{
               <ul className="mono" style={{ paddingLeft: 18, margin: '12px 0 0', fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.6 }}>
                 {(result?.history ?? []).length === 0 && <li>No ownership changes yet.</li>}
                 {(result?.history ?? []).map((row, index) => (
-                  <li key={`${row.event ?? 'move'}-${index}`}>{row.event ?? 'move'}: {row.from_wallet || 'custody'} → {row.to_wallet || 'unknown'}</li>
+                  <li key={`${row.event ?? 'move'}-${index}`}>{row.event ?? 'move'}: {row.from_name || row.from_wallet || 'custody'} → {row.to_name || row.to_wallet || 'unknown'}</li>
                 ))}
               </ul>
             )}
