@@ -38,6 +38,45 @@ test('a confirmed draw is bound to the same match and recipient', () => {
   }), false);
 });
 
+test('a settled founder card is accepted after the applied deposit', () => {
+  const custody = 'custody';
+  const escrow = 'escrow';
+  assert.equal(ownerAgrees({
+    dbOwner: 'cara',
+    chainOwner: 'cara',
+    custody,
+    escrow,
+    appliedDeposit: true,
+    depositor: 'alice',
+    settledRecipient: 'cara',
+  }), true);
+  assert.equal(ownerAgrees({
+    dbOwner: 'alice',
+    chainOwner: 'alice',
+    custody,
+    escrow,
+    appliedDeposit: true,
+    depositor: 'alice',
+    settledRecipient: 'alice',
+  }), true);
+  assert.equal(ownerAgrees({
+    dbOwner: 'alice',
+    chainOwner: escrow,
+    custody,
+    escrow,
+    appliedDeposit: true,
+    depositor: 'alice',
+  }), true);
+  assert.equal(ownerAgrees({
+    dbOwner: 'alice',
+    chainOwner: 'alice',
+    custody,
+    escrow,
+    appliedDeposit: true,
+    depositor: 'alice',
+  }), false);
+});
+
 test('a stale lobby refresh cannot apply after the room generation moves', () => {
   assert.equal(canApplyRoomRefresh({
     requestGameId: 'game',

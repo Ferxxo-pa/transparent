@@ -11,10 +11,13 @@ export function ownerAgrees({
   settledRecipient,
 }) {
   if (dbOwner === 'unclaimed') return chainOwner === custody;
-  if (openDeposit || appliedDeposit) {
+  if (openDeposit) {
     return Boolean(escrow) && Boolean(depositor) && dbOwner === depositor && chainOwner === escrow;
   }
   if (settledRecipient) return chainOwner === settledRecipient && dbOwner === settledRecipient;
+  if (appliedDeposit) {
+    return Boolean(escrow) && Boolean(depositor) && dbOwner === depositor && chainOwner === escrow;
+  }
   if (escrow && dbOwner === escrow) return chainOwner === escrow;
   return Boolean(dbOwner) && chainOwner === dbOwner;
 }
@@ -37,7 +40,8 @@ export function drawForMatch(draws, cardId, matchId, recipient) {
 
 export function classifyOwnership({ dbOwner, openDeposit, appliedDeposit, settledRecipient }) {
   if (dbOwner === 'unclaimed') return 'unclaimed';
-  if (openDeposit || appliedDeposit) return 'deposited';
+  if (openDeposit) return 'deposited';
   if (settledRecipient) return 'settled';
+  if (appliedDeposit) return 'deposited';
   return 'held';
 }
