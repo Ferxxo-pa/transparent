@@ -2107,6 +2107,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         getQuestionVotesForRound(gameId, currentRound, (game as { match_id?: string }).match_id).catch(() => ({})),
       ]);
       const myWallet = walletRef.current?.publicKey?.toBase58() ?? '';
+      if (game.status === 'waiting' && myWallet) {
+        await bindPlayerSession(gameId, myWallet).catch(() => undefined);
+      }
       const secretChoice = await getStorytellerChoice(gameId, myWallet).catch(() => null);
       let liarRole = game.game_phase === 'liar-discuss' || game.game_phase === 'liar-vote' || game.game_phase === 'liar-reveal'
         ? await getLiarRole(gameId).catch(() => null)

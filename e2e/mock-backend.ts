@@ -335,6 +335,7 @@ async function handleRpc(name: string, body: Row, res: http.ServerResponse) {
     game.powerup_state = null;
     game.current_hot_seat_player = null;
     for (const player of db.players.filter((p) => p.game_id === game.id)) player.is_ready = false;
+    db.player_sessions = db.player_sessions.filter((session) => session.game_id !== game.id);
     return json(res, 200, game.match_id);
   }
   if (name === 'request_card_join') {

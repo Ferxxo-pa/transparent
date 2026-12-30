@@ -130,7 +130,7 @@ async function startGame(host: Page, players: Page[]) {
       if (!claimed.ok) throw new Error(`card-room claim failed for ${card.nfc_serial}`);
     }
   }
-  const start = host.getByRole('button', { name: /start game|let's go/i });
+  const start = host.getByRole('button', { name: /let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.click();
   try {
