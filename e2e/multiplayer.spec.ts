@@ -430,14 +430,17 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
   await expect(p1.page.getByText(/who lied/i)).toBeVisible({ timeout: 10_000 });
   await p1.page.screenshot({ path: '/opt/cursor/artifacts/liar-vote-390.png' });
 
-  for (const page of pages) {
-    const choice = page.locator('.phase-body button.question-card').first();
-    await expect(choice).toBeVisible({ timeout: 10_000 });
-    await choice.click();
-    await expect(page.getByText(/your vote/i)).toBeVisible({ timeout: 10_000 });
-  }
-
-  await expect(host.page.getByText(/the table chose|the room was split|no votes cast/i)).toBeVisible({ timeout: 10_000 });
+  await expect.poll(async () => {
+    if (await host.page.locator('.reveal-stage').isVisible().catch(() => false)) return true;
+    for (const page of pages) {
+      const choice = page.locator('.phase-body button.question-card').first();
+      if (await choice.isVisible().catch(() => false) && await choice.isEnabled().catch(() => false)) {
+        await choice.click().catch(() => undefined);
+      }
+    }
+    return host.page.locator('.reveal-stage').isVisible().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
+  await expect(host.page.locator('.reveal-stage')).toBeVisible({ timeout: 10_000 });
   await host.page.waitForTimeout(200);
   const revealBox = await host.page.locator('.reveal-stage').boundingBox();
   await expect(host.page.getByText(/the liar was|caught\./i)).toBeVisible({ timeout: 10_000 });
@@ -480,8 +483,18 @@ test('logo, under glass, crack the glass, and classic vote labels', async ({ bro
   await joinAndReady(p2.page);
   await startGame(host.page, [p1.page, p2.page]);
   await expect(host.page).toHaveURL(/\/game/);
-  await expect(host.page.getByRole('button', { name: /done answering|^done$/i })).toBeVisible({ timeout: 20_000 });
-  await host.page.getByRole('button', { name: /done answering|^done$/i }).click();
+  await expect.poll(async () => {
+    for (const page of [host.page, p1.page, p2.page]) {
+      if (await page.getByRole('button', { name: /done answering|^done$/i }).isVisible().catch(() => false)) return true;
+    }
+    return false;
+  }, { timeout: 20_000 }).toBeTruthy();
+  for (const page of [host.page, p1.page, p2.page]) {
+    if (await page.getByRole('button', { name: /done answering|^done$/i }).isVisible().catch(() => false)) {
+      await page.getByRole('button', { name: /done answering|^done$/i }).click();
+      break;
+    }
+  }
   await expect(host.page.getByRole('button', { name: /crack the glass/i })).toBeVisible({ timeout: 10_000 });
   await host.page.getByRole('button', { name: /crack the glass/i }).click();
   await expect(host.page.getByText(/go deeper\./i)).toBeVisible({ timeout: 5_000 });

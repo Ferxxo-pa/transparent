@@ -50,6 +50,7 @@ export const GamePlayPage: React.FC = () => {
   // Poll every 3s as Realtime fallback
   useEffect(() => {
     if (!gameState || gameState.gameStatus !== 'playing') return;
+    void pollGameState();
     const interval = setInterval(() => { pollGameState(); }, import.meta.env.VITE_E2E_AUTH === 'true' ? 800 : 3000);
     return () => clearInterval(interval);
   }, [gameState?.gameStatus, pollGameState]);
@@ -143,8 +144,7 @@ export const GamePlayPage: React.FC = () => {
     const liarVotesIn = Object.keys(gameState.liarVotes ?? {}).length;
     if (phase === 'liar-vote' && liarVotesIn >= gameState.players.length && gameState.players.length > 0) {
       const t = setTimeout(() => {
-        setAutoAdvanced(currentRound);
-        liarAdvance();
+        void liarAdvance().finally(() => setAutoAdvanced(currentRound));
       }, 800);
       return () => clearTimeout(t);
     }

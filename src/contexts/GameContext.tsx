@@ -927,17 +927,19 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     setLoading(true);
     try {
-      const firstPlayer = gameState.players[0]?.id ?? null;
+      const seatedRows = gid ? await getPlayersForGame(gid) : [];
+      const seated = seatedRows.length ? playerRowsToPlayers(seatedRows, gameState.hostWallet ?? '') : gameState.players;
+      const firstPlayer = seated[0]?.id ?? gameState.players[0]?.id ?? null;
       const questionMode = gameState.questionMode;
 
       const history = historyWith({}, 0, firstPlayer);
-      const totalRounds = resolvedRoundCount(gameState.numQuestions, gameState.players.length);
+      const totalRounds = resolvedRoundCount(gameState.numQuestions, seated.length);
       const dealt = questionMode === 'free-for-all' ? dealFromBag([]) : { mode: activeRoundMode(questionMode), bag: [] as Array<'classic' | 'exposer' | 'storyteller' | 'liar'> };
       const startMode = dealt.mode;
       const credits: Record<string, number> = {};
-      for (const p of gameState.players) credits[p.id] = STARTER_PLAY_CREDITS;
+      for (const p of seated) credits[p.id] = STARTER_PLAY_CREDITS;
       const hands: Record<string, PowerupCard[]> = {};
-      for (const p of gameState.players) {
+      for (const p of seated) {
         const { data, error } = await supabase.from('powerup_cards').select('*').eq('owner_wallet', p.id).eq('game_key', false);
         if (error) throw new Error('could not load card inventory');
         const owned = ((data ?? []) as Array<Record<string, unknown>>).filter((row) => row.mint_address && (row.chain_status === 'minted' || row.chain_status === 'transferred'));
@@ -954,7 +956,7 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           chainStatus: String(row.chain_status ?? 'pending'),
         }));
       }
-      const powerupState = { hands, plays: [] as PowerupPlay[], circulated: false, roster: gameState.players.map((p) => p.id), archive: {}, draws: [] };
+      const powerupState = { hands, plays: [] as PowerupPlay[], circulated: false, roster: seated.map((p) => p.id), archive: {}, draws: [] };
       const potRaise = emptyRaise();
 
       if (startMode === 'liar') {
@@ -2107,6 +2109,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (prev.gameStatus === 'playing' && game.status === 'waiting') return prev;
         const hostWallet = prev.hostWallet ?? '';
         const mapped = playerRowsToPlayers(playersRes, hostWallet);
+        const hotSeat = (game.current_hot_seat_player as string | null) ?? prev.currentPlayerInHotSeat;
+        const seatedNow = mapped.some((player) => player.id === hotSeat) || !prev.players.some((player) => player.id === hotSeat)
+          ? (mapped.length ? mapped : prev.players)
+          : prev.players;
         const patch = sharedFieldsFromRow(game as GameRow, prev);
 
         const voteMap: Record<string, 'transparent' | 'fake'> = {};
@@ -2166,9 +2172,9 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         return {
           ...prev,
           ...patch,
-          players: mapped.length ? mapped : prev.players,
-          currentPot: derivePotAmount(mapped.length ? mapped : prev.players, prev.buyInAmount, game.current_pot, prev.currentPot),
-          totalVotes: (mapped.length ? mapped : prev.players).length,
+          players: seatedNow,
+          currentPot: derivePotAmount(seatedNow, prev.buyInAmount, game.current_pot, prev.currentPot),
+          totalVotes: seatedNow.length,
           scores: newScores,
           submittedQuestions: mapQuestions(questions),
           questionVotes,
