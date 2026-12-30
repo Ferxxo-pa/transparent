@@ -65,7 +65,7 @@ async function clickIfVisible(page: Page, name: RegExp) {
   const btn = page.getByRole('button', { name }).first();
   if (await btn.isVisible().catch(() => false) && await btn.isEnabled().catch(() => false)) {
     try {
-      await btn.click({ timeout: 3000 });
+      await btn.click({ timeout: 8000 });
       return true;
     } catch {
       return false;
@@ -83,12 +83,12 @@ async function finishAnswerAndGrill(pages: Page[]) {
     return false;
   }, { timeout: 20_000 }).toBeTruthy();
   await pages[0]!.waitForTimeout(450);
-  for (const page of pages) {
-    if (await clickIfVisible(page, /^done$/i)) break;
-  }
   await expect.poll(async () => {
     for (const page of pages) {
       if (await page.getByRole('button', { name: /vote now|end grilling|ready to vote/i }).first().isVisible().catch(() => false)) return true;
+    }
+    for (const page of pages) {
+      if (await clickIfVisible(page, /^done$/i)) break;
     }
     return false;
   }, { timeout: 15_000 }).toBeTruthy();

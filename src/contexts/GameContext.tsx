@@ -91,6 +91,7 @@ import {
   PredictionRow,
   supabase,
 } from '../lib/supabase';
+import { SUPABASE_FUNCTIONS_URL } from '../lib/config';
 import {
   createGameOnChain,
   joinGameOnChainWithAmount,
@@ -2628,14 +2629,23 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
     if (kind === 'reverse') {
       const author = state.winningQuestionAuthor;
-      if (!author || author === state.currentPlayerInHotSeat) {
-        setError('no asker to reverse');
+      const next = author && author !== state.currentPlayerInHotSeat
+        ? author
+        : state.players.find((p) => p.id !== state.currentPlayerInHotSeat)?.id;
+      if (!next) {
+        setError('no one to reverse to');
         return;
       }
-      if (state.gameId) await updateGameStatus(state.gameId, { current_hot_seat_player: author });
-      setGameState((prev) => prev ? { ...prev, currentPlayerInHotSeat: author } : null);
+      if (state.gameId) await updateGameStatus(state.gameId, { current_hot_seat_player: next });
+      setGameState((prev) => prev ? { ...prev, currentPlayerInHotSeat: next } : null);
     }
-    if (kind === 'crack') await playDigDeeper();
+    if (kind === 'crack') {
+      if (!['cross-exam', 'storyteller-telling', 'liar-discuss'].includes(state.gamePhase ?? '')) {
+        setError('crack the glass during the grill');
+        return;
+      }
+      await playDigDeeper();
+    }
     const nextPlays = [...plays, { cardId: card.id, playerWallet: wallet, round, kind }];
     const hands = { ...(state.powerupState?.hands ?? {}), [wallet]: hand.filter((c) => c.id !== card.id) };
     const powerups = { hands, plays: nextPlays, circulated: false };
@@ -2721,12 +2731,23 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           uses: moved.uses,
         }).eq('id', moved.id);
         await supabase.from('powerup_plays').update({ circulated_to: moved.ownerWallet }).eq('game_id', state.gameId).eq('card_id', moved.id);
+        await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-chain`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'transfer', cardId: moved.id, recipient: moved.ownerWallet }),
+        }).catch(() => undefined);
       }
     }
     const powerups = { ...state.powerupState, hands, draws, circulated: true, revealUntil: Date.now() + 3000 };
     if (state.gameId) await updateGameStatus(state.gameId, { powerup_state: powerups as unknown as Record<string, unknown> });
     setGameState((prev) => prev ? { ...prev, powerupState: powerups } : null);
   }, []);
+
+  useEffect(() => {
+    if (gameState?.gameStatus !== 'gameover') return;
+    if (!gameState.powerupState || gameState.powerupState.circulated) return;
+    void circulatePowerups();
+  }, [gameState?.gameStatus, gameState?.powerupState, circulatePowerups]);
 
   const requestCardJoin = useCallback(async (roomCode: string, name?: string) => {
     const wallet = walletRef.current?.publicKey?.toBase58() ?? '';

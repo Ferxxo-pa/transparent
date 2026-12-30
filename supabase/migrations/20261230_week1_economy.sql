@@ -105,3 +105,19 @@ create policy powerup_cards_read on public.powerup_cards for select using (true)
 
 drop policy if exists powerup_plays_read on public.powerup_plays;
 create policy powerup_plays_read on public.powerup_plays for select using (true);
+
+-- The play client uses the anon key, same as games and votes.
+drop policy if exists powerup_cards_write on public.powerup_cards;
+create policy powerup_cards_write on public.powerup_cards for insert with check (true);
+drop policy if exists powerup_cards_update on public.powerup_cards;
+create policy powerup_cards_update on public.powerup_cards for update using (true);
+drop policy if exists powerup_plays_write on public.powerup_plays;
+create policy powerup_plays_write on public.powerup_plays for insert with check (true);
+drop policy if exists powerup_plays_update on public.powerup_plays;
+create policy powerup_plays_update on public.powerup_plays for update using (true);
+drop policy if exists powerup_receipts_write on public.powerup_receipts;
+create policy powerup_receipts_write on public.powerup_receipts for insert with check (true);
+drop policy if exists powerup_history_write on public.powerup_history;
+create policy powerup_history_write on public.powerup_history for insert with check (true);
+drop policy if exists powerup_draws_write on public.powerup_draws;
+create policy powerup_draws_write on public.powerup_draws for insert with check (true);

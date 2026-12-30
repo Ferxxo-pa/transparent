@@ -75,6 +75,24 @@ serve(async (req) => {
       if (bumpErr) return respond({ error: 'could not use this tap' }, 500);
     }
 
+    const { data: mapped } = await supabase
+      .from('powerup_cards')
+      .select('id, owner_wallet, first_finder, mint_address, games_played, tables_played, uses')
+      .eq('nfc_serial', uid)
+      .maybeSingle();
+    if (!mapped) {
+      await supabase.from('powerup_cards').insert({
+        id: `nfc-${uid}`,
+        serial: uid,
+        kind: 'reverse',
+        owner_wallet: wallet,
+        first_finder: wallet,
+        nfc_serial: uid,
+        game_key: true,
+        chain_status: 'pending',
+      });
+    }
+
     const token = req.headers.get('x-privy-token') ?? '';
     const appId = Deno.env.get('PRIVY_APP_ID') ?? '';
     if (token && appId && !token.startsWith('e2e:')) {

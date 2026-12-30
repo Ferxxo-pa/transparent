@@ -6,6 +6,7 @@ import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { afterpartyLine, buildAfterparty } from '../lib/afterparty';
 import { supabase } from '../lib/supabase';
+import { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } from '../lib/config';
 
 const MEMO = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
@@ -30,6 +31,21 @@ export const AfterpartyCard: React.FC = () => {
         data: Buffer.from(receipt),
       }));
       const sig = await playAndPass(tx, receipt);
+      if (SUPABASE_FUNCTIONS_URL) {
+        await fetch(`${SUPABASE_FUNCTIONS_URL}/powerup-chain`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+            apikey: SUPABASE_ANON_KEY,
+          },
+          body: JSON.stringify({
+            action: 'recap',
+            owner: publicKey.toBase58(),
+            name: line.slice(0, 32),
+          }),
+        });
+      }
       if (gameState.gameId) {
         for (const play of gameState.powerupState?.plays ?? []) {
           await supabase.from('powerup_history').insert({

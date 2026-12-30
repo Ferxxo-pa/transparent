@@ -3,6 +3,8 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { usePrivy } from '@privy-io/react-auth';
 import { claimCard, claimNtag424, ClaimResult } from '../lib/credits';
 import { openCardRoom } from '../lib/cardRoom';
+import { supabase } from '../lib/supabase';
+import { cardHistoryLine, tapHeadline, type PowerupCard } from '../lib/week1';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
 import { parseCardToken } from '../../supabase/functions/_shared/cards';
@@ -86,6 +88,8 @@ const CardClaimInner: React.FC<{
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const [working, setWorking] = useState(false);
+  const [asset, setAsset] = useState<PowerupCard | null>(null);
+  const [holderName, setHolderName] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<ClaimResult | null>(null);
   const { joinGame } = useGame();
@@ -187,6 +191,27 @@ const CardClaimInner: React.FC<{
   const serial = result?.card?.serial;
   const genuineLaterTap = result?.result === 'owner_tap' || result?.result === 'other_owner_tap';
 
+  useEffect(() => {
+    const serial = result?.card?.serial;
+    if (!serial) return;
+    void (async () => {
+      const { data } = await supabase.from('powerup_cards').select('*').eq('serial', serial).maybeSingle();
+      if (!data) return;
+      setAsset({
+        id: String(data.id),
+        serial: String(data.serial),
+        kind: (data.kind as PowerupCard['kind']) ?? 'reverse',
+        ownerWallet: String(data.owner_wallet ?? ''),
+        edition: String(data.edition ?? 'first'),
+        gamesPlayed: Number(data.games_played ?? 0),
+        tablesPlayed: Number(data.tables_played ?? 0),
+        uses: Number(data.uses ?? 0),
+        mintAddress: (data.mint_address as string | null) ?? null,
+      });
+      setHolderName(String(data.first_finder ?? ''));
+    })();
+  }, [result?.card?.serial]);
+
   return (
     <div style={{ minHeight: '100dvh', display: 'grid', placeItems: 'center', padding: 24, position: 'relative' }}>
       <ConfettiBurst active={Boolean(result?.ok && !genuineLaterTap)} />
@@ -203,6 +228,14 @@ const CardClaimInner: React.FC<{
                 : role === 'host' ? 'host card' : 'player card')
             : (tap || queryDev ? "You're the first finder" : 'claim card')}
         </h1>
+        {asset && (
+          <p className="mono" style={{ fontSize: 12, color: 'var(--ink-soft)', lineHeight: 1.5 }}>
+            {tapHeadline(genuineLaterTap ? (result?.result === 'owner_tap' ? 'hand' : 'moved') : 'first', holderName || undefined, asset.gamesPlayed, asset.tablesPlayed)}
+            {' · '}
+            {cardHistoryLine(asset)}
+            {asset.mintAddress ? ` · ${asset.mintAddress.slice(0, 6)}` : ' · asset pending'}
+          </p>
+        )}
 
         {!canClaim && (
           <p role="alert" style={{ color: 'var(--coral)' }}>

@@ -3,7 +3,8 @@ import { Buffer } from 'buffer';
 import { Transaction, TransactionInstruction, PublicKey } from '@solana/web3.js';
 import { useGame } from '../contexts/GameContext';
 import { usePrivyWallet } from '../contexts/PrivyContext';
-import { cardPlayLine, type PowerupCard, type PowerupKind } from '../lib/week1';
+import { cardHistoryLine, cardPlayLine, type PowerupCard, type PowerupKind } from '../lib/week1';
+import { supabase } from '../lib/supabase';
 
 const MEMO = new PublicKey('MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr');
 
@@ -29,9 +30,14 @@ export const PowerupHand: React.FC = () => {
           {card.kind === 'double' ? 'double it' : card.kind === 'crack' ? 'crack the glass' : 'reverse'}
         </button>
       ))}
+      {hand.map((card) => (
+        <p key={`h-${card.id}`} className="mono" style={{ fontSize: 11, color: 'rgba(255,255,255,0.55)' }}>
+          {cardHistoryLine(card)}
+        </p>
+      ))}
       {archive.map((card) => (
-        <p key={`a-${card.id}`} className="mono" style={{ fontSize: 11, color: 'rgba(255,255,255,0.38)' }}>
-          archive · {cardPlayLine(card).split(' · ')[0]}
+        <p key={`a-${card.id}`} className="mono" style={{ fontSize: 11, color: 'rgba(255,255,255,0.38)', padding: '8px 10px', borderRadius: 12, background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)' }}>
+          archive · {cardHistoryLine(card)}
         </p>
       ))}
       {picked && (
@@ -49,6 +55,13 @@ export const PowerupHand: React.FC = () => {
                 const round = gameState.currentRound ?? 0;
                 const receipt = `${gameState.gameId ?? 'local'}:${card.id}:${wallet}:${round}`;
                 if (!playAndPass) return;
+                if (gameState.gameId) {
+                  const { data: prior } = await supabase.from('powerup_receipts').select('id').eq('id', receipt).maybeSingle();
+                  if (prior) {
+                    await playPowerup(kind);
+                    return;
+                  }
+                }
                 const tx = new Transaction().add(new TransactionInstruction({
                   keys: [],
                   programId: MEMO,
