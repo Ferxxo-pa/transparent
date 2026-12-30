@@ -56,12 +56,12 @@ jobs:
       - run: npm run typecheck
       - name: Typecheck Edge Functions
         run: |
-          deno check supabase/functions/powerup-escrow/index.ts
-          deno check supabase/functions/powerup-settle/index.ts
-          deno check supabase/functions/powerup-chain/index.ts
-          deno check supabase/functions/card-room/index.ts
-          deno check supabase/functions/claim-card/index.ts
-          deno check supabase/functions/credits-balance/index.ts
-          deno check supabase/functions/advance-phase/index.ts
-          deno check supabase/functions/settle-game/index.ts
-          deno check supabase/functions/generate-questions/index.ts
+          deno check --node-modules-dir=none supabase/functions/powerup-escrow/index.ts
+          deno check --node-modules-dir=none supabase/functions/powerup-settle/index.ts
+          deno check --node-modules-dir=none supabase/functions/powerup-chain/index.ts
+          deno check --node-modules-dir=none supabase/functions/card-room/index.ts
+          deno check --node-modules-dir=none supabase/functions/claim-card/index.ts
+          deno check --node-modules-dir=none supabase/functions/credits-balance/index.ts
+          deno check --node-modules-dir=none supabase/functions/advance-phase/index.ts
+          deno check --node-modules-dir=none supabase/functions/settle-game/index.ts
+          deno check --node-modules-dir=none supabase/functions/generate-questions/index.ts
