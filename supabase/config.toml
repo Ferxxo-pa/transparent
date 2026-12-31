@@ -17,3 +17,6 @@ verify_jwt = true
 
 [functions.runtime-config]
 verify_jwt = true
+
+[functions.game-action]
+verify_jwt = true

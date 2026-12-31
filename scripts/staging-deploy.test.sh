@@ -154,7 +154,7 @@ LOG="$WORKDIR/ok.log"
 mkdir -p "$STORE"
 : > "$LOG"
 run_deploy "$STORE" "$LOG"
-[[ "$(deploy_count "$LOG")" == "10" ]] || fail "expected 10 function deploys, got $(deploy_count "$LOG")"
+[[ "$(deploy_count "$LOG")" == "11" ]] || fail "expected 11 function deploys, got $(deploy_count "$LOG")"
 python3 - <<PY
 from pathlib import Path
 log = Path("$LOG").read_text()
@@ -174,7 +174,7 @@ export STAGING_SIM_HEALTH_NETWORK=mainnet
 if run_deploy "$STORE" "$LOG"; then
   fail "mainnet runtime-config was accepted"
 fi
-[[ "$(deploy_count "$LOG")" == "10" ]] || fail "health network check ran before deploy"
+[[ "$(deploy_count "$LOG")" == "11" ]] || fail "health network check ran before deploy"
 
 # 7. A runtime-config response that leaks a secret name must fail.
 base_env

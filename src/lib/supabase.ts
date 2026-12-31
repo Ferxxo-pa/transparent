@@ -1,6 +1,7 @@
 import { createClient, RealtimeChannel } from '@supabase/supabase-js';
-import { SUPABASE_URL, SUPABASE_ANON_KEY, USE_EDGE_GAME_AUTH } from './config';
-import { advancePhaseViaEdge, settleGameViaEdge } from './gameAuth';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './config';
+import { settleGameViaEdge } from './gameAuth';
+import { callGameAction } from './gameAction';
 
 // ============================================================
 // Supabase Client + Real-Time Helpers
@@ -134,10 +135,9 @@ export async function createGameInDB(data: {
   const insertOnce = async (includeSpice: boolean) => {
     const dbData: Record<string, unknown> = { ...data };
     if (!includeSpice) delete dbData.spice;
-    const { data: game, error } = await supabase.from('games').insert(dbData).select().single();
-    if (error) throw error;
+    const game = await callGameAction<GameRow>({ action: 'create_game', wallet: data.host_wallet, game: dbData });
     if (game.question_mode) game.question_mode = modeFromDb(game.question_mode) as GameRow['question_mode'];
-    return game as GameRow;
+    return game;
   };
   try {
     return await insertOnce(true);
@@ -163,34 +163,83 @@ export async function getGameByRoomCode(roomCode: string): Promise<GameRow | nul
   return data ?? null;
 }
 
-/** Columns the escrow-hardening migration protects at the DB level — anon
- *  clients cannot write them directly; changes must go through the
- *  advance-phase Edge Function, which verifies a wallet signature. */
-const PROTECTED_GAME_COLUMNS = new Set([
-  'status',
-  'game_phase',
-  'current_round',
-  'current_question_index',
-  'current_hot_seat_player',
-  'storyteller_choice',
-  'current_round_mode',
-  'storyteller_prompt',
-  'current_question_text',
-  'phase_deadline_at',
-  'hot_seat_history',
-]);
+const LOBBY_KEYS = new Set(['skip_mode', 'question_mode', 'spice']);
 
 export async function updateGameStatus(
   gameId: string,
   updates: Partial<GameRow>
 ) {
-  const touchesProtected = Object.keys(updates).some((k) => PROTECTED_GAME_COLUMNS.has(k));
-  if (USE_EDGE_GAME_AUTH && touchesProtected) {
-    await advancePhaseViaEdge(gameId, updates as Record<string, unknown>);
+  const sessionToken = readPlayerSession(gameId);
+  const keys = Object.keys(updates);
+  if (keys.length === 1 && keys[0] === 'host_seen_at') {
+    await callGameAction({ action: 'touch_host', gameId, sessionToken });
     return;
   }
-  const { error } = await supabase.from('games').update(updates).eq('id', gameId);
-  if (error) throw error;
+  if (keys.length > 0 && keys.every((key) => LOBBY_KEYS.has(key))) {
+    await callGameAction({ action: 'set_lobby', gameId, sessionToken, updates });
+    return;
+  }
+  if (updates.status === 'cancelled') {
+    await callGameAction({ action: 'cancel_waiting', gameId, sessionToken });
+    return;
+  }
+  if (updates.status === 'gameover') {
+    if (updates.scores) {
+      await callGameAction({ action: 'record_round_scores', gameId, sessionToken }).catch(() => undefined);
+    }
+    await callGameAction({ action: 'finish_match', gameId, sessionToken });
+    return;
+  }
+  if (updates.status === 'playing') {
+    return;
+  }
+  if (updates.scores && !updates.game_phase) {
+    await callGameAction({ action: 'record_round_scores', gameId, sessionToken });
+    return;
+  }
+  if (updates.game_phase) {
+    await callGameAction({
+      action: 'advance_phase',
+      gameId,
+      sessionToken,
+      toPhase: updates.game_phase,
+      deadline: updates.phase_deadline_at ?? null,
+    });
+    if (updates.scores) {
+      await callGameAction({ action: 'record_round_scores', gameId, sessionToken }).catch(() => undefined);
+    }
+    return;
+  }
+  if (updates.current_question_index != null && updates.game_phase === undefined) {
+    await callGameAction({
+      action: 'host_pick_question',
+      gameId,
+      sessionToken,
+      questionIndex: updates.current_question_index,
+      questionText: updates.current_question_text ?? '',
+    });
+    return;
+  }
+  if (updates.stake_votes) {
+    const entries = Object.entries(updates.stake_votes);
+    const last = entries[entries.length - 1];
+    if (last) {
+      await callGameAction({
+        action: 'cast_stake_vote',
+        gameId,
+        sessionToken,
+        vote: last[1].vote,
+        stake: last[1].stake,
+      });
+    }
+    return;
+  }
+  if (updates.player_credits && keys.every((key) => key === 'player_credits' || key === 'pot_raise' || key === 'powerup_state')) {
+    await callGameAction({ action: 'spend_highlight', gameId, sessionToken }).catch(() => undefined);
+    return;
+  }
+  // Power-up plays, settlement, reverse seats, and pot raises are written by
+  // their own server actions. Client-supplied protected columns are dropped.
 }
 
 export async function addPlayerToDB(data: {
@@ -200,22 +249,21 @@ export async function addPlayerToDB(data: {
   has_paid: boolean;
   joined_round?: number;
 }): Promise<PlayerRow> {
-  const { data: player, error } = await supabase
-    .from('players')
-    .upsert(data, { onConflict: 'game_id,wallet_address', ignoreDuplicates: false })
-    .select()
-    .single();
-  if (error) throw error;
-  return player;
+  return callGameAction<PlayerRow>({
+    action: 'join_player',
+    gameId: data.game_id,
+    wallet: data.wallet_address,
+    name: data.display_name,
+  });
 }
 
 export async function readyUpPlayer(gameId: string, walletAddress: string): Promise<void> {
-  const { error } = await supabase
-    .from('players')
-    .update({ is_ready: true })
-    .eq('game_id', gameId)
-    .eq('wallet_address', walletAddress);
-  if (error) throw error;
+  await callGameAction({
+    action: 'ready_player',
+    gameId,
+    wallet: walletAddress,
+    sessionToken: readPlayerSession(gameId),
+  });
 }
 
 export async function getPlayersForGame(gameId: string): Promise<PlayerRow[]> {
@@ -235,13 +283,15 @@ export async function insertVote(data: {
   voter_wallet: string;
   vote: 'transparent' | 'fake';
 }): Promise<VoteRow> {
-  const { data: vote, error } = await supabase
-    .from('votes')
-    .insert(data)
-    .select()
-    .single();
-  if (error) throw error;
-  return vote;
+  return callGameAction<VoteRow>({
+    action: 'cast_vote',
+    gameId: data.game_id,
+    wallet: data.voter_wallet,
+    sessionToken: readPlayerSession(data.game_id),
+    matchId: data.match_id,
+    round: data.round,
+    vote: data.vote,
+  });
 }
 
 export async function getVotesForRound(gameId: string, round: number, matchId?: string | null): Promise<VoteRow[]> {
@@ -265,47 +315,30 @@ export async function submitQuestionToDB(data: {
   submitter_wallet: string;
   question_text: string;
 }): Promise<QuestionSubmissionRow> {
-  const { data: question, error } = await supabase
-    .from('question_submissions')
-    .insert(data)
-    .select()
-    .single();
-  if (error) throw error;
-  return question;
+  return callGameAction<QuestionSubmissionRow>({
+    action: 'submit_question',
+    gameId: data.game_id,
+    wallet: data.submitter_wallet,
+    sessionToken: readPlayerSession(data.game_id),
+    matchId: data.match_id,
+    round: data.round,
+    questionText: data.question_text,
+  });
 }
 
 export async function voteForQuestionInDB(
   questionId: string,
   opts?: { gameId: string; round: number; voter: string },
 ): Promise<void> {
-  if (opts) {
-    const { error } = await supabase.rpc('cast_question_vote', {
-      p_game_id: opts.gameId,
-      p_round: opts.round,
-      p_voter: opts.voter,
-      p_question_id: questionId,
-    });
-    if (!error) return;
-    if (/already voted/i.test(error.message)) throw error;
-    // Fall through only when the new RPC is not deployed yet.
-    if (!/cast_question_vote|schema cache|function/i.test(error.message)) throw error;
-  }
-  // Atomic increment via Supabase RPC to avoid race conditions
-  const { error } = await supabase.rpc('increment_question_votes', { question_id: questionId });
-  if (error) {
-    // Fallback: non-atomic increment if RPC not yet deployed
-    const { data: current, error: fetchErr } = await supabase
-      .from('question_submissions')
-      .select('votes')
-      .eq('id', questionId)
-      .single();
-    if (fetchErr) throw fetchErr;
-    const { error: updateErr } = await supabase
-      .from('question_submissions')
-      .update({ votes: (current?.votes ?? 0) + 1 })
-      .eq('id', questionId);
-    if (updateErr) throw updateErr;
-  }
+  if (!opts) throw new Error('question vote requires the game');
+  await callGameAction({
+    action: 'cast_question_vote',
+    gameId: opts.gameId,
+    wallet: opts.voter,
+    sessionToken: readPlayerSession(opts.gameId),
+    round: opts.round,
+    questionId,
+  });
 }
 
 export async function getQuestionVotesForRound(
@@ -334,13 +367,14 @@ export async function putStorytellerSecret(
   choice: 'truth' | 'fake',
   wallet: string,
 ): Promise<void> {
-  const { error } = await supabase.rpc('put_storyteller_secret', {
-    p_game_id: gameId,
-    p_round: round,
-    p_choice: choice,
-    p_wallet: wallet,
+  await callGameAction({
+    action: 'put_storyteller_secret',
+    gameId,
+    wallet,
+    sessionToken: readPlayerSession(gameId),
+    round,
+    choice,
   });
-  if (error) throw error;
 }
 
 const SESSION_PREFIX = 'transparent_player_session_';
@@ -365,13 +399,13 @@ export async function issuePlayerSession(
   token: string,
   previousToken?: string | null,
 ): Promise<void> {
-  const { error } = await supabase.rpc('issue_player_session', {
-    p_game_id: gameId,
-    p_wallet: wallet,
-    p_token: token,
-    p_previous_token: previousToken ?? null,
+  await callGameAction({
+    action: 'issue_session',
+    gameId,
+    wallet,
+    sessionToken: token,
+    previousToken: previousToken ?? null,
   });
-  if (error) throw error;
 }
 
 export async function revealAndScoreStoryteller(gameId: string): Promise<{
@@ -380,11 +414,13 @@ export async function revealAndScoreStoryteller(gameId: string): Promise<{
   deltas: Record<string, number>;
   scoredRounds: number[];
 } | null> {
-  const { data, error } = await supabase.rpc('reveal_and_score_storyteller', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, unknown> | null>({
+    action: 'reveal_and_score_storyteller',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   const row = data as {
     choice?: string;
     scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
@@ -400,11 +436,13 @@ export async function revealAndScoreStoryteller(gameId: string): Promise<{
 }
 
 export async function getLiarRole(gameId: string): Promise<boolean | null> {
-  const { data, error } = await supabase.rpc('get_liar_role', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, unknown> | null>({
+    action: 'get_liar_role',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   return Boolean((data as { isLiar?: boolean }).isLiar);
 }
 
@@ -421,30 +459,38 @@ export async function startLiarRound(args: {
   credits?: unknown;
   status?: string;
 }): Promise<boolean> {
-  const { error } = await supabase.rpc('start_liar_round', {
-    p_game_id: args.gameId,
-    p_token: readPlayerSession(args.gameId),
-    p_round: args.round,
-    p_prompt: args.prompt,
-    p_deadline: args.deadline,
-    p_scores: args.scores ?? null,
-    p_ffa_bag: args.ffaBag ?? null,
-    p_used_prompts: args.usedPrompts ?? null,
-    p_hot_seat_history: args.history ?? null,
-    p_num_questions: args.numQuestions ?? null,
-    p_player_credits: args.credits ?? null,
-    p_status: args.status ?? null,
-  });
-  return !error;
+  try {
+    await callGameAction({
+      action: 'start_liar_round',
+      gameId: args.gameId,
+      wallet: '',
+      sessionToken: readPlayerSession(args.gameId),
+      round: args.round,
+      prompt: args.prompt,
+      deadline: args.deadline,
+      scores: args.scores ?? null,
+      ffaBag: args.ffaBag ?? null,
+      usedPrompts: args.usedPrompts ?? null,
+      history: args.history ?? null,
+      numQuestions: args.numQuestions ?? null,
+      credits: args.credits ?? null,
+      status: args.status ?? null,
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function castLiarVote(gameId: string, target: string): Promise<Record<string, string> | null> {
-  const { data, error } = await supabase.rpc('cast_liar_vote', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-    p_target: target,
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, string> | null>({
+    action: 'cast_liar_vote',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+    target,
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   return data as Record<string, string>;
 }
 
@@ -455,11 +501,13 @@ export async function revealAndScoreLiar(gameId: string): Promise<{
   scoredRounds: number[];
   votes: Record<string, string>;
 } | null> {
-  const { data, error } = await supabase.rpc('reveal_and_score_liar', {
-    p_game_id: gameId,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || !data || typeof data !== 'object') return null;
+  const data = await callGameAction<Record<string, unknown> | null>({
+    action: 'reveal_and_score_liar',
+    gameId,
+    wallet: '',
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  if (!data || typeof data !== 'object') return null;
   const row = data as {
     liar?: string;
     scores?: Record<string, { transparent: number; fake: number; rounds: number; points?: number }>;
@@ -478,12 +526,14 @@ export async function revealAndScoreLiar(gameId: string): Promise<{
 }
 
 export async function getStorytellerChoice(gameId: string, wallet: string): Promise<'truth' | 'fake' | null> {
-  const { data, error } = await supabase.rpc('get_storyteller_choice', {
-    p_game_id: gameId,
-    p_wallet: wallet,
-    p_token: readPlayerSession(gameId),
-  });
-  if (error || (data !== 'truth' && data !== 'fake')) return null;
+  const payload = await callGameAction<{ choice?: string }>({
+    action: 'get_storyteller_choice',
+    gameId,
+    wallet,
+    sessionToken: readPlayerSession(gameId),
+  }).catch(() => null);
+  const data = payload?.choice;
+  if (data !== 'truth' && data !== 'fake') return null;
   return data;
 }
 
@@ -512,13 +562,15 @@ export async function placePrediction(data: {
   predicted_winner_wallet: string;
   amount_lamports: number;
 }): Promise<PredictionRow> {
-  const { data: row, error } = await supabase
-    .from('predictions')
-    .insert(data)
-    .select()
-    .single();
-  if (error) throw error;
-  return row;
+  return callGameAction<PredictionRow>({
+    action: 'place_prediction',
+    gameId: data.game_id,
+    wallet: data.bettor_wallet,
+    sessionToken: readPlayerSession(data.game_id),
+    bettorName: data.bettor_name,
+    predictedWinner: data.predicted_winner_wallet,
+    amountLamports: data.amount_lamports,
+  });
 }
 
 export async function getPredictionsForGame(gameId: string): Promise<PredictionRow[]> {
@@ -532,17 +584,7 @@ export async function getPredictionsForGame(gameId: string): Promise<PredictionR
 }
 
 export async function settlePredictions(gameId: string): Promise<void> {
-  if (USE_EDGE_GAME_AUTH) {
-    // Hardened mode: anon cannot update predictions — the settle-game
-    // function verifies the host's signature and marks them settled.
-    await settleGameViaEdge({ gameId, action: 'settle_predictions' });
-    return;
-  }
-  const { error } = await supabase
-    .from('predictions')
-    .update({ settled: true })
-    .eq('game_id', gameId);
-  if (error) throw error;
+  await settleGameViaEdge({ gameId, action: 'settle_predictions' });
 }
 
 // ── Player Stats ───────────────────────────────────────────
@@ -586,16 +628,19 @@ export async function upsertPlayerStats(
 
     const c = existing ?? { games_played: 0, sol_won: 0, sol_lost: 0, total_transparent_votes: 0, total_fake_votes: 0 };
 
-    await supabase.from('player_stats').upsert({
-      wallet_address: walletAddress,
-      display_name: displayName,
-      games_played: c.games_played + delta.games,
-      sol_won: c.sol_won + delta.solWon,
-      sol_lost: c.sol_lost + delta.solLost,
-      total_transparent_votes: c.total_transparent_votes + delta.transparentVotes,
-      total_fake_votes: c.total_fake_votes + delta.fakeVotes,
-      updated_at: new Date().toISOString(),
-    }, { onConflict: 'wallet_address' });
+    await callGameAction({
+      action: 'upsert_stats',
+      gameId: 'stats',
+      wallet: walletAddress,
+      displayName,
+      stats: {
+        games_played: c.games_played + delta.games,
+        sol_won: c.sol_won + delta.solWon,
+        sol_lost: c.sol_lost + delta.solLost,
+        total_transparent_votes: c.total_transparent_votes + delta.transparentVotes,
+        total_fake_votes: c.total_fake_votes + delta.fakeVotes,
+      },
+    });
   } catch (err) {
     console.warn('[stats] upsertPlayerStats failed:', err);
   }

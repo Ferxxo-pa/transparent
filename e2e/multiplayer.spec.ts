@@ -51,9 +51,17 @@ async function createRoom(page: Page, modeLabel: string) {
 
 async function joinAndReady(page: Page) {
   await page.getByRole('button', { name: /join/i }).click();
-  const ready = page.getByRole('button', { name: /ready up/i });
-  await expect(ready).toBeVisible({ timeout: 20_000 });
-  await ready.click();
+  await expect.poll(async () => {
+    const ready = page.getByRole('button', { name: /^ready up/i }).first();
+    if (await ready.isVisible().catch(() => false) && await ready.isEnabled().catch(() => false)) {
+      await ready.click().catch(() => undefined);
+    }
+    const retry = page.getByRole('button', { name: /^retry$/i }).first();
+    if (await retry.isVisible().catch(() => false) && await retry.isEnabled().catch(() => false)) {
+      await retry.click().catch(() => undefined);
+    }
+    return page.getByText(/you\s*●\s*READY|✓ ready/i).first().isVisible().catch(() => false);
+  }, { timeout: 20_000 }).toBeTruthy();
 }
 
 async function hostReady(page: Page) {
@@ -103,6 +111,32 @@ async function finishAnswerAndGrill(pages: Page[]) {
   }
 }
 
+async function readyLobby(host: Page, players: Page[]) {
+  await expect(host).toHaveURL(/\/waiting/, { timeout: 20_000 });
+  for (const page of players) {
+    await expect(page).toHaveURL(/\/waiting/, { timeout: 20_000 });
+  }
+  try {
+    await expect.poll(async () => {
+      for (const page of [host, ...players]) {
+        const ready = page.getByRole('button', { name: /^ready up/i }).first();
+        if (await ready.isVisible().catch(() => false) && await ready.isEnabled().catch(() => false)) {
+          await ready.click().catch(() => undefined);
+        }
+        const retry = page.getByRole('button', { name: /^retry$/i }).first();
+        if (await retry.isVisible().catch(() => false) && await retry.isEnabled().catch(() => false)) {
+          await retry.click().catch(() => undefined);
+        }
+      }
+      const go = host.getByRole('button', { name: /let's go/i });
+      return (await go.isVisible().catch(() => false)) && (await go.isEnabled().catch(() => false));
+    }, { timeout: 30_000 }).toBeTruthy();
+  } catch (err) {
+    const detail = await host.locator('body').innerText().catch(() => host.url());
+    throw new Error(`lobby never reached Let's go: ${detail}\n${err instanceof Error ? err.message : err}`);
+  }
+}
+
 async function startGame(host: Page, players: Page[]) {
   await expect(host).toHaveURL(/\/waiting/, { timeout: 20_000 });
   const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
@@ -130,7 +164,8 @@ async function startGame(host: Page, players: Page[]) {
       if (!claimed.ok) throw new Error(`card-room claim failed for ${card.nfc_serial}`);
     }
   }
-  const start = host.getByRole('button', { name: /start game|let's go/i });
+  await readyLobby(host, players);
+  const start = host.getByRole('button', { name: /let's go/i });
   await expect(start).toBeEnabled({ timeout: 20_000 });
   await start.click();
   try {
@@ -442,6 +477,8 @@ test('liar mode hides the liar until reveal and scores the round', async ({ brow
     }
     return host.page.locator('.reveal-stage').isVisible().catch(() => false);
   }, { timeout: 20_000 }).toBeTruthy();
+  const votes = await fetch(`${BACKEND}/rest/v1/liar_votes?select=voter_wallet,target_wallet`).then((r) => r.json()) as Array<{ voter_wallet?: string }>;
+  expect(votes).toHaveLength(3);
   await expect(host.page.locator('.reveal-stage')).toBeVisible({ timeout: 10_000 });
   await host.page.waitForTimeout(200);
   const revealBox = await host.page.locator('.reveal-stage').boundingBox();
@@ -621,7 +658,10 @@ async function playCard(page: Page, kind: RegExp, serial?: string) {
   await page.getByRole('button', { name: /cards/i }).click();
   await page.getByRole('button', { name: serial ? new RegExp(`#${serial}`) : kind }).click();
   await page.getByRole('button', { name: /play & pass/i }).click();
-  await page.waitForTimeout(1200);
+  await expect.poll(async () => {
+    const state = await fetch(`${BACKEND}/e2e/state`).then((r) => r.json()) as { games: Array<{ status?: string; powerup_state?: { plays?: unknown[] } }> };
+    return state.games.some((game) => game.status === 'playing' && (game.powerup_state?.plays ?? []).length > 0);
+  }, { timeout: 20_000 }).toBeTruthy();
 }
 
 async function finishClassic(pages: Page[], host: Page) {
@@ -745,16 +785,7 @@ test('rematch keeps the room, players, and circulated owners', async ({ browser 
   await expect(host.page.getByText(code.replace('-', ' '))).toBeVisible();
   await expect(host.page.getByText(/0\/3 ready|ready/i).first()).toBeVisible();
   await expect(host.page.locator('text=squad')).toBeVisible();
-  await expect.poll(async () => {
-    for (const page of [host.page, p1.page, p2.page]) {
-      const ready = page.getByRole('button', { name: /ready up/i });
-      if (await ready.isVisible().catch(() => false) && await ready.isEnabled().catch(() => false)) {
-        await ready.click().catch(() => undefined);
-      }
-    }
-    const go = host.page.getByRole('button', { name: /let's go/i });
-    return (await go.isVisible().catch(() => false)) && (await go.isEnabled().catch(() => false));
-  }, { timeout: 30_000 }).toBeTruthy();
+  await readyLobby(host.page, [p1.page, p2.page]);
   await startGame(host.page, [p1.page, p2.page]);
   const after = await fetch(`${BACKEND}/rest/v1/powerup_cards?select=id,owner_wallet`).then((r) => r.json()) as Array<{ id: string; owner_wallet: string }>;
   expect(after.find((c) => c.id === moved!.id)?.owner_wallet).toBe(moved!.owner_wallet);
@@ -808,7 +839,10 @@ test('one reverse asset moves through three games and three owners', async ({ br
     void sessions;
     await ownerPage.getByRole('button', { name: new RegExp(`#${serial}`) }).click();
     await ownerPage.getByRole('button', { name: /play & pass/i }).click();
-    await ownerPage.waitForTimeout(800);
+    await expect.poll(async () => {
+      const state = await fetch(`${BACKEND}/e2e/state`).then((r) => r.json()) as { games: Array<{ status?: string; powerup_state?: { plays?: Array<{ cardId?: string }> } }> };
+      return state.games.some((game) => game.status === 'playing' && (game.powerup_state?.plays ?? []).some((play) => play.cardId === cardId));
+    }, { timeout: 20_000 }).toBeTruthy();
     if (game === 1) {
       const games = await fetch(`${BACKEND}/rest/v1/games?select=id`).then((r) => r.json()) as Array<{ id: string }>;
       await fetch(`${BACKEND}/e2e/abandon-host`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ gameId: games[0]?.id }) });
@@ -830,15 +864,7 @@ test('one reverse asset moves through three games and three owners', async ({ br
     if (game < 2) {
       await expect(host.page.getByRole('button', { name: /play again/i }).first()).toBeVisible({ timeout: 20_000 });
       await host.page.getByRole('button', { name: /play again/i }).first().click();
-      await expect(host.page).toHaveURL(/\/waiting/, { timeout: 20_000 });
-      for (const page of pages) {
-        await expect(page).toHaveURL(/\/waiting/, { timeout: 20_000 });
-        const ready = page.getByRole('button', { name: /ready up/i });
-        await expect.poll(async () => {
-          if (await ready.isVisible().catch(() => false)) await ready.click().catch(() => undefined);
-          return page.getByText(/● READY|ready/i).first().isVisible().catch(() => false);
-        }, { timeout: 15_000 }).toBeTruthy();
-      }
+      await readyLobby(host.page, [p1.page, p2.page]);
       await startGame(host.page, [p1.page, p2.page]);
     }
   }

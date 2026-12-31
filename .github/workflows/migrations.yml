@@ -79,6 +79,8 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
           PGPASSWORD: postgres
         run: node scripts/round12-lifecycle.mjs
+      - name: Round 13 ownership and refresh guards
+        run: node --experimental-strip-types --test tests/round13.test.ts
       - name: Round 12 missing hand, roster, and return attempt
         env:
           PGPASSWORD: postgres
@@ -87,6 +89,29 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round11-regression.sql
+      - name: Round 14 privileges, unique refund signature, and play preservation
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round14-regression.sql
+      - name: Round 16 RLS and SECURITY DEFINER allowlist
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round16-regression.sql
+      - name: Round 17 anon abuse attempts
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round17-abuse.sql
+      - name: Round 18 write lockdown and session expiry
+        env:
+          PGPASSWORD: postgres
+        run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round18-regression.sql
+      - name: Round 21 room cap, rate limit, and stake guards
+        env:
+          PGPASSWORD: postgres
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+        run: |
+          psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round21-regression.sql
+          bash scripts/round21-concurrency.sh
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:
@@ -99,6 +124,8 @@ jobs:
           deno-version: v2.x
       - run: npm ci
       - run: npm test
+      - name: Deno transaction message tests
+        run: deno test --allow-net --allow-env --node-modules-dir=none tests/tx-message.deno.ts tests/privy-auth.deno.ts tests/game-action-abuse.deno.ts
       - run: npm run typecheck
       - name: Typecheck Edge Functions
         run: |
@@ -112,6 +139,8 @@ jobs:
           deno check --node-modules-dir=none supabase/functions/settle-game/index.ts
           deno check --node-modules-dir=none supabase/functions/generate-questions/index.ts
           deno check --node-modules-dir=none supabase/functions/runtime-config/index.ts
+          deno check --node-modules-dir=none supabase/functions/game-action/index.ts
+          deno check --node-modules-dir=none supabase/functions/_shared/gameActionPolicy.ts
       - name: Install Supabase CLI 3.8.0
         run: npm install --prefix "$RUNNER_TEMP/supabase-cli" supabase@3.8.0
       - name: Staging deploy simulated CLI checks

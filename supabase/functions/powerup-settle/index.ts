@@ -29,11 +29,28 @@ serve(async (req) => {
   const supabase = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!);
   const body = req.method === 'POST' ? await req.json().catch(() => ({})) as { gameId?: string } : {};
   const abandonBefore = new Date(Date.now() - 90_000).toISOString();
-  const { data: unfinished, error: unfinishedError } = await supabase.from('games').select('id, status, host_seen_at, powerup_state').in('status', ['playing', 'gameover']);
+  const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
+  if (chainOn) {
+    const recover = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-escrow`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
+      body: JSON.stringify({ action: 'recover' }),
+    }).catch(() => null);
+    const recoverBody = recover ? await recover.json().catch(() => null) as { ok?: boolean; recovered?: number } | null : null;
+    if (!recover || recover.status === 404 || !recover.ok || !recoverBody || recoverBody.ok !== true || typeof recoverBody.recovered !== 'number') {
+      return respond({ error: 'deposit recovery is incomplete', status: recover?.status ?? 0 }, 409);
+    }
+  }
+  const { data: unfinished, error: unfinishedError } = await supabase.from('games').select('id, status, host_seen_at, powerup_state, match_id');
   if (unfinishedError) return respond({ error: unfinishedError.message }, 500);
+  const { data: openRows } = await supabase.from('powerup_receipts').select('game_id, match_id, card_id, accepted, deposit_state, reconciled');
+  const { data: drawRows } = await supabase.from('powerup_draws').select('match_id, card_id, transfer_status, transfer_sig, transfer_confirmed_at');
+  const openGames = new Set((openRows ?? []).filter((row) => !row.reconciled && ['broadcast', 'confirmed', 'return_pending'].includes(String(row.deposit_state))).map((row) => row.game_id));
+  const missingDraw = new Set((openRows ?? []).filter((row) => row.accepted && row.deposit_state === 'applied' && !(drawRows ?? []).some((draw) => draw.match_id === row.match_id && draw.card_id === row.card_id && draw.transfer_status === 'transferred' && draw.transfer_sig && draw.transfer_confirmed_at)).map((row) => row.game_id));
   const recoverable = (unfinished ?? []).filter((game) => {
     const state = (game.powerup_state ?? {}) as { plays?: unknown[]; circulated?: boolean };
     const stale = !game.host_seen_at || game.host_seen_at < abandonBefore;
+    if (openGames.has(game.id) || missingDraw.has(game.id)) return true;
     if (game.status === 'playing' && stale) return true;
     if (game.status === 'gameover' && (state.plays?.length ?? 0) > 0 && !state.circulated) return true;
     return false;
@@ -54,25 +71,32 @@ serve(async (req) => {
       continue;
     }
     const matchId = game.match_id;
-    const recover = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-escrow`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')}` },
-      body: JSON.stringify({ action: 'recover' }),
-    }).catch(() => null);
-    if (recover && !recover.ok && recover.status !== 409 && recover.status !== 404) {
-      failures.push({ gameId, error: 'deposit recovery is still pending' });
+    const settleOwner = crypto.randomUUID();
+    const { data: locked } = await supabase.rpc('claim_settlement', { p_game_id: gameId, p_match_id: matchId, p_owner: settleOwner });
+    if (!locked) {
+      failures.push({ gameId, error: 'settlement is already running' });
       continue;
     }
+    const { data: lockedGame, error: lockedError } = await supabase.from('games').select('powerup_state, status, match_id').eq('id', gameId).maybeSingle();
+    if (lockedError || !lockedGame || lockedGame.match_id !== matchId) {
+      await supabase.from('games').update({ settle_lock: null, settle_lock_at: null }).eq('id', gameId).eq('settle_lock', settleOwner);
+      failures.push({ gameId, error: lockedError?.message ?? 'game changed before settlement' });
+      continue;
+    }
+    game.powerup_state = lockedGame.powerup_state;
+    game.status = lockedGame.status;
     const { data: openReceipts, error: receiptError } = await supabase.from('powerup_receipts')
       .select('id, deposit_state, accepted, reconciled')
       .eq('game_id', gameId)
       .eq('reconciled', false)
       .in('deposit_state', ['broadcast', 'confirmed', 'return_pending']);
     if (receiptError) {
+      await supabase.from('games').update({ settle_lock: null, settle_lock_at: null }).eq('id', gameId).eq('settle_lock', settleOwner);
       failures.push({ gameId, error: receiptError.message });
       continue;
     }
     if ((openReceipts ?? []).length > 0) {
+      await supabase.from('games').update({ settle_lock: null, settle_lock_at: null }).eq('id', gameId).eq('settle_lock', settleOwner);
       failures.push({ gameId, error: 'unresolved deposit receipts remain' });
       continue;
     }
@@ -85,12 +109,14 @@ serve(async (req) => {
     };
     const roster = state.roster ?? [];
     if (roster.length < 3) {
+      await supabase.from('games').update({ settle_lock: null, settle_lock_at: null }).eq('id', gameId).eq('settle_lock', settleOwner);
       if (body.gameId) return respond({ error: 'circulation needs 3 players' }, 400);
       failures.push({ gameId, error: 'circulation needs 3 players' });
       continue;
     }
     const { data: storedDraws, error: drawReadError } = await supabase.from('powerup_draws').select('*').eq('match_id', matchId);
     if (drawReadError) {
+      await supabase.from('games').update({ settle_lock: null, settle_lock_at: null }).eq('id', gameId).eq('settle_lock', settleOwner);
       failures.push({ gameId, error: drawReadError.message });
       continue;
     }
@@ -157,7 +183,6 @@ serve(async (req) => {
         continue;
       }
       let signature = logged.transfer_sig as string | null;
-      const chainOn = Deno.env.get('POWERUP_CHAIN_ENABLED') === 'true';
       if (chainOn) {
         const chain = await fetch(`${Deno.env.get('SUPABASE_URL')}/functions/v1/powerup-chain`, {
           method: 'POST',
@@ -194,13 +219,21 @@ serve(async (req) => {
       }
       await applyMoved(play, recipient, seed);
     }
-    const powerups = { ...state, hands, archive, draws, circulated: !pending, settledAt: pending ? undefined : Date.now(), settlement: pending ? 'pending' : 'settled' };
+    const applied = (openReceipts ?? []).length === 0;
+    const { data: appliedRows } = await supabase.from('powerup_receipts').select('card_id').eq('game_id', gameId).eq('match_id', matchId).eq('accepted', true).eq('deposit_state', 'applied');
+    const { data: confirmedDraws } = await supabase.from('powerup_draws').select('card_id, transfer_status, transfer_sig, transfer_confirmed_at').eq('match_id', matchId);
+    const missing = (appliedRows ?? []).some((row) => !(confirmedDraws ?? []).some((draw) => draw.card_id === row.card_id && draw.transfer_status === 'transferred' && draw.transfer_sig && draw.transfer_confirmed_at));
+    const complete = !pending && applied && !missing;
+    const powerups = { ...state, hands, archive, draws, circulated: complete, settledAt: complete ? Date.now() : undefined, settlement: complete ? 'settled' : 'pending' };
     const stale = game.status === 'playing';
-    const { error: writeError } = await supabase.from('games').update({
-      powerup_state: powerups,
-      status: stale && !pending ? 'gameover' : game.status,
-    }).eq('id', gameId).eq('match_id', matchId);
-    if (writeError || pending) failures.push({ gameId, error: writeError?.message ?? 'settlement pending' });
+    const { data: finished, error: writeError } = await supabase.rpc('finish_circulation', {
+      p_game_id: gameId,
+      p_match_id: matchId,
+      p_owner: settleOwner,
+      p_state: powerups,
+      p_status: stale && complete ? 'gameover' : game.status,
+    });
+    if (writeError || !finished || !complete) failures.push({ gameId, error: writeError?.message ?? 'settlement pending' });
     last = powerups;
   }
   const incomplete = failures.length > 0;

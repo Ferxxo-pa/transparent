@@ -9,7 +9,8 @@ import { spawn } from 'node:child_process';
 import pg from 'pg';
 
 const DB_URL = process.env.DATABASE_URL ?? 'postgresql://postgres:postgres@127.0.0.1:5432/transparent';
-const PORT = Number(process.env.ROUND9_MOCK_PORT ?? 54329);
+let PORT = Number(process.env.ROUND9_MOCK_PORT ?? 0);
+let SETTLE_PORT = Number(process.env.ROUND9_SETTLE_PORT ?? 0);
 const SERVICE = 'round9-service-role';
 const pool = new pg.Pool({ connectionString: DB_URL });
 
@@ -145,7 +146,23 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
+async function listen(server, port) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  return typeof address === 'object' && address ? address.port : port;
+}
+
+async function freePort() {
+  const probe = http.createServer();
+  const port = await listen(probe, 0);
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+
+PORT = await listen(server, PORT);
 
 async function seed() {
   await withServer((client) => client.query(`delete from public.powerup_history where card_id = 'life-card'`));
@@ -189,6 +206,7 @@ function startSettle() {
     cwd: new URL('..', import.meta.url).pathname,
     env: {
       ...process.env,
+      PORT: String(SETTLE_PORT),
       SUPABASE_URL: `http://127.0.0.1:${PORT}`,
       SUPABASE_SERVICE_ROLE_KEY: SERVICE,
       SOLANA_NETWORK: 'devnet',
@@ -202,7 +220,7 @@ async function waitForSettle(child) {
   const started = Date.now();
   while (Date.now() - started < 15000) {
     try {
-      const res = await fetch('http://127.0.0.1:8000/', { method: 'OPTIONS' });
+      const res = await fetch(`http://127.0.0.1:${SETTLE_PORT}/`, { method: 'OPTIONS' });
       if (res.status) return;
     } catch {
       await new Promise((r) => setTimeout(r, 200));
@@ -218,7 +236,7 @@ async function expireLease() {
 
 async function settle() {
   await expireLease();
-  const res = await fetch('http://127.0.0.1:8000/', {
+  const res = await fetch(`http://127.0.0.1:${SETTLE_PORT}/`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${SERVICE}`, 'Content-Type': 'application/json' },
     body: JSON.stringify({ gameId: 'd9111111-1111-1111-1111-111111111111' }),
@@ -246,6 +264,7 @@ try {
   await seed();
   confirmations = true;
   moveLedger = true;
+  SETTLE_PORT = SETTLE_PORT || await freePort();
   child = startSettle();
   await waitForSettle(child);
 

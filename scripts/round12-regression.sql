@@ -44,11 +44,11 @@ begin
   end if;
 end $$;
 
-select public.store_return_attempt('r12-missing-hand', 'return-attempt-1');
+select public.store_return_attempt('r12-missing-hand'::text, 'return-attempt-1'::text, null::text, null::text, null::bigint);
 do $$
 begin
   begin
-    perform public.store_return_attempt('r12-missing-hand', 'return-attempt-2');
+    perform public.store_return_attempt('r12-missing-hand'::text, 'return-attempt-2'::text, null::text, null::text, null::bigint);
     raise exception 'second return attempt was accepted';
   exception when others then
     if sqlerrm = 'second return attempt was accepted' then raise; end if;
@@ -57,3 +57,8 @@ begin
     raise exception 'first return attempt was not persisted';
   end if;
 end $$;
+
+-- Fixture mint cannot be recovered on chain. Close it after the assertions.
+update public.powerup_receipts
+  set reconciled = true, deposit_state = 'returned', recovery_error = null
+  where id = 'r12-missing-hand';

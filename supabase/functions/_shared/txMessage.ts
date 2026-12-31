@@ -59,7 +59,17 @@ export function fetchedMessageMatches(prepared: string, fetched: unknown): boole
   const expectedKeys = expected.message.accounts.map((account) => String(account));
   if (keys.length !== expectedKeys.length || keys.some((key, index) => key !== expectedKeys[index])) return false;
   const blockhash = String(message.recentBlockhash ?? message.blockhash ?? '');
-  if (blockhash && blockhash !== String(expected.message.blockhash ?? '')) return false;
+  if (!blockhash || blockhash !== String(expected.message.blockhash ?? '')) return false;
+  const header = (message as { header?: { numRequiredSignatures?: number; numReadonlySignedAccounts?: number; numReadonlyUnsignedAccounts?: number } }).header;
+  const expectedHeader = expected.message.header;
+  if (!header || !expectedHeader) return false;
+  if (Number(header.numRequiredSignatures) !== Number(expectedHeader.numRequiredSignatures)) return false;
+  if (Number(header.numReadonlySignedAccounts) !== Number(expectedHeader.numReadonlySignedAccounts)) return false;
+  if (Number(header.numReadonlyUnsignedAccounts) !== Number(expectedHeader.numReadonlyUnsignedAccounts)) return false;
+  const lookups = (message as { addressTableLookups?: unknown[] }).addressTableLookups ?? [];
+  const expectedLookups = (expected.message as { addressTableLookups?: unknown[] }).addressTableLookups ?? [];
+  if (lookups.length !== expectedLookups.length) return false;
+  if (lookups.length && JSON.stringify(lookups) !== JSON.stringify(expectedLookups)) return false;
   const instructions = (message.instructions ?? message.compiledInstructions ?? []) as Array<Record<string, unknown>>;
   const expectedIxs = expected.message.instructions;
   if (instructions.length !== expectedIxs.length) return false;
@@ -69,7 +79,7 @@ export function fetchedMessageMatches(prepared: string, fetched: unknown): boole
     const accounts = (ix.accountIndexes ?? ix.accounts ?? ix.accountKeyIndexes ?? []) as number[];
     if (programIndex !== want.programIndex) return false;
     if (accounts.length !== want.accountIndexes.length || accounts.some((value, i) => value !== want.accountIndexes[i])) return false;
-    if (typeof ix.data === 'string') return ix.data === String(base58.serialize(want.data as never));
+    if (typeof ix.data === 'string') return ix.data === base58.deserialize(want.data)[0];
     const data = instructionBytes(ix.data);
     if (data.length !== want.data.length) return false;
     return data.every((byte, i) => byte === want.data[i]);

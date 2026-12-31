@@ -8,7 +8,7 @@ export interface CardRoomResult {
   tapState?: 'first_claim' | 'current_owner' | 'former_owner';
   firstFinder?: string | null;
   currentHolder?: string | null;
-  history?: Array<{ from_wallet?: string | null; to_wallet?: string | null; event?: string }>;
+  history?: Array<{ from_wallet?: string | null; to_wallet?: string | null; from_name?: string | null; to_name?: string | null; event?: string }>;
   roomCode?: string;
   gameId?: string;
   error?: string;

@@ -1,8 +1,5 @@
--- Fresh-install smoke: create, join, ready, start, answer. Runs as anon.
--- Permissions come from migrations. This file does not grant anything.
-
-set role anon;
-select set_config('request.jwt.claim.role', 'anon', false);
+-- Fresh-install smoke: create, join, ready, start, answer.
+-- Browser roles cannot write tables. This file runs as the database owner.
 
 insert into public.games (id, room_code, room_name, host_wallet, status, question_mode, spice)
 values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', '222-222', 'smoke', 'host', 'waiting', 'classic', 'mild');

@@ -180,3 +180,9 @@ begin
     if sqlerrm = 'stale counter reserved' then raise; end if;
   end;
 end $$;
+
+-- The fixture mint is not a real public key. Close the asserted return
+-- obligation so later recovery runs are not blocked by this row.
+update public.powerup_receipts
+  set reconciled = true, deposit_state = 'returned', recovery_error = null
+  where id = 'r8-imm';
