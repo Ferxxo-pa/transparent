@@ -546,10 +546,10 @@ export const GameProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         // 6. Set state. Bump the room generation first so an in-flight refresh
         // of the previous room cannot overwrite this one.
-        try { sessionStorage.setItem('transparent_active_room', roomCode.replace(/[^0-9]/g, '')); } catch { /* ignore */ }
+        try { sessionStorage.setItem('transparent_active_room', game.room_code.replace(/[^0-9]/g, '')); } catch { /* ignore */ }
         commitRoom(game.id);
         setGameState({
-          roomCode,
+          roomCode: game.room_code,
           roomName: roomName || 'Game Room',
           buyInAmount: safeBuyIn,
           spice: roomSpice,

@@ -1,6 +1,7 @@
 import { handleGameAction } from '../supabase/functions/game-action/index.ts';
 import {
   protectedColumnsIn,
+  resetRateLimits,
   sanitizeCreateGame,
   sanitizeLobby,
   sanitizeStats,
@@ -21,6 +22,9 @@ function memoryClient(seed: {
     player_stats: seed.stats,
     votes: [] as Row[],
     powerup_cards: [] as Row[],
+    predictions: [] as Row[],
+    question_submissions: [] as Row[],
+    waitlist: [] as Row[],
   };
 
   function table(name: keyof typeof db) {
@@ -30,11 +34,20 @@ function memoryClient(seed: {
       select() { return api; },
       insert(row: Row | Row[]) {
         const list = Array.isArray(row) ? row : [row];
-        rows.push(...list);
+        if (name === 'games' && list.some((item) => rows.some((existing) => existing.room_code === item.room_code))) {
+          return {
+            select() {
+              return {
+                single: async () => ({ data: null, error: { message: 'duplicate room_code' } }),
+              };
+            },
+          };
+        }
+        rows.push(...list.map((item) => ({ id: item.id ?? `${name}-${rows.length + 1}`, ...item })));
         return {
           select() {
             return {
-              single: async () => ({ data: list[0], error: null }),
+              single: async () => ({ data: rows[rows.length - 1], error: null }),
             };
           },
         };
@@ -162,7 +175,7 @@ Deno.test('protected columns cannot be written through lobby or create', async (
     throw new Error('protected columns were not detected');
   }
   const created = sanitizeCreateGame({
-    room_code: '123456',
+    room_code: '123-456',
     host_wallet: GUEST,
     status: 'gameover',
     match_id: 'stolen',
@@ -216,4 +229,138 @@ Deno.test('stats wallet override cannot rewrite another wallet', async () => {
   const writer = client.db.player_stats.find((item) => item.wallet_address === GUEST);
   if (Number(victim?.games_played) !== 4) throw new Error('victim stats were overwritten');
   if (Number(writer?.games_played) !== 99) throw new Error('caller stats were not stored');
+});
+
+Deno.test('economy reopen mid-match does not reset credits or plays', async () => {
+  const client = seeded('playing');
+  client.db.games[0]!.player_credits = { [HOST]: 40, [GUEST]: 80 };
+  client.db.games[0]!.powerup_state = {
+    plays: [{ cardId: 'card-1' }],
+    openedMatchId: 'match-1',
+  };
+  const again = await handleGameAction(request({
+    action: 'open_match_economy',
+    gameId: GAME,
+    sessionToken: 'host-session-token-xx',
+  }, HOST), deps(client));
+  if (!again.ok) throw new Error('same-match economy reopen was not idempotent');
+  const credits = client.db.games[0]!.player_credits as Record<string, number>;
+  const plays = (client.db.games[0]!.powerup_state as { plays?: unknown[] }).plays ?? [];
+  if (credits[HOST] !== 40 || plays.length !== 1) throw new Error('economy reopen reset the match');
+
+  const fresh = seeded('playing');
+  fresh.db.games[0]!.current_round = 2;
+  fresh.db.games[0]!.powerup_state = { plays: [{ cardId: 'card-2' }] };
+  const blocked = await handleGameAction(request({
+    action: 'open_match_economy',
+    gameId: GAME,
+    sessionToken: 'host-session-token-xx',
+  }, HOST), deps(fresh));
+  if (blocked.status !== 409) throw new Error('mid-match economy open was allowed');
+});
+
+Deno.test('out-of-range stakes and predictions fail', async () => {
+  const client = seeded('playing');
+  client.db.games[0]!.game_phase = 'storyteller-voting';
+  const stake = await handleGameAction(request({
+    action: 'cast_stake_vote',
+    gameId: GAME,
+    sessionToken: 'guest-session-token-x',
+    vote: 'transparent',
+    stake: 1000,
+  }, GUEST), deps(client));
+  if (stake.status < 400) throw new Error('out-of-range stake succeeded');
+
+  const prediction = await handleGameAction(request({
+    action: 'place_prediction',
+    gameId: GAME,
+    sessionToken: 'guest-session-token-x',
+    predictedWinner: HOST,
+    amountLamports: 1.5,
+  }, GUEST), deps(client));
+  if (prediction.status < 400) throw new Error('non-integer prediction succeeded');
+  if (client.db.predictions.length) throw new Error('bad prediction was stored');
+});
+
+Deno.test('wrong-phase actions fail', async () => {
+  const client = seeded('playing');
+  const pick = await handleGameAction(request({
+    action: 'host_pick_question',
+    gameId: GAME,
+    sessionToken: 'host-session-token-xx',
+    questionIndex: 1,
+    questionText: '  a picked question  ',
+  }, HOST), deps(client));
+  if (pick.status < 400) throw new Error('host pick succeeded outside pick phase');
+
+  const submit = await handleGameAction(request({
+    action: 'submit_question',
+    gameId: GAME,
+    sessionToken: 'guest-session-token-x',
+    questionText: '   ',
+  }, GUEST), deps(client));
+  if (submit.status < 400) throw new Error('blank question submit succeeded');
+
+  const finished = seeded('gameover');
+  const prediction = await handleGameAction(request({
+    action: 'place_prediction',
+    gameId: GAME,
+    sessionToken: 'guest-session-token-x',
+    predictedWinner: HOST,
+    amountLamports: 1000,
+  }, GUEST), deps(finished));
+  if (prediction.status < 400) throw new Error('prediction after gameover succeeded');
+});
+
+Deno.test('client room_code is ignored and waiting rooms are capped', async () => {
+  resetRateLimits();
+  const client = memoryClient({ games: [], players: [], sessions: [], stats: [] });
+  const created = await handleGameAction(request({
+    action: 'create_game',
+    game: { room_code: '111-111', room_name: 'Room', question_mode: 'classic' },
+  }, HOST), deps(client));
+  if (!created.ok) throw new Error('create_game failed');
+  const row = await created.json() as { room_code?: string };
+  if (!row.room_code || row.room_code === '111-111') throw new Error('client room_code was kept');
+
+  for (let i = 0; i < 2; i++) {
+    const next = await handleGameAction(request({
+      action: 'create_game',
+      game: { room_name: `Room ${i}`, question_mode: 'classic' },
+    }, HOST), deps(client));
+    if (!next.ok) throw new Error('waiting room under the cap failed');
+  }
+  const capped = await handleGameAction(request({
+    action: 'create_game',
+    game: { room_name: 'Room 4', question_mode: 'classic' },
+  }, HOST), deps(client));
+  if (capped.status !== 409) throw new Error('waiting room cap was not enforced');
+});
+
+Deno.test('create and waitlist rate limits trip', async () => {
+  resetRateLimits();
+  const client = memoryClient({ games: [], players: [], sessions: [], stats: [] });
+  let lastCreate = 0;
+  for (let i = 0; i < 6; i++) {
+    const res = await handleGameAction(request({
+      action: 'create_game',
+      game: { room_name: `Rate ${i}`, question_mode: 'classic' },
+    }, OTHER), deps(client));
+    lastCreate = res.status;
+    for (const game of client.db.games) game.status = 'cancelled';
+    if (i < 5 && !res.ok) throw new Error('create failed before the rate limit');
+  }
+  if (lastCreate !== 429) throw new Error('create rate limit did not trip');
+
+  resetRateLimits();
+  let lastWaitlist = 0;
+  for (let i = 0; i < 6; i++) {
+    const res = await handleGameAction(new Request('http://127.0.0.1/game-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'waitlist_join', email: 'rate@example.com' }),
+    }), deps(client));
+    lastWaitlist = res.status;
+  }
+  if (lastWaitlist !== 429) throw new Error('waitlist rate limit did not trip');
 });

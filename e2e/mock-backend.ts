@@ -1253,9 +1253,10 @@ const server = http.createServer(async (req, res) => {
     if (action === 'update_game') return json(res, 403, { error: 'generic game updates are closed' });
     if (action === 'create_game') {
       const game = (body.game ?? {}) as Row;
+      const digits = String(100000 + Math.floor(Math.random() * 900000));
       const row = {
         id: randomUUID(),
-        room_code: game.room_code,
+        room_code: `${digits.slice(0, 3)}-${digits.slice(3)}`,
         room_name: game.room_name,
         buy_in_lamports: game.buy_in_lamports,
         question_mode: game.question_mode,
@@ -1367,6 +1368,14 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: true });
     }
     if (action === 'open_match_economy') {
+      if (game.status !== 'playing') return json(res, 409, { error: 'the table is not playing' });
+      const state = (game.powerup_state ?? {}) as { openedMatchId?: string; plays?: unknown[] };
+      if (state.openedMatchId && state.openedMatchId === game.match_id) {
+        return json(res, 200, { player_credits: game.player_credits ?? {}, powerup_state: game.powerup_state });
+      }
+      if (Number(game.current_round ?? 0) > 0 || (!state.openedMatchId && (state.plays ?? []).length > 0)) {
+        return json(res, 409, { error: 'match economy is already open' });
+      }
       const roster = db.players.filter((p) => p.game_id === gameId).map((p) => String(p.wallet_address));
       const credits: Record<string, number> = {};
       const hands: Record<string, Row[]> = {};
@@ -1386,7 +1395,7 @@ const server = http.createServer(async (req, res) => {
         }));
       }
       game.player_credits = credits;
-      game.powerup_state = { hands, plays: [], circulated: false, roster, archive: {}, draws: [] };
+      game.powerup_state = { hands, plays: [], circulated: false, roster, archive: {}, draws: [], openedMatchId: game.match_id };
       game.pot_raise = { bounty: 0, raises: 0, escrow: {}, status: 'open' };
       return json(res, 200, { player_credits: credits, powerup_state: game.powerup_state });
     }

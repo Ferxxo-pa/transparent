@@ -19,7 +19,6 @@ export const PROTECTED_GAME_COLUMNS = [
 export const LOBBY_COLUMNS = ['skip_mode', 'question_mode', 'spice'] as const;
 
 export const CREATE_GAME_COLUMNS = [
-  'room_code',
   'room_name',
   'buy_in_lamports',
   'question_mode',
@@ -64,14 +63,44 @@ export function protectedColumnsIn(updates: Record<string, unknown> | null | und
   return Object.keys(updates).filter((key) => (PROTECTED_GAME_COLUMNS as readonly string[]).includes(key));
 }
 
+export const WAITING_ROOM_CAP = 3;
+export const CREATE_RATE_LIMIT = 5;
+export const WAITLIST_RATE_LIMIT = 5;
+export const RATE_WINDOW_MS = 60_000;
+export const MAX_STAKE = 100;
+export const MAX_PREDICTION_LAMPORTS = 10_000_000_000;
+export const MAX_QUESTION_LENGTH = 240;
+
+const rateBuckets = new Map<string, number[]>();
+
+export function resetRateLimits() {
+  rateBuckets.clear();
+}
+
+export function takeRateLimit(key: string, limit: number, now = Date.now()): boolean {
+  const recent = (rateBuckets.get(key) ?? []).filter((stamp) => now - stamp < RATE_WINDOW_MS);
+  if (recent.length >= limit) {
+    rateBuckets.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  rateBuckets.set(key, recent);
+  return true;
+}
+
+export function generateRoomCode(): string {
+  const bytes = new Uint8Array(4);
+  crypto.getRandomValues(bytes);
+  const value = ((bytes[0]! << 24) | (bytes[1]! << 16) | (bytes[2]! << 8) | bytes[3]!) >>> 0;
+  const digits = String(100000 + (value % 900000)).padStart(6, '0');
+  return `${digits.slice(0, 3)}-${digits.slice(3)}`;
+}
+
 export function sanitizeCreateGame(game: Record<string, unknown> | null | undefined, hostWallet: string): Record<string, unknown> {
   const source = game ?? {};
   const row: Record<string, unknown> = {};
   for (const key of CREATE_GAME_COLUMNS) {
     if (source[key] !== undefined) row[key] = source[key];
-  }
-  if (typeof row.room_code !== 'string' || !String(row.room_code).trim()) {
-    throw new Error('room code required');
   }
   if (row.question_mode != null && !QUESTION_MODES.has(String(row.question_mode))) {
     throw new Error('unknown question mode');
@@ -82,6 +111,43 @@ export function sanitizeCreateGame(game: Record<string, unknown> | null | undefi
   row.host_wallet = hostWallet;
   row.status = 'waiting';
   return row;
+}
+
+export function sanitizeQuestionText(text: unknown): string {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) throw new Error('question text required');
+  if (trimmed.length > MAX_QUESTION_LENGTH) throw new Error('question text is too long');
+  return trimmed;
+}
+
+export function sanitizeStake(stake: unknown): number {
+  const value = Number(stake ?? 0);
+  if (!Number.isFinite(value) || value < 0 || value > MAX_STAKE) throw new Error('invalid stake');
+  return value;
+}
+
+export function sanitizeLamports(amount: unknown): number {
+  const value = Number(amount ?? 0);
+  if (!Number.isInteger(value) || value <= 0 || value > MAX_PREDICTION_LAMPORTS) {
+    throw new Error('invalid prediction amount');
+  }
+  return value;
+}
+
+export function economyAlreadyOpen(powerupState: unknown, matchId: unknown): boolean {
+  if (!powerupState || typeof powerupState !== 'object' || !matchId) return false;
+  return (powerupState as { openedMatchId?: unknown }).openedMatchId === matchId;
+}
+
+export function economyPlayStarted(opts: {
+  currentRound: unknown;
+  powerupState: unknown;
+}): boolean {
+  if (Number(opts.currentRound ?? 0) > 0) return true;
+  const plays = opts.powerupState && typeof opts.powerupState === 'object'
+    ? (opts.powerupState as { plays?: unknown[] }).plays
+    : [];
+  return Array.isArray(plays) && plays.length > 0;
 }
 
 export function sanitizeLobby(updates: Record<string, unknown> | null | undefined): Record<string, unknown> {
