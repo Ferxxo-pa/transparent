@@ -10,11 +10,12 @@ import {
   assertJoinAllowed,
   assertPhaseAdvance,
   CREATE_RATE_LIMIT,
-  WAITING_ROOM_CAP,
   WAITLIST_RATE_LIMIT,
+  clientIp,
   economyAlreadyOpen,
   economyPlayStarted,
   generateRoomCode,
+  normalizeWaitlistEmail,
   sanitizeCreateGame,
   sanitizeDisplayName,
   sanitizeLamports,
@@ -23,7 +24,6 @@ import {
   sanitizeStake,
   sanitizeStats,
   sanitizeVote,
-  takeRateLimit,
 } from '../_shared/gameActionPolicy.ts';
 
 type Body = {
@@ -116,11 +116,15 @@ export async function handleGameAction(req: Request, deps: Deps = defaultDeps())
 
     const supabase = deps.createServiceClient();
     if (action === 'waitlist_join') {
-      const email = (body.email ?? '').trim().toLowerCase();
-      if (!email.includes('@')) return respond({ error: 'email required' }, 400);
-      if (!takeRateLimit(`waitlist:${email}`, WAITLIST_RATE_LIMIT)) {
-        return respond({ error: 'too many waitlist attempts' }, 429);
-      }
+      const email = normalizeWaitlistEmail(body.email ?? '');
+      if (!email.includes('@') || email.startsWith('@')) return respond({ error: 'email required' }, 400);
+      const { data: allowed, error: rateError } = await supabase.rpc('take_rate_limit', {
+        p_bucket: `waitlist:${email}:${clientIp(req)}`,
+        p_limit: WAITLIST_RATE_LIMIT,
+        p_window_seconds: 60,
+      });
+      if (rateError) return respond({ error: 'rate limit unavailable' }, 503);
+      if (allowed === false) return respond({ ok: true });
       const { error } = await supabase.from('waitlist').upsert(
         { email, name: body.displayName ?? null },
         { onConflict: 'email', ignoreDuplicates: true },
@@ -156,24 +160,25 @@ export async function handleGameAction(req: Request, deps: Deps = defaultDeps())
 
     if (action === 'create_game') {
       try {
-        if (!takeRateLimit(`create:${wallet}`, CREATE_RATE_LIMIT)) {
-          return respond({ error: 'too many rooms created' }, 429);
-        }
-        const { data: waiting } = await supabase
-          .from('games')
-          .select('id')
-          .eq('host_wallet', wallet)
-          .eq('status', 'waiting');
-        if ((waiting ?? []).length >= WAITING_ROOM_CAP) {
-          return respond({ error: 'too many waiting rooms' }, 409);
+        const { data: allowed, error: rateError } = await supabase.rpc('take_rate_limit', {
+          p_bucket: `create:${wallet}`,
+          p_limit: CREATE_RATE_LIMIT,
+          p_window_seconds: 60,
+        });
+        if (rateError || allowed !== true) {
+          return respond({ error: rateError ? 'rate limit unavailable' : 'too many rooms created' }, rateError ? 503 : 429);
         }
         const row = sanitizeCreateGame(body.game, wallet);
         let lastError = 'could not create the room';
         for (let attempt = 0; attempt < 5; attempt++) {
           row.room_code = generateRoomCode();
-          const { data, error } = await supabase.from('games').insert(row).select().single();
+          const { data, error } = await supabase.rpc('create_waiting_game', {
+            p_host: wallet,
+            p_game: row,
+          });
           if (!error && data) return respond(data);
           lastError = error?.message ?? lastError;
+          if (/too many waiting rooms/i.test(lastError)) return respond({ error: 'too many waiting rooms' }, 409);
           if (!/duplicate|unique|room_code/i.test(lastError)) break;
         }
         return respond({ error: lastError }, 409);
@@ -579,11 +584,14 @@ export async function handleGameAction(req: Request, deps: Deps = defaultDeps())
         }
         const vote = sanitizeVote(body.vote);
         const stake = sanitizeStake(body.stake);
-        const { data: current } = await supabase.from('games').select('stake_votes').eq('id', gameId).maybeSingle();
-        const stakeVotes = { ...((current?.stake_votes as Record<string, unknown>) ?? {}), [wallet]: { vote, stake } };
-        const { error } = await supabase.from('games').update({ stake_votes: stakeVotes }).eq('id', gameId);
+        const { data, error } = await supabase.rpc('cast_stake_vote_server', {
+          p_game_id: gameId,
+          p_wallet: wallet,
+          p_vote: vote,
+          p_stake: stake,
+        });
         if (error) return respond({ error: error.message }, 409);
-        return respond({ ok: true });
+        return respond(data ?? { ok: true });
       } catch (err) {
         return respond({ error: (err as Error).message }, 400);
       }

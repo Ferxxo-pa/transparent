@@ -71,21 +71,19 @@ export const MAX_STAKE = 100;
 export const MAX_PREDICTION_LAMPORTS = 10_000_000_000;
 export const MAX_QUESTION_LENGTH = 240;
 
-const rateBuckets = new Map<string, number[]>();
-
-export function resetRateLimits() {
-  rateBuckets.clear();
+export function normalizeWaitlistEmail(email: string): string {
+  const trimmed = email.trim().toLowerCase();
+  const at = trimmed.lastIndexOf('@');
+  if (at <= 0) return trimmed;
+  const local = trimmed.slice(0, at).split('+')[0] ?? '';
+  const domain = trimmed.slice(at + 1);
+  return `${local}@${domain}`;
 }
 
-export function takeRateLimit(key: string, limit: number, now = Date.now()): boolean {
-  const recent = (rateBuckets.get(key) ?? []).filter((stamp) => now - stamp < RATE_WINDOW_MS);
-  if (recent.length >= limit) {
-    rateBuckets.set(key, recent);
-    return false;
-  }
-  recent.push(now);
-  rateBuckets.set(key, recent);
-  return true;
+export function clientIp(req: Request): string {
+  const forwarded = req.headers.get('x-forwarded-for') ?? req.headers.get('x-real-ip') ?? '';
+  const first = forwarded.split(',')[0]?.trim() ?? '';
+  return first || 'unknown';
 }
 
 export function generateRoomCode(): string {
@@ -114,16 +112,17 @@ export function sanitizeCreateGame(game: Record<string, unknown> | null | undefi
 }
 
 export function sanitizeQuestionText(text: unknown): string {
-  const trimmed = String(text ?? '').trim();
-  if (!trimmed) throw new Error('question text required');
-  if (trimmed.length > MAX_QUESTION_LENGTH) throw new Error('question text is too long');
-  return trimmed;
+  const stripped = String(text ?? '').replace(/\p{Cf}/gu, '').trim();
+  if (!stripped) throw new Error('question text required');
+  if (stripped.length > MAX_QUESTION_LENGTH) throw new Error('question text is too long');
+  return stripped;
 }
 
 export function sanitizeStake(stake: unknown): number {
-  const value = Number(stake ?? 0);
-  if (!Number.isFinite(value) || value < 0 || value > MAX_STAKE) throw new Error('invalid stake');
-  return value;
+  if (typeof stake !== 'number' || !Number.isInteger(stake) || stake < 0 || stake > MAX_STAKE) {
+    throw new Error('invalid stake');
+  }
+  return stake;
 }
 
 export function sanitizeLamports(amount: unknown): number {

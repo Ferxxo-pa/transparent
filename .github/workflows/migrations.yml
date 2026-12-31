@@ -105,6 +105,13 @@ jobs:
         env:
           PGPASSWORD: postgres
         run: psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round18-regression.sql
+      - name: Round 21 room cap, rate limit, and stake guards
+        env:
+          PGPASSWORD: postgres
+          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/transparent
+        run: |
+          psql postgresql://postgres:postgres@127.0.0.1:5432/transparent -v ON_ERROR_STOP=1 -f scripts/round21-regression.sql
+          bash scripts/round21-concurrency.sh
   edge-and-unit:
     runs-on: ubuntu-latest
     steps:

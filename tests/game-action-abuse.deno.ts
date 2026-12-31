@@ -1,8 +1,9 @@
 import { handleGameAction } from '../supabase/functions/game-action/index.ts';
 import {
   protectedColumnsIn,
-  resetRateLimits,
   sanitizeCreateGame,
+  sanitizeQuestionText,
+  sanitizeStake,
   sanitizeLobby,
   sanitizeStats,
 } from '../supabase/functions/_shared/gameActionPolicy.ts';
@@ -25,7 +26,9 @@ function memoryClient(seed: {
     predictions: [] as Row[],
     question_submissions: [] as Row[],
     waitlist: [] as Row[],
+    action_rate_limits: [] as Row[],
   };
+  let createLock = Promise.resolve();
 
   function table(name: keyof typeof db) {
     const rows = db[name];
@@ -96,7 +99,49 @@ function memoryClient(seed: {
     from(name: string) {
       return table(name as keyof typeof db);
     },
-    rpc: async () => ({ data: null, error: null }),
+    rpc: async (name: string, args: Record<string, unknown>) => {
+      if (name === 'take_rate_limit') {
+        const bucket = String(args.p_bucket ?? '');
+        const limit = Number(args.p_limit ?? 0);
+        const existing = db.action_rate_limits.find((row) => row.bucket === bucket);
+        if (!existing) {
+          db.action_rate_limits.push({ bucket, hits: 1 });
+          return { data: true, error: null };
+        }
+        existing.hits = Number(existing.hits ?? 0) + 1;
+        return { data: Number(existing.hits) <= limit, error: null };
+      }
+      if (name === 'create_waiting_game') {
+        const run = createLock.then(() => {
+          const host = String(args.p_host ?? '');
+          const game = (args.p_game ?? {}) as Row;
+          const waiting = db.games.filter((row) => row.host_wallet === host && row.status === 'waiting');
+          if (waiting.length >= 3) return { data: null, error: { message: 'too many waiting rooms' } };
+          if (db.games.some((row) => row.room_code === game.room_code)) {
+            return { data: null, error: { message: 'duplicate room_code' } };
+          }
+          const created = { id: `game-${db.games.length + 1}`, ...game, host_wallet: host, status: 'waiting' };
+          db.games.push(created);
+          return { data: created, error: null };
+        });
+        createLock = run.then(() => undefined, () => undefined);
+        return run;
+      }
+      if (name === 'cast_stake_vote_server') {
+        const game = db.games.find((row) => row.id === args.p_game_id);
+        if (!game) return { data: null, error: { message: 'game missing' } };
+        const wallet = String(args.p_wallet ?? '');
+        const stake = Number(args.p_stake ?? 0);
+        const credits = { ...((game.player_credits as Record<string, number>) ?? {}) };
+        const available = credits[wallet] ?? 100;
+        if (stake > available) return { data: null, error: { message: 'stake exceeds credits' } };
+        if (stake > 0) credits[wallet] = available - stake;
+        game.player_credits = credits;
+        game.stake_votes = { ...((game.stake_votes as Row) ?? {}), [wallet]: { vote: args.p_vote, stake } };
+        return { data: { player_credits: credits }, error: null };
+      }
+      return { data: null, error: null };
+    },
   };
 }
 
@@ -313,7 +358,6 @@ Deno.test('wrong-phase actions fail', async () => {
 });
 
 Deno.test('client room_code is ignored and waiting rooms are capped', async () => {
-  resetRateLimits();
   const client = memoryClient({ games: [], players: [], sessions: [], stats: [] });
   const created = await handleGameAction(request({
     action: 'create_game',
@@ -337,8 +381,55 @@ Deno.test('client room_code is ignored and waiting rooms are capped', async () =
   if (capped.status !== 409) throw new Error('waiting room cap was not enforced');
 });
 
+Deno.test('stake rejects non-integers and amounts above credits', async () => {
+  for (const stake of [1.5, '50', '']) {
+    let failed = false;
+    try { sanitizeStake(stake); } catch { failed = true; }
+    if (!failed) throw new Error(`stake ${JSON.stringify(stake)} was accepted`);
+  }
+  const client = seeded('playing');
+  client.db.games[0]!.game_phase = 'storyteller-voting';
+  client.db.games[0]!.player_credits = { [GUEST]: 4 };
+  const over = await handleGameAction(request({
+    action: 'cast_stake_vote',
+    gameId: GAME,
+    sessionToken: 'guest-session-token-x',
+    vote: 'transparent',
+    stake: 5,
+  }, GUEST), deps(client));
+  if (over.status < 400) throw new Error('stake above credits succeeded');
+  if ((client.db.games[0]!.player_credits as Record<string, number>)[GUEST] !== 4) {
+    throw new Error('rejected stake still debited credits');
+  }
+});
+
+Deno.test('zero-width question text is rejected', async () => {
+  let failed = false;
+  try { sanitizeQuestionText('\u200B\u200C'); } catch { failed = true; }
+  if (!failed) throw new Error('zero-width question was accepted');
+  const client = seeded('playing');
+  client.db.games[0]!.game_phase = 'submitting-questions';
+  const res = await handleGameAction(request({
+    action: 'submit_question',
+    gameId: GAME,
+    sessionToken: 'guest-session-token-x',
+    questionText: '\u200B',
+  }, GUEST), deps(client));
+  if (res.status < 400) throw new Error('zero-width submit succeeded');
+});
+
+Deno.test('concurrent creates cannot exceed the waiting room cap', async () => {
+  const client = memoryClient({ games: [], players: [], sessions: [], stats: [] });
+  const results = await Promise.all(Array.from({ length: 5 }, (_, i) => handleGameAction(request({
+    action: 'create_game',
+    game: { room_name: `Race ${i}`, question_mode: 'classic' },
+  }, HOST), deps(client))));
+  const created = results.filter((res) => res.ok).length;
+  const waiting = client.db.games.filter((game) => game.status === 'waiting').length;
+  if (created !== 3 || waiting !== 3) throw new Error(`concurrent creates made ${waiting} waiting rooms`);
+});
+
 Deno.test('create and waitlist rate limits trip', async () => {
-  resetRateLimits();
   const client = memoryClient({ games: [], players: [], sessions: [], stats: [] });
   let lastCreate = 0;
   for (let i = 0; i < 6; i++) {
@@ -352,15 +443,16 @@ Deno.test('create and waitlist rate limits trip', async () => {
   }
   if (lastCreate !== 429) throw new Error('create rate limit did not trip');
 
-  resetRateLimits();
   let lastWaitlist = 0;
   for (let i = 0; i < 6; i++) {
     const res = await handleGameAction(new Request('http://127.0.0.1/game-action', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'waitlist_join', email: 'rate@example.com' }),
+      headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '203.0.113.9' },
+      body: JSON.stringify({ action: 'waitlist_join', email: i === 5 ? 'rate+alias@example.com' : 'rate@example.com' }),
     }), deps(client));
     lastWaitlist = res.status;
+    if (!res.ok) throw new Error('waitlist rate limit locked the signup out');
   }
-  if (lastWaitlist !== 429) throw new Error('waitlist rate limit did not trip');
+  if (lastWaitlist !== 200) throw new Error('repeat waitlist signup was not a silent success');
+  if (client.db.waitlist.length !== 1) throw new Error('waitlist stored an alias or a rate-limited repeat');
 });
