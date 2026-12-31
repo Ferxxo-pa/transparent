@@ -80,10 +80,18 @@ export function normalizeWaitlistEmail(email: string): string {
   return `${local}@${domain}`;
 }
 
+function headerIp(req: Request, name: string): string {
+  return req.headers.get(name)?.split(',')[0]?.trim() ?? '';
+}
+
 export function clientIp(req: Request): string {
-  const forwarded = req.headers.get('x-forwarded-for') ?? req.headers.get('x-real-ip') ?? '';
-  const first = forwarded.split(',')[0]?.trim() ?? '';
-  return first || 'unknown';
+  const cloudflare = headerIp(req, 'cf-connecting-ip');
+  if (cloudflare) return cloudflare;
+  const realIp = headerIp(req, 'x-real-ip');
+  if (realIp) return realIp;
+  const forwarded = req.headers.get('x-forwarded-for') ?? '';
+  const hops = forwarded.split(',').map((hop) => hop.trim()).filter(Boolean);
+  return hops.at(-1) || 'unknown';
 }
 
 export function generateRoomCode(): string {

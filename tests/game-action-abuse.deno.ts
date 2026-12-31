@@ -6,6 +6,7 @@ import {
   sanitizeStake,
   sanitizeLobby,
   sanitizeStats,
+  clientIp,
 } from '../supabase/functions/_shared/gameActionPolicy.ts';
 
 type Row = Record<string, unknown>;
@@ -429,6 +430,34 @@ Deno.test('concurrent creates cannot exceed the waiting room cap', async () => {
   if (created !== 3 || waiting !== 3) throw new Error(`concurrent creates made ${waiting} waiting rooms`);
 });
 
+function ipRequest(headers: Record<string, string>) {
+  return new Request('http://127.0.0.1/game-action', { headers });
+}
+
+Deno.test('clientIp prefers edge headers and the rightmost forwarded hop', () => {
+  if (clientIp(ipRequest({
+    'cf-connecting-ip': '198.51.100.10',
+    'x-real-ip': '198.51.100.11',
+    'x-forwarded-for': '203.0.113.1, 192.0.2.8',
+  })) !== '198.51.100.10') {
+    throw new Error('cf-connecting-ip was not preferred');
+  }
+  if (clientIp(ipRequest({
+    'x-real-ip': '198.51.100.11',
+    'x-forwarded-for': '203.0.113.1, 192.0.2.8',
+  })) !== '198.51.100.11') {
+    throw new Error('x-real-ip was not preferred');
+  }
+  if (clientIp(ipRequest({
+    'x-forwarded-for': '203.0.113.1, 192.0.2.8',
+  })) !== '192.0.2.8') {
+    throw new Error('leftmost forwarded hop was trusted');
+  }
+  if (clientIp(ipRequest({})) !== 'unknown') {
+    throw new Error('missing client IP was not unknown');
+  }
+});
+
 Deno.test('create and waitlist rate limits trip', async () => {
   const client = memoryClient({ games: [], players: [], sessions: [], stats: [] });
   let lastCreate = 0;
@@ -455,4 +484,22 @@ Deno.test('create and waitlist rate limits trip', async () => {
   }
   if (lastWaitlist !== 200) throw new Error('repeat waitlist signup was not a silent success');
   if (client.db.waitlist.length !== 1) throw new Error('waitlist stored an alias or a rate-limited repeat');
+
+  const rotated = memoryClient({ games: [], players: [], sessions: [], stats: [] });
+  for (let i = 0; i < 6; i++) {
+    const res = await handleGameAction(new Request('http://127.0.0.1/game-action', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'cf-connecting-ip': '198.51.100.20',
+        'x-forwarded-for': `203.0.113.${i}, 192.0.2.8`,
+      },
+      body: JSON.stringify({ action: 'waitlist_join', email: 'rotate@example.com' }),
+    }), deps(rotated));
+    if (!res.ok) throw new Error('rotated waitlist signup failed');
+  }
+  const buckets = rotated.db.action_rate_limits.filter((row) => String(row.bucket).startsWith('waitlist:'));
+  if (buckets.length !== 1 || Number(buckets[0]?.hits) !== 6) {
+    throw new Error('waitlist rate limit followed a spoofed forwarded hop');
+  }
 });
